@@ -1,0 +1,16 @@
+Annotate only the attached initial fitting frames in their original pixel coordinates.
+Return the supplied structured JSON directly. Do not run commands, read repository or
+experiment history, or write files. The host supplies the exact camera/image order,
+native dimensions and required object identities.
+
+Report every requested identity once per attached camera, including uncertain views.
+Bound its visible pixels, mark clipped or occluded observations partial, and retain
+conservative uncertainty. Match identities across cameras using visible appearance
+and spatial relations; do not invent a match when identical objects are ambiguous.
+When a camera has no defensible observation, return a null box with visibility unknown.
+Do not discard additional cameras after selecting one convenient view: shared-world
+initialization needs their independent parallax. Preserve frame0 and camera identities.
+
+Do not infer initial layout from later grasp/release positions, actions or task outcomes.
+Do not estimate world coordinates, physical properties, calibration or task success here.
+These are uncertain source annotations. The host independently fits and checks geometry.

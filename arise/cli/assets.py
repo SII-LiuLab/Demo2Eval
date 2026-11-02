@@ -1,0 +1,147 @@
+"""Small foreground asset CLI, shared by direct users and fixed host workers."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+def add_parser(sub):
+    asset = sub.add_parser("asset", help="local material-preserving foreground assets")
+    operations = asset.add_subparsers(dest="asset_operation", required=True)
+    step = operations.add_parser("step", help="convert STEP geometry to metre-scale surfaces")
+    step.add_argument("--source", type=Path, required=True)
+    step.add_argument("--output", type=Path, required=True)
+    step.add_argument("--edge-m", type=float, default=0.001)
+    step.add_argument("--tools", type=Path, default=Path("configs/tools.yaml"))
+    search = operations.add_parser("search")
+    for flag in ("index", "root"):
+        search.add_argument(f"--{flag}", type=Path, required=True)
+    search.add_argument("--manifest", type=Path)
+    search.add_argument("--category", required=True)
+    search.add_argument("--limit", type=int, default=10)
+    search.add_argument("--library")
+    resolve = operations.add_parser("resolve", help="extract only the requested local asset")
+    for flag in ("index", "root"):
+        resolve.add_argument(f"--{flag}", type=Path, required=True)
+    resolve.add_argument("--manifest", type=Path)
+    resolve.add_argument("--candidate", required=True)
+    for operation in ("inspect", "prepare"):
+        command = operations.add_parser(operation)
+        command.add_argument("--source", type=Path, required=True)
+        command.add_argument("--up-axis", choices=("y", "z"))
+        if operation == "prepare":
+            command.add_argument("--output", type=Path, required=True)
+            command.add_argument("--dimensions-m", nargs=3, type=float, required=True)
+
+    edit = operations.add_parser("edit-material")
+    for flag in ("source", "output"):
+        edit.add_argument(f"--{flag}", type=Path, required=True)
+    edit.add_argument("--material", required=True)
+    color = edit.add_mutually_exclusive_group()
+    color.add_argument("--color-srgb", type=int, nargs=3)
+    color.add_argument("--texture", type=Path)
+    edit.add_argument("--roughness-factor", type=float)
+    edit.add_argument("--metallic-factor", type=float)
+    compare = operations.add_parser("compare")
+    compare.add_argument("--source", type=Path, required=True)
+    compare.add_argument("--reference", type=Path, required=True)
+    preview = operations.add_parser("preview", help="EGL retrieval preview; not native acceptance")
+    preview.add_argument("--source", type=Path, required=True)
+    preview.add_argument("--output", type=Path, required=True)
+    preview.add_argument("--up-axis", choices=("y", "z"))
+    retrieve = operations.add_parser("retrieve", help="local DINOv2 visual shortlist")
+    for name in ("catalog", "query", "model", "output"):
+        retrieve.add_argument("--" + name, type=Path, required=True)
+    retrieve.add_argument("--limit", type=int, default=20)
+    patch = operations.add_parser("surface-patch", help="rectify an observed face interior")
+    patch.add_argument("--source", type=Path, required=True)
+    patch.add_argument("--output", type=Path, required=True)
+    patch.add_argument("--corners", type=float, nargs=8, required=True)
+    patch.add_argument("--resolution", type=int, default=256)
+
+
+def dispatch(args):
+    if args.asset_operation == "step":
+        from arise.runtime.capabilities import Registry
+        from arise.runtime.jobs import JobSpec, Runner
+
+        registry = Registry.load(args.tools)
+        capability = registry.capabilities["step-cad"]
+        descriptor = capability.describe()
+        output = args.output.resolve()
+        job = JobSpec(
+            capability=descriptor.name, version=descriptor.version,
+            argv=(str(descriptor.executable), "-m", "arise.adapters.geometry.cad",
+                  "--source", str(args.source.resolve()), "--output", str(output),
+                  "--edge-m", str(args.edge_m)),
+            inputs=(args.source.resolve(), *registry.inputs),
+            outputs=tuple(
+                output / name for name in ("report.json", "mesh.npz", "mesh.stl", "source.step")
+            ),
+            gpu=False, timeout_s=180, cacheable=False,
+        )
+        result = capability.run(Runner(getattr(args, "workbench", Path("workbench"))), job)
+        if result["state"] != "completed":
+            raise RuntimeError(f"STEP import failed; see {result['log']}")
+        return {"run": result["id"], "report": str(output / "report.json")}
+
+    from arise.adapters.assets import AffordCraftLibrary
+    from arise.adapters.geometry.visual import load_visual, prepare
+
+    if args.asset_operation == "surface-patch":
+        from arise.reconstruction.texturing import surface_patch
+
+        corners = list(zip(args.corners[::2], args.corners[1::2], strict=True))
+        return surface_patch(args.source, args.output, corners, args.resolution)
+    if args.asset_operation == "preview":
+        from arise.adapters.geometry.preview import render_preview
+
+        return render_preview(args.source, args.output, up_axis=args.up_axis)
+    if args.asset_operation == "retrieve":
+        from arise.adapters.models.dino import retrieve
+
+        return retrieve(args.catalog, args.query, args.model, args.output, args.limit)
+
+    if args.asset_operation == "compare":
+        from arise.adapters.geometry.materials import compare
+
+        return compare(args.source, args.reference)
+    if args.asset_operation == "edit-material":
+        from arise.adapters.geometry.materials import MaterialEdit, edit_material
+
+        return edit_material(
+            args.source,
+            args.output,
+            MaterialEdit(
+                material_name=args.material,
+                base_color_srgb=args.color_srgb,
+                base_color_texture=args.texture,
+                roughness_factor=args.roughness_factor,
+                metallic_factor=args.metallic_factor,
+            ),
+        )
+    if args.asset_operation == "search":
+        return {
+            "candidates": AffordCraftLibrary(args.index, args.root, args.manifest).search(
+                args.category, args.limit, args.library
+            )
+        }
+    if args.asset_operation == "prepare":
+        return prepare(args.source, args.output, args.dimensions_m, up_axis=args.up_axis)
+    if args.asset_operation == "resolve":
+        return AffordCraftLibrary(args.index, args.root, args.manifest).resolve(args.candidate)
+    return load_visual(args.source, up_axis=args.up_axis).report()
+
+
+def main(argv=None):
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    add_parser(sub)
+    print(json.dumps(dispatch(parser.parse_args(argv)), indent=2))
+
+
+if __name__ == "__main__":
+    main()

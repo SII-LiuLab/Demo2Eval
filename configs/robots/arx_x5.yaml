@@ -1,0 +1,34 @@
+family: arx_x5
+urdf: ${project}/workbench/assets/embodiments/arx_x5-7aaa308a1a5b-v2/model.urdf
+usd: ${project}/workbench/assets/embodiments/arx_x5-7aaa308a1a5b-v2/model.usd
+base_link: base_link
+tool_link: link6
+arm_joints:
+- joint1
+- joint2
+- joint3
+- joint4
+- joint5
+- joint6
+fingers:
+- joint: joint7
+  closed_m: 0.0
+  open_m: 0.044
+- joint: joint8
+  closed_m: 0.0
+  open_m: 0.044
+tool_offset_m:
+- 0.0
+- 0.0
+- 0.0
+opening_command_range:
+- 0.0
+- 1.0
+provenance:
+  kind: estimated
+  source: RoboDojo:Assets/Robots/x5/X5A.urdf@sha256:7aaa308a1a5b6a213d914db86ba09ddd6252f25cb498ac9a148bfa6c7166a423
+  note: Nominal source geometry and signed finger coordinates. Recorded hardware revision,
+    encoder zero, actual gripper span, TCP and camera mounts remain unverified. Native
+    compilation has a versioned source receipt; fixed camera bodies lack collision
+    meshes in this source.
+  interval: null

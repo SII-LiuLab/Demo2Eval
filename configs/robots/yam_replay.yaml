@@ -1,0 +1,78 @@
+version: yam-measured-target-prior-2
+family: yam
+gravity_compensation: true
+physics_dt_s: 0.002
+solver:
+  position_iterations: 16
+  velocity_iterations: 4
+  algorithm: tgs
+  external_forces_every_iteration: true
+  stabilization: false
+  ccd: true
+numeric_basis: Retained YAM replay regression settings. This simulation timestep is
+  an evaluation condition, not the camera or original motor update frequency.
+source: https://github.com/i2rt-robotics/i2rt/blob/main/i2rt/motor_drivers/dm_driver.py
+scope: measured-target replay; hardware closed-loop identification remains separate
+actuators:
+- name: shoulder
+  joints:
+  - joint1
+  - joint2
+  - joint3
+  joint_type: revolute
+  drive_type: force
+  stiffness: 1600.0
+  damping: 40.0
+  effort_limit: 28.0
+  velocity_limit: 5.0
+  command_delay_s: 0.0
+  provenance:
+    kind: estimated
+    source: I2RT YAM standard motor family + human-in-loop measured-target replay
+      profile; reviewed2026-10-22
+    note: 'Motor-scale bounds: shoulder DM4340 <=28Nm, wrist DM4310 <=10Nm per official
+      dm_driver.py. Gains are an effective measured-state tracking prior, not identified
+      real-controller gains; no claim of policy-controller equivalence. Finger force5N
+      is a contact prior.'
+    interval: null
+- name: wrist
+  joints:
+  - joint4
+  - joint5
+  - joint6
+  joint_type: revolute
+  drive_type: force
+  stiffness: 1600.0
+  damping: 40.0
+  effort_limit: 10.0
+  velocity_limit: 5.0
+  command_delay_s: 0.0
+  provenance:
+    kind: estimated
+    source: I2RT YAM standard motor family + human-in-loop measured-target replay
+      profile; reviewed2026-10-22
+    note: 'Motor-scale bounds: shoulder DM4340 <=28Nm, wrist DM4310 <=10Nm per official
+      dm_driver.py. Gains are an effective measured-state tracking prior, not identified
+      real-controller gains; no claim of policy-controller equivalence. Finger force5N
+      is a contact prior.'
+    interval: null
+- name: fingers
+  joints:
+  - joint7
+  - joint8
+  joint_type: prismatic
+  drive_type: force
+  stiffness: 5000.0
+  damping: 40.0
+  effort_limit: 5.0
+  velocity_limit: 0.25
+  command_delay_s: 0.0
+  provenance:
+    kind: estimated
+    source: I2RT YAM standard motor family + human-in-loop measured-target replay
+      profile; reviewed2026-10-22
+    note: 'Motor-scale bounds: shoulder DM4340 <=28Nm, wrist DM4310 <=10Nm per official
+      dm_driver.py. Gains are an effective measured-state tracking prior, not identified
+      real-controller gains; no claim of policy-controller equivalence. Finger force5N
+      is a contact prior.'
+    interval: null

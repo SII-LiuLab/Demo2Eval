@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "arise-real2sim"
+version = "0.1.0"
+description = "Evidence-driven, reproducible agentic real-to-sim"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26,<2", "scipy>=1.15,<2", "pydantic>=2.11,<3", "PyYAML>=6,<7", "Pillow>=11,<13", "h5py>=3.12,<4", "trimesh>=4,<6", "pycollada>=0.9,<1"]
+
+[project.optional-dependencies]
+vision = ["opencv-python-headless>=4.10,<5"]
+policy-client = [
+    "msgpack>=1,<2",
+    "msgpack-numpy>=0.4.8,<0.5",
+    "opencv-python-headless>=4.10,<5",
+    "websockets>=14,<17",
+]
+
+[project.urls]
+Repository = "https://github.com/SII-LiuLab/ARISE"
+
+[project.scripts]
+arise = "arise.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["arise"]

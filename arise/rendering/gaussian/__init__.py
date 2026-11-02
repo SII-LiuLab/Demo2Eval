@@ -1,0 +1,1 @@
+"""Rendering gaussian components."""

@@ -1,0 +1,14 @@
+version: 1
+checks:
+  native: [task_discovered, assets_loaded, reset_repeatable, external_action_steps, predicates, properties_match, cameras]
+  reconstruction: [single_world, no_pose_injection, no_hidden_binding, time_sources, export_parity, full_task, all_views]
+limits:
+  native:
+    reset_position_max_m: 0.001
+  reconstruction:
+    persistent_penetration_m: 0.001
+    command_time_error_s: 0.004
+notes:
+  - Thin-feature penetration tolerance is additionally limited to 10 percent of solid thickness.
+  - Missing independent visual or event references remain unknown; they are not zero-error scores.
+  - Joint, projection, appearance and event errors are reported separately and compared on validation data.

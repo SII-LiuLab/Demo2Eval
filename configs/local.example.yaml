@@ -1,0 +1,23 @@
+paths:
+  python: ${project}/.venv/bin/python
+  isaac_python: /configure/isaac_python
+  perception_python: /configure/perception_python
+  generation_python: /configure/generation_python
+  codex: /configure/codex
+  blender: /configure/blender
+  data_project: ${project}/workbench/resources
+  robodojo: /configure/robodojo
+  asyncsim_runtime: /configure/pinned_asyncsim_runtime
+  controller_python: /configure/manimux_controller_python
+  yam_models: /configure/yam_models
+  usd_libraries: /configure/usd_libraries
+  python_library: /configure/python_library
+  isaac_warp: /configure/isaac_warp
+  gsplat_source: /configure/pinned_gsplat_repo
+  gsplat_toolkit: /configure/isolated_gsplat_cuda_toolkit
+  gsplat_cache: /configure/gsplat_jit_cache
+  flashworld_libraries: /configure/registered_gaussian_libraries
+  gsplat_libraries: /configure/registered_gsplat_libraries
+  asyncsim: /configure/asyncsim_checkout
+  tool_root: ${project}/workbench/tools
+  model_root: ${data_project}/models

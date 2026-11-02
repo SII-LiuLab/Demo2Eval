@@ -1,0 +1,3 @@
+version: case-index-1
+# Register new source-bound cases explicitly; regression fixtures are not starting scenes.
+batches: {}

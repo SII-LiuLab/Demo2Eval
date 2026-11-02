@@ -1,0 +1,10 @@
+capabilities:
+- name: python
+  source: https://www.python.org/
+  license: PSF-2.0
+  version: portable-python-1
+  kind: method
+  executable: ${project}/.venv/bin/python
+  supports:
+  - typed_scene_methods
+  - independent_evaluation

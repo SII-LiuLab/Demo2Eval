@@ -1,0 +1,117 @@
+version: observable-source-reconstruction-1
+hard_constraints:
+- task_success
+- legal_control
+- no_state_injection
+- no_hidden_binding
+- collision_verified
+- full_replay
+- source_supported
+- repeatability_verified
+metrics:
+  visual.ssim_worst:
+    weight: 2
+    direction: higher
+    bad: 0
+    good: 1
+  visual.lpips_worst:
+    weight: 2
+    direction: lower
+    bad: 1
+    good: 0
+  visual.foreground_lpips_mean:
+    weight: 2
+    direction: lower
+    bad: 1
+    good: 0
+  visual.background_lpips_mean:
+    weight: 1
+    direction: lower
+    bad: 1
+    good: 0
+  registration.error_px:
+    weight: 1
+    direction: lower
+    bad: 20
+    good: 0
+  physics.joint_rmse_max_rad:
+    weight: 1
+    direction: lower
+    bad: 0.03
+    good: 0
+  physics.penetration_max_m:
+    weight: 1
+    direction: lower
+    bad: 0.001
+    good: 0
+  cost_s:
+    weight: 0.25
+    direction: lower
+    bad: 2880
+    good: 0
+stage_profiles:
+  calibration:
+    version: multi-time-source-registration-progress-2
+    hard_constraints:
+    - native_projection_verified
+    - initial_state_verified
+    - multiframe_verified
+    metrics:
+      registration.error_px:
+        weight: 1
+        direction: lower
+        bad: 8
+        good: 1
+  physics:
+    version: physical-replay-progress-1
+    hard_constraints:
+    - task_success
+    - legal_control
+    - no_state_injection
+    - no_hidden_binding
+    - full_replay
+    metrics:
+      physics.joint_rmse_max_rad:
+        weight: 1
+        direction: lower
+        bad: 0.03
+        good: 0.001
+      physics.penetration_max_m:
+        weight: 1
+        direction: lower
+        bad: 0.001
+        good: 0
+  appearance:
+    version: multiview-appearance-progress-1
+    hard_constraints:
+    - task_success
+    - legal_control
+    - no_state_injection
+    - no_hidden_binding
+    - full_replay
+    metrics:
+      visual.ssim_worst:
+        weight: 2
+        direction: higher
+        bad: 0.5
+        good: 0.95
+      visual.psnr_db_worst:
+        weight: 1
+        direction: higher
+        bad: 15
+        good: 35
+      visual.lpips_worst:
+        weight: 2
+        direction: lower
+        bad: 0.5
+        good: 0.05
+      visual.boundary_mean_px_worst:
+        weight: 2
+        direction: lower
+        bad: 12
+        good: 1
+      visual.temporal_error_worst:
+        weight: 1
+        direction: lower
+        bad: 0.15
+        good: 0.01

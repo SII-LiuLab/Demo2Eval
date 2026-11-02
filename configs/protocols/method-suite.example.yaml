@@ -1,0 +1,28 @@
+# Host-owned suite, frozen before the first Codex turn. Never candidate evaluator code.
+version: method-suite-1
+benchmark: temporal-camera-frames-v2
+timeout_s: 30
+memory_gib: 2
+# Optional alternative: benchmark: native-pipeline-v1 requires this reviewed host block.
+# Paths below are placeholders for host-installed, independently reviewed files.
+# pipeline_validator:
+#   version: reviewed-reconstruction-1
+#   argv: [/absolute/host/python, /absolute/host/validate.py, "{method_report}",
+#          "{reference}", "{evidence}", "{output}", /absolute/host/protocol.yaml]
+#   code_inputs: [/absolute/host/python, /absolute/host/validate.py]
+#   resource_inputs: [/absolute/host/protocol.yaml]
+#   timeout_s: 120
+#   memory_gib: 8
+#   gpu: false
+#   gpu_memory_gib: 1
+cases:
+  - name: old-camera-trace
+    split: regression
+    source_identity: host-pinned-old-recording-identity
+    evidence: ../../workbench/method-inputs/old.yaml
+    reference: ../../workbench/method-references/old.yaml
+  - name: new-camera-trace
+    split: validation
+    source_identity: host-pinned-new-recording-identity
+    evidence: ../../workbench/method-inputs/new.yaml
+    reference: ../../workbench/method-references/new.yaml

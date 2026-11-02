@@ -1,0 +1,36 @@
+family: piper
+urdf: ${project}/workbench/assets/embodiments/piper-shoulder-interface-v6/model.urdf
+usd: ${project}/workbench/assets/embodiments/piper-shoulder-interface-v6/model.usd
+base_link: base_link
+tool_link: link6
+arm_joints:
+- joint1
+- joint2
+- joint3
+- joint4
+- joint5
+- joint6
+fingers:
+- joint: gripper_joint1
+  closed_m: 0.0
+  open_m: 0.05
+- joint: gripper_joint2
+  closed_m: 0.0
+  open_m: -0.05
+tool_offset_m:
+- 0.0
+- 0.0
+- 0.0
+opening_command_range:
+- 0.0
+- 1.0
+provenance:
+  kind: estimated
+  source: https://github.com/agilexrobotics/agx_arm_urdf/tree/680fa925cd00db7e2628563d2edc5540963045de
+  note: Manufacturer nominal geometry and signed finger coordinates. Recorded hardware
+    revision, encoder zero, actual gripper span, TCP and camera mounts remain unverified.
+    Native compilation has a versioned source receipt; Piper virtual gripper driver
+    removed with physical FK/limit equivalence. The base_link/link2 internal bearing
+    pair follows pinned manufacturer semantics and structural validation; all external
+    and other self collisions remain enabled.
+  interval: null

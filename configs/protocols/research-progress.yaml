@@ -1,0 +1,30 @@
+version: research-progress-2
+# Integer stage always dominates the entire diagnostic range; missing stays unknown.
+diagnostic_fraction: 0.01
+tiers:
+  native-projection: [native_projection_verified]
+  multiframe-rig: [multiframe_verified]
+  initial-source-support: [initial_state_verified, source_supported]
+  legal-full-replay: [legal_control, no_state_injection, no_hidden_binding, collision_verified, full_replay]
+  repeated-task-success: [task_success, repeatability_verified]
+  final-appearance: [all_views, visual_pass]
+diagnostics:
+  unverified: &registration
+    registration.support_fraction: {weight: 1, direction: higher, bad: 0, good: 1}
+    registration.error_px: {weight: 1, direction: lower, bad: 100, good: 0}
+  native-projection: *registration
+  multiframe-rig: *registration
+  initial-source-support: *registration
+  legal-full-replay: &physics
+    physics.joint_rmse_max_rad: {weight: 1, direction: lower, bad: 1, good: 0}
+    physics.penetration_max_m: {weight: 1, direction: lower, bad: 0.05, good: 0}
+  repeated-task-success: &visual
+    visual.ssim_worst: {weight: 1, direction: higher, bad: 0, good: 1}
+    visual.lpips_worst: {weight: 1, direction: lower, bad: 1, good: 0}
+  final-appearance: *visual
+guardrails:
+  registration.support_fraction: {direction: higher, tolerance: 0.02, when_parent_known: true}
+  registration.error_px: {direction: lower, tolerance: 1, when_parent_known: true}
+  task_success: {direction: higher, tolerance: 0, when_parent_known: true}
+  ssim_worst: {direction: higher, tolerance: 0.01, when_parent_known: true, minimum_parent_ordinal: 6}
+  lpips_worst: {direction: lower, tolerance: 0.01, when_parent_known: true, minimum_parent_ordinal: 6}

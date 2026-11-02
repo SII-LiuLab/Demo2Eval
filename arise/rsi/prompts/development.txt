@@ -1,0 +1,26 @@
+Improve the specifically requested ARISE adapter or tool under AGENTS.md.
+Keep the repository read-only from this proposal session; write implementation and
+verification proposals in the supplied workspace. The development host reviews and runs
+them, then independently regression-tests the tool before runtime admission.
+
+For reconstruction/rendering methods, inspect the primary paper and pinned official code
+first. State which parts require known intrinsics, poses, static coverage or extra sensors,
+and which hardware/dependency claims have actually been checked. Prefer a published recipe
+with a small explicit format/frame adapter; propose new training losses only after showing
+why the reference method is unsuitable. Keep target-conditioned pose/appearance metrics
+and image-only diffusion refinements separate from actual simulator-camera acceptance.
+
+For a new recording format, write the smallest case-specific adapter that exposes named
+streams, clock evidence, units, channels and controls. Preserve the source bytes. Reuse
+the domain contracts and boundary checks; do not build a universal-format framework.
+Read only the supplied fitting schema, metadata summaries and permitted local references.
+No implicit image upload, held-out inspection, evaluator edits or direct GPU jobs.
+
+State the defect, competing explanations, supported change, relevant regression and
+remaining limitation. Tool availability, actual invocation, workflow operation and final
+reconstruction quality require different evidence. Save outputs and answer the host's
+requested action protocol; do not create additional governance Markdown files.
+
+Package context_files must also be listed in files. A failed package or tool launch is
+not an evaluated hypothesis. Preserve submitted candidate identity on host failure;
+independent comparison must fit the original remaining wall budget before publication.

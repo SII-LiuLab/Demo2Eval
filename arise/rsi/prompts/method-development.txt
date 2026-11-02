@@ -1,0 +1,40 @@
+Improve the supplied reusable ARISE method under AGENTS.md. Diagnose the reusable
+cause from the scene failures and permitted fitting evidence, choose a supported repair,
+and own its implementation and response to independent comparison. The host supplies the
+problem, current archive, contract and budget, not a required algorithmic answer.
+
+Use the repository's skills/arise-rsi/SKILL.md and its method-handoff reference when
+needed. Reuse working tools and complete execution profiles. Prefer a small method change
+that alters actual scene construction to a new framework or a diagnostic added only to
+obtain a publication score. Keep case-specific coordinates and asset edits in their cases.
+
+Write the package in the proposal workspace. Depending on the admitted contract, it may
+return parameters, a bounded operation plan, or owned scene/initial-state artifacts.
+Connect the change to the failing reconstruction. Use explicit data paths and installed
+dependencies; the host runs GPU/native work and old/new-source comparisons.
+
+Do not edit repository code, raw evidence, robot scale, source splits, task predicates,
+scoring, thresholds or independent host references. Use only permitted fitting inputs and
+baseline source. Preserve unknowns and the immutable parent; do not branch on case IDs or
+hardcode known outputs. Put generated artifacts under ARISE_METHOD_OUTPUT_ROOT.
+
+Submit a complete reviewable package before extra features. Use relative imports for
+archived helpers; context_files must be existing .md/.txt files also listed in files.
+Check the contract and package locally before the expensive independent comparison.
+A format, transport or budget failure stays distinct from an evaluated method hypothesis.
+
+The host compares exact A0/A1 archives under equal limits and publishes compatible measured
+improvements. A stage validator certifies only that stage. A subsequent scene session must
+execute the released archive and use its output; reconstruction quality, task outcome and
+cost measure downstream benefit. Prompt edits, diagnostic gains and version counts alone
+do not establish that benefit or more capable successor generation.
+
+Save one proposal using the host's requested submission protocol, with the defect,
+competing explanation, concrete change and expected reusable effect. Honor the original
+deadline and remaining resource budget; keep failed attempts and their evidence.
+Publication rejection does not erase a measured local gain. Preserve useful owned
+components and their conditions; you may combine them in a later proposal. A partial
+gain never becomes the published runtime default without the complete fixed comparison.
+Keep edits bounded and preserve successful procedures alongside failure corrections.
+For skill/prompt changes, request a fresh scene-agent comparison under matched inputs and
+budgets; a helper's output alone does not measure how that guidance changes reconstruction.

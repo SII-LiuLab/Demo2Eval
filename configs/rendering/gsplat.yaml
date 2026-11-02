@@ -1,0 +1,8 @@
+version: raster-camera-1
+renderer: gsplat
+upstream_commit: 32f2a54d21c7ecb135320bb02b136b7407ae5712
+executable: ${perception_python}
+source: ${gsplat_source}
+toolkit: ${gsplat_toolkit}
+cache: ${gsplat_cache}
+libraries: ["${flashworld_libraries}", "${gsplat_libraries}"]
