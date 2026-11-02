@@ -41,6 +41,48 @@ including a 20-minute final-capture reserve; one CLI call has a 10-minute limit.
 are execution limits, not a reconstruction-time guarantee. GPU work defaults to zero
 allowance; set an explicit budget before starting model inference or native simulation.
 
+## Which downloads are required?
+
+There is no mandatory pretrained model for the portable core. For a workflow using
+GPT Image Gen clean plates, observed-view Gaussian fitting and existing CAD/mesh assets,
+download weights only for the enabled steps:
+
+| Enabled step | Required local weights |
+| --- | --- |
+| Portable CPU core, 3DGUT/gsplat fitting/rendering, CAD/mesh processing | None; install the corresponding software and supply source data/assets |
+| GPT Image Gen clean-plate editing | None; use an available host image-editing service |
+| Automatic SAM 3 masks | `sam3.pt`; omit this download when supplying reviewed masks yourself |
+| LPIPS visual evaluation | `alexnet-owt-7be5be79.pth` and LPIPS `alex-v0.1.pth` |
+| Local LaMa fallback through `perception.complete` | TorchScript `big-lama.pt` |
+| FlashWorld, VGGT-Ω, DA3, DINOv2, Hunyuan or LoFTR | Only the weights for the selected optional route, listed below |
+
+For automatic masking and LPIPS evaluation, start with SAM 3 and the two evaluation
+weight files. LaMa and the optional reconstruction/generation models can wait until
+the selected case needs them.
+
+## Preferred clean-plate workflow
+
+When observed images leave a background hole, prefer **GPT Image Gen** for preparing
+a clean-plate candidate. Keep **LaMa as an optional local fallback**. This is the
+project's workflow preference, not a measured quality ranking between the two models.
+See the [OpenAI image-editing documentation](https://developers.openai.com/api/docs/guides/image-generation).
+
+1. Select authorized fitting images and identify the region to remove or complete.
+   Keep source geometry, camera calibration and observed-pixel support separate.
+2. Have the host prepare the candidate with its available GPT Image Gen tool. Save the
+   result, prompt, source identities and generated-region mask in the owned workspace.
+3. Restore original pixels outside the admitted edit region and review the boundary.
+   GPT Image masks guide editing; they do not guarantee exact pixel preservation.
+4. Admit the reviewed image as a generated fitting prior or material candidate for the
+   selected background/asset route. Keep original evaluation images unchanged; generated
+   content does not establish hidden geometry, metric scale or material properties.
+
+**Current integration:** the built-in `perception.complete` operation calls local LaMa.
+GPT Image Gen is not yet registered as a harness tool. The preferred GPT step therefore
+runs as explicit host preprocessing; the standalone scene agent does not automatically
+call it through `perception.complete`. This distribution adds no image API client or
+implicit image uploads. Use only fitting images authorized for the chosen service.
+
 ## Background tools and weights
 
 For observed static context, ARISE fits a Gaussian field with the pinned official
@@ -75,7 +117,7 @@ still require source evidence and native verification.
 | Tool | Weight source and required files | Local path under `workbench/resources/models/` |
 | --- | --- | --- |
 | SAM 3 segmentation | [facebook/sam3](https://huggingface.co/facebook/sam3), `sam3.pt`; accept the model's access conditions first | `sam3/sam3.pt` |
-| LaMa clean-plate completion | [LaMa](https://github.com/advimman/lama) Big-LaMa weights, exported as a compatible **TorchScript** `big-lama.pt` | `lama/big-lama.pt` |
+| LaMa local clean-plate fallback | [LaMa](https://github.com/advimman/lama) Big-LaMa weights, exported as a compatible **TorchScript** `big-lama.pt` | `lama/big-lama.pt` |
 | DINOv2 asset retrieval | [facebook/dinov2-large](https://huggingface.co/facebook/dinov2-large), `model.safetensors`, `config.json`, `preprocessor_config.json` | `dinov2-large/` |
 | Hunyuan3D-Omni optional shape prior | [tencent/Hunyuan3D-Omni](https://huggingface.co/tencent/Hunyuan3D-Omni), full snapshot with `model/`, `vae/`, `cond_encoder/`, `image_processor/`, `scheduler/` | `hunyuan3d_omni/`; registry checks `model/pytorch_model.bin` |
 
