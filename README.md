@@ -161,7 +161,7 @@ resources outside Git. Runtime jobs disable implicit Hugging Face/Transformers d
 
 ## Data and licensing
 
-The main source-code license is pending owner approval.
+This repository does not include a source-code license.
 External code, weights, recordings and assets retain their own terms. FlashWorld weights
 are listed as CC BY-NC-SA 4.0; DA3-LARGE / DA3-GIANT-1.1 as CC BY-NC 4.0; VGGT-Ω uses
 Meta's noncommercial research terms; SAM 3 and Hunyuan use their own access/license terms.
