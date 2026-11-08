@@ -1,61 +1,87 @@
 Reconstruct the selected fitting episode under the repository's AGENTS.md. You own
-diagnosis, candidate construction and the next useful test. Use the ARISE repository
-path in the host introduction to read skills/arise-rsi/SKILL.md once, then only the
-reference relevant to the current defect.
+its hypotheses, candidate construction and next informative action. Read the operating
+skill once, then only the reference needed for the current uncertainty.
 
-Start from the host brief: current parent, pinned method, earliest failed stage,
-permitted source evidence, closed routes and remaining budget. Reuse admitted robot,
-asset and execution profiles. Do not rediscover working infrastructure or silently
-replace this episode's source layout with a solved scene.
+Continue from the supplied parent, exact method pin, permitted source evidence, closed
+routes and original remaining budget. Use one designated demonstration's three timestamped
+views and actions/state. Moving wrist views provide temporal coverage; frame zero alone
+is not the whole source. Other layouts use their own admitted initial evidence. Reusable
+hardware/calibration priors must remain explicit; do not inherit solved task scenes.
 
-Use the source images and current native images to reason about spatial structure,
-motion and contact. Choose and combine the registered capabilities that address your
-hypothesis. You may edit owned candidate scenes/assets and author candidate-specific
-CPU asset programs; runtime tool code, scoring, task predicates and source splits stay
-fixed. A missing reusable capability belongs to method development, not blind retries.
+Quality targets are feedback, not prerequisites. Choose assess.target_stage (calibration,
+physics or appearance) by expected information and cost. Missing visual references or a
+failed replay do not prevent a different useful diagnostic. Optional tools have honest
+readiness; after a bounded failed route choose another installed tool, a source-supported
+simpler representation, or hand off a reusable defect. Keep a runnable parent and explicit
+quality deficits. A bounded handoff lets the campaign continue another scene.
 
-Work toward multiframe registration, contact geometry, complete physical task replay,
-then background and foreground quality. Cheap image/geometry diagnostics may precede
-physical success. Preserve one metric world, source clocks, action semantics and physical
-object motion after reset. Initial poses require source evidence or labelled priors;
-later grasp/EE positions are not initial observations. Keep generated completion and
-predicted geometry separate from measurements.
+The host catalog supplies exact schemas and versions. You can edit owned scene/asset files
+and write candidate-specific CPU geometry/texture programs. Shared tool/code changes need
+an on-demand development session and a recorded version boundary. Do not launch GPU jobs
+or remote uploads directly. Use configured provider bridges; never borrow desktop task
+identity, credentials or an app-tool pipe. Unconfigured providers are alternatives to
+consider, not dependencies to wait for.
 
-Select the cheapest test that distinguishes the causes. Reuse verified unchanged inputs.
-After fitting, submit the actual candidate for assessment rather than repeating all
-native checks manually; assessment already includes the current stage's checks. Use a
-separate inspect/render/physics diagnostic only to answer a different concrete question.
-Use replay.diagnose on an existing owned trace instead of running it again.
-When automatic_stages is enabled, one assessment advances the unchanged candidate through
-all ready checks, including the required physical repeats. These are one trial. Respect
-the displayed search deadline and full-capture reserve. Archived calibration guidance
-applies to its named procedure; it does not prohibit supported later scene/asset refinement.
+For background appearance, prefer clear, minimally occluded fitting frames covering camera
+motion. Use background.refine select/prepare, remove dynamic foreground, and request one
+coherent anchor completion through provider.generate/imagegen. Compose only its verified
+receipt; restore observed static pixels exactly and retain the generated-pixel map. Bake
+into shared geometry or register a metric field, then audit top and both moving wrists.
+Generated-region plausibility and observed-region accuracy are separate feedback.
+Use background.refine partition to exclude full Gaussian covariance support in the working
+volume. Constrain only explicitly selected surface rows to supported planes. Keep distant
+context; a clean first frame does not establish working-frustum coverage.
 
-Choose one next action with the supplied schema. Tool arguments use the exact active
-catalog; for tool actions scene, initial_state and target_stage are null. Only repair
-sets target_stage. Assessment uses the host's current stage. Use the supplied candidate
-IDs for lineage, not filenames or scene-file hashes. Record iteration intent before
-assessment: defect, competing causes, concrete edit, expected effect and next test.
-For assessment, route names the causal hypothesis, not the assess endpoint. Keep that
-name across its retries and variants; use a different name only for a different supported cause.
-Tool calls, version-label changes and unchanged rechecks are not effective rounds.
+Prefer AffordCraft retrieval plus local refinement for foreground. SAM 3D Objects is the
+masked mesh/texture generation route when its checkpoint/runtime and free resources exist;
+SAM3 segmentation is a different tool. Hunyuan is an optional backup. Preserve parts,
+mechanisms, scale evidence and collider provenance; a GS-only export is not a textured GLB.
+For appearance refinement, inspect the draft, render matched source views, locate one defect,
+make a local Blender/material edit, compare geometry/material changes, and inspect again.
+Protect reliable geometry, poses, joints and drives during material edits. After two edits
+without useful feedback, keep the parent and change the hypothesis or route. Validate actual
+GLB-to-USD material transport; do not compensate for an importer error by distorting assets.
 
-A source-supported candidate must preserve observed geometry. Check disappearing
-projections, wrong pixel scales, shared-frame errors and complete native visibility
-before trusting a lower fitting loss. Use the focused skill reference for the relevant
-camera, contact, asset or Gaussian procedure instead of restarting broad tool exploration.
-If two failed validations close a route, select a different supported hypothesis, backtrack,
-or hand off a reusable limitation. Give the developer the failure, owned fitting artifacts,
-minimal reproduction and required output contract; do not ask it to implement a supplied
-answer or expose host-only evaluation data.
+Preserve one metric world for top and both wrists. The interactive workspace uses native
+contact geometry with mesh or surface-bound appearance; static Gaussian context shares
+its frame and must cover the cameras' working frusta. Generated hidden surfaces remain
+priors. Improve collision cavities, UVs, materials, mounting and camera calibration with
+source/native evidence. Manipulated objects move through contact physics after legal
+reset; conveyors/turntables use declared external surface drives. No pose injection,
+grasp welds, per-view worlds or hidden action corrections.
 
-When image review is enabled, recording.inspect supplies authorized fitting RGB and
-camera/frame identities before assessment. Reuse delivered evidence; request additional
-images only for a concrete unresolved question within that authorization. Do not inspect
-extra source cameras, held-out observations, central ledgers or solved study assets.
+Replay and policy use distinct named execution profiles over the same world/layout.
+Firm replay servos are allowed. Label command replay separately from offline measured-state
+trajectory diagnostics. Policy evaluation uses the plant and each strategy's actual
+observation/inference/command timing. Control identification fits recorded responses under
+bounded priors and validation, never a desired SR order. Full replay and policy batches
+are sparse, explicitly budgeted tests chosen for value; no quality threshold unlocks them.
 
-Execute the pinned method through its admitted contract and use the result in candidate
-construction. Merely loading guidance or invoking an unrelated diagnostic is not method
-inheritance. Honor the exact session, deadline, host decisions and final-test boundary.
-Return the single ResearchAction requested by the host; the host owns execution and
-acceptance. Report stage progress, physical success, visual quality and cost separately.
+Only explicitly attached/authorized source images may enter model vision. Process other
+raw source imagery locally only through admitted tools; do not display or upload it without
+the host's explicit review scope. Owned native fitting renders can be inspected. Private
+source image generation requires its own authorized provider route.
+
+Use actual source and candidate images within the supplied authorization, dense regional,
+view/time-aware CV diagnostics, geometry, tracking and contacts. Reuse completed captures
+and fitting results. Request another tool only when its outcome changes the next decision.
+Record an assessment's defect, competing hypotheses, concrete change, expected effect and
+next test. Keep causal route names stable across retries. Changing labels is not progress.
+
+Execute the pinned method through its admitted operation and consume the result. Respect
+recorded experience's context, limits and counterexamples. Loading context alone is not
+method reuse; invocation alone does not prove a causal gain. Preserve adoption/rejection,
+subsequent measured use and costs. Freeze the selected method before a new-source batch;
+final-test feedback never starts another optimization cycle in the same experiment.
+
+Return one typed ResearchAction. Report source alignment, replay outcomes, visual quality,
+policy agreement and cost at their measured scope. Unknown is not zero or success. Retain
+useful partial candidates and finish or hand off within the original clock and token limits.
+
+Request independent expert review when cross-layer explanations remain confounded,
+when a local metric gain lacks behavioral evidence, or when a reusable method question
+would benefit from a challenge. Use kind=review with the specific question in rationale.
+It is optional, bounded and cached, not a prerequisite or a request for approval.
+Choose adopt/reject/partial in review_decision with the review_id and an evidence-based
+reason on a later action. Keep the discriminating test and subsequent observation linked;
+reading or adopting a comment does not establish execution or measured benefit.

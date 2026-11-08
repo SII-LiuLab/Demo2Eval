@@ -1,0 +1,14 @@
+version: execution-profiles-1
+profiles:
+- name: replay
+  replay_source: wire
+  drives: {}
+  provenance:
+    kind: estimated
+    source: Explicit replay execution profile
+    note: Select delivered commands when recorded; label state/state-trajectory diagnostics separately. Firm servo gains may be supplied per robot and actuator group without changing effort ceilings or the plant.
+- name: policy
+  provenance:
+    kind: estimated
+    source: Shared declared plant
+    note: Uses the plant drives and deployment timing; no replay servo overrides. Hardware identification and learned-policy validation remain separate evidence.

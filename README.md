@@ -1,17 +1,17 @@
 # ARISE
 
 ARISE reconstructs physically interactive simulation scenes from robot demonstrations.
-A scene agent chooses hypotheses and tools; the host executes bounded jobs and evaluates
-candidates. A method agent can propose reusable improvements, which the host compares
-independently before publication and use in later scenes.
+A scene agent chooses hypotheses, tools and candidate worlds. The host executes bounded
+jobs, measures outcomes and retains runnable candidates. On demand, a method agent develops
+reusable procedures that are compared, archived and used in later scenes.
 
-This source distribution contains the runtime, portable configuration and agent operating
-skills. It excludes internal reports, development scripts, tests, experiment history,
-recordings, solved scenes, model weights and machine-specific paths.
+This public source distribution contains the runtime, portable configuration and agent
+operating skills. Internal reports, tests, development scripts, recordings, solved scenes,
+fitted installation profiles, model weights and machine-specific configuration are excluded.
 
-## Install and run
+## Install
 
-Linux and Python 3.11+ are required. Install [uv](https://docs.astral.sh/uv/), then:
+Use Linux, Python 3.11+ and [uv](https://docs.astral.sh/uv/). Run from this checkout:
 
 ```sh
 uv sync --locked --extra vision --extra policy-client
@@ -20,154 +20,106 @@ uv run --locked arise doctor
 cp configs/local.example.yaml configs/local.yaml
 ```
 
-Edit `configs/local.yaml` to point to your Codex CLI and the optional runtimes you use.
-The portable `configs/tools.yaml` registry needs no model weights. Optional integrations
-are in `configs/tools.research.yaml`; their environments must be installed separately.
-Run the following after binding those resources:
+Edit the ignored local configuration to bind your Codex CLI, simulator and selected tool
+environments. `/configure/...` entries are placeholders. No automatic model download or
+GPU workload runs during installation. The portable tool registry requires no weights;
+native execution and optional model routes require separately installed resources and an
+explicit finite run budget. Keep perception/generation environments separate from Isaac.
+
+## Scene and method research
+
+```sh
+uv run --locked arise rsi --config CASE_HARNESS --group GROUP --experiment NAME
+uv run --locked arise develop --config METHOD_CONFIG --experiment NAME
+uv run --locked arise study check --config STUDY_CONFIG
+uv run --locked arise study run --config STUDY_CONFIG --experiment NAME
+```
+
+These uppercase arguments are source-bound configuration paths and identifiers. No
+ready-made real-robot case, accepted method archive or policy checkpoint is included.
+Declare the demonstration, permitted cameras, object catalog, embodiment, initial-state
+evidence, task predicate, deployment and data splits before evaluating a candidate.
+The templates in `configs/` describe the contracts; put concrete cases in `workbench/`.
+
+The two research loops share persistent receipts:
+
+1. **Scene loop:** inspect permitted evidence, choose a hypothesis or tool, construct a
+   shared metric world, assess it and retain the best runnable candidate with its deficits.
+2. **Method loop:** turn reusable defects into program/tool/guidance proposals, compare
+   exact parent and candidate archives, publish supported revisions and execute them on
+   later sources. Rejected branches and their evidence remain available.
+
+Independent expert review is optional and bounded. Its advice enters subsequent decisions
+and method opportunities; adoption/rejection, actions, observed outcomes and versioned
+experience are recorded separately. The default scene profile allows two 60-second expert
+calls. Identical requests reuse saved results, including failures. Unavailable review does
+not block other work. Frozen batches pin both method and experience and disable new
+cross-scene learning, including when independent evaluation is performed separately.
+
+Codex CLI sessions record the selected model/effort, exact session identity, input hashes,
+public actions, elapsed time and token usage or unresolved reservations. Resume preserves
+the original budget. Committed method publication is reconciled across interruptions;
+expired work returns its checkpoint without launching another evaluation. Scientific
+stalls, infrastructure failures and valid task failures remain distinct.
+
+## Reconstruction and evaluation tools
+
+Tools are selected by the evidence, without a fixed mandatory sequence. Bind only the
+routes admitted for the run, then inspect their dependencies:
 
 ```sh
 uv run --locked arise doctor --tools configs/tools.research.yaml --probe
-arise rsi --config CASE_HARNESS --group GROUP --experiment NAME
-arise develop --config METHOD_CONFIG --experiment NAME
-arise study check --config STUDY_CONFIG
-arise study run --config STUDY_CONFIG --experiment NAME
+uv run --locked arise doctor --tools configs/tools.optional.yaml --probe
 ```
 
-`CASE_HARNESS`, `METHOD_CONFIG` and `STUDY_CONFIG` are placeholders for your source-bound
-configurations. No ready-made real-robot case or accepted method archive is bundled.
-The agent uses an explicitly launched Codex CLI with a saved ChatGPT login. Defaults are
-in `configs/agent.yaml` and `configs/rsi.yaml`: a scene has a 200-minute wall-clock limit,
-including a 20-minute final-capture reserve; one CLI call has a 10-minute limit. These
-are execution limits, not a reconstruction-time guarantee. GPU work defaults to zero
-allowance; set an explicit budget before starting model inference or native simulation.
-
-## Which downloads are required?
-
-There is no mandatory pretrained model for the portable core. For a workflow using
-GPT Image Gen clean plates, observed-view Gaussian fitting and existing CAD/mesh assets,
-download weights only for the enabled steps:
-
-| Enabled step | Required local weights |
+| Purpose | Available integration routes |
 | --- | --- |
-| Portable CPU core, 3DGUT/gsplat fitting/rendering, CAD/mesh processing | None; install the corresponding software and supply source data/assets |
-| GPT Image Gen clean-plate editing | None; use an available host image-editing service |
-| Automatic SAM 3 masks | `sam3.pt`; omit this download when supplying reviewed masks yourself |
-| LPIPS visual evaluation | `alexnet-owt-7be5be79.pth` and LPIPS `alex-v0.1.pth` |
-| Local LaMa fallback through `perception.complete` | TorchScript `big-lama.pt` |
-| FlashWorld, VGGT-Ω, DA3, DINOv2, Hunyuan or LoFTR | Only the weights for the selected optional route, listed below |
+| Metric geometry and calibration | CAD, DA3, VGGT-Omega, source masks, camera/initialization fitting |
+| Foreground assets | AffordCraft retrieval, SAM 3D Objects, Blender refinement; optional Hunyuan fallback |
+| Background appearance | Selected fitting views, GPT Image generation/editing, observed-pixel restoration, 3DGUT/gsplat fitting, workspace partition and moving-camera coverage |
+| Execution alignment | Source command/feedback trajectories, bounded bilateral PD/friction/gravity identification, separate replay and policy profiles |
+| Native evidence | Isaac/RoboDojo execution, contact/readback audits, multi-view captures and AsyncSim deployment integration |
+| Evaluation | Regional/temporal visual diagnostics, scoped expert review, full layout replay and sparse frozen-policy trials |
 
-For automatic masking and LPIPS evaluation, start with SAM 3 and the two evaluation
-weight files. LaMa and the optional reconstruction/generation models can wait until
-the selected case needs them.
+`configs/tools.research.yaml` lists native/model requirements. `configs/tools.optional.yaml`
+adds provider and retrieval routes whose paths must be configured explicitly. A declared
+tool or existing checkpoint does not establish successful inference or case acceptance.
 
-## Preferred clean-plate workflow
+The image-generation adapter uses an isolated, traced Codex CLI with its native image tool
+when available; it does not borrow a desktop task's identity or credentials. A configured
+file-based provider bridge is another route. Selected source-image uploads need explicit
+authorization. Generated regions remain priors, and original observed/evaluation pixels
+retain their identities. Local LaMa is an optional completion fallback.
 
-When observed images leave a background hole, prefer **GPT Image Gen** for preparing
-a clean-plate candidate. Keep **LaMa as an optional local fallback**. This is the
-project's workflow preference, not a measured quality ranking between the two models.
-See the [OpenAI image-editing documentation](https://developers.openai.com/api/docs/guides/image-generation).
+There are no mandatory pretrained weights for the portable CPU core. CAD/Blender processing
+and observed-view Gaussian fitting need software and source data, not a generic scene
+checkpoint. Acquire neural weights only for chosen routes: SAM 3 for masks; SAM 3D Objects
+for masked mesh/texture generation; DA3/VGGT-Omega for geometry priors; DINOv2 for retrieval;
+LPIPS/AlexNet for perceptual evaluation; and LaMa, FlashWorld or Hunyuan when selected.
+SAM 3 segmentation and SAM 3D Objects are separate integrations. Registry source links and
+resource lists identify the relevant upstream projects. Keep access terms, revisions,
+hashes and acquired weights outside Git.
 
-1. Select authorized fitting images and identify the region to remove or complete.
-   Keep source geometry, camera calibration and observed-pixel support separate.
-2. Have the host prepare the candidate with its available GPT Image Gen tool. Save the
-   result, prompt, source identities and generated-region mask in the owned workspace.
-3. Restore original pixels outside the admitted edit region and review the boundary.
-   GPT Image masks guide editing; they do not guarantee exact pixel preservation.
-4. Admit the reviewed image as a generated fitting prior or material candidate for the
-   selected background/asset route. Keep original evaluation images unchanged; generated
-   content does not establish hidden geometry, metric scale or material properties.
+## Evidence and data boundaries
 
-**Current integration:** the built-in `perception.complete` operation calls local LaMa.
-GPT Image Gen is not yet registered as a harness tool. The preferred GPT step therefore
-runs as explicit host preprocessing; the standalone scene agent does not automatically
-call it through `perception.complete`. This distribution adds no image API client or
-implicit image uploads. Use only fitting images authorized for the chosen service.
+One world serves every camera. Layout reset uses each episode's permitted initial evidence;
+objects subsequently move through native physics. State replay, command replay and policy
+closed loop provide different evidence. Firm replay servos are separate from the plant
+used in policy evaluation. Higher simulated success alone is not better real-to-sim
+agreement, and expert opinion cannot supply native success labels.
 
-## Background tools and weights
+Freeze policy/checkpoint and transforms, deployment clocks, layout distributions and task
+predicates before measuring policy agreement. Keep validation/test feedback outside
+development and preserve uncertainty. This distribution provides engineering mechanisms;
+it does not certify a new task, visual reconstruction, controller or policy success rate.
 
-For observed static context, ARISE fits a Gaussian field with the pinned official
-[3DGUT implementation](https://github.com/nv-tlabs/3dgrut), then renders it through the
-admitted native/official renderer or [gsplat](https://github.com/nerfstudio-project/gsplat).
-These tools do **not** require a generic pretrained reconstruction checkpoint: fitted
-fields and optimizer checkpoints belong to each scene. The runtime renderer must be
-installed separately and verified in the target simulator.
+The root allowlist in `.gitignore` keeps development and research material out of this
+publication. `AGENTS.md` and `skills/arise-rsi/` are retained because runtime agents read
+them. Local configuration and all acquired/generated resources remain ignored.
 
-When a selected case needs a generated background prior or estimated geometry, acquire
-only the corresponding optional weights:
+## Licensing
 
-| Tool | Weight source and required files | Local path under `workbench/resources/models/` |
-| --- | --- | --- |
-| FlashWorld background generation | [FlashWorld](https://huggingface.co/imlixinyang/FlashWorld) `model.ckpt`; [Wan2.2-TI2V-5B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers) `text_encoder/`, `tokenizer/`, `vae/` with their configs and index files | `flashworld/model.ckpt`; `flashworld-wan-components/{text_encoder,tokenizer,vae}/` |
-| VGGT-Ω camera/depth prior | [facebook/VGGT-Omega](https://huggingface.co/facebook/VGGT-Omega), `vggt_omega_1b_512.pt`; accept the upstream access conditions first | `vggt-omega-512/vggt_omega_1b_512.pt`; keep acquisition metadata in `acquisition.json` |
-| DA3 metric monocular depth | [DA3METRIC-LARGE](https://huggingface.co/depth-anything/DA3METRIC-LARGE), `model.safetensors` and `config.json` | `da3_metric/` |
-| DA3 multiview alternatives | [DA3-GIANT-1.1](https://huggingface.co/depth-anything/DA3-GIANT-1.1) or [DA3-LARGE](https://huggingface.co/depth-anything/DA3-LARGE), each with `model.safetensors` and `config.json` | `da3_giant_1_1/` or `da3-large/` |
-
-The local FlashWorld worker loads its trained checkpoint directly; the listed Wan
-components supply its text encoder, tokenizer and VAE. The upstream FlashWorld app also
-initializes a Wan transformer, so follow that app's own setup if running it outside ARISE.
-Generated pixels and predicted depth remain priors and require independent checks.
-
-## Foreground tools and weights
-
-Foreground assets use explicit meshes, materials and collision geometry. CAD conversion,
-Blender, trimesh and Warp-based geometry/contact operations need software and source assets,
-but no neural weights. Asset selection, scale, support surfaces and collision cavities
-still require source evidence and native verification.
-
-| Tool | Weight source and required files | Local path under `workbench/resources/models/` |
-| --- | --- | --- |
-| SAM 3 segmentation | [facebook/sam3](https://huggingface.co/facebook/sam3), `sam3.pt`; accept the model's access conditions first | `sam3/sam3.pt` |
-| LaMa local clean-plate fallback | [LaMa](https://github.com/advimman/lama) Big-LaMa weights, exported as a compatible **TorchScript** `big-lama.pt` | `lama/big-lama.pt` |
-| DINOv2 asset retrieval | [facebook/dinov2-large](https://huggingface.co/facebook/dinov2-large), `model.safetensors`, `config.json`, `preprocessor_config.json` | `dinov2-large/` |
-| Hunyuan3D-Omni optional shape prior | [tencent/Hunyuan3D-Omni](https://huggingface.co/tencent/Hunyuan3D-Omni), full snapshot with `model/`, `vae/`, `cond_encoder/`, `image_processor/`, `scheduler/` | `hunyuan3d_omni/`; registry checks `model/pytorch_model.bin` |
-
-LaMa's original training checkpoint cannot be made TorchScript-compatible by renaming it.
-Hunyuan is an optional registered shape backend, not a mandatory foreground stage or an
-automatic texture/material pipeline. Install its upstream environment before admission.
-
-Optional diagnostics also use LoFTR's outdoor checkpoint (`workbench/tools/matching/loftr-outdoor.ckpt`),
-from [LoFTR](https://github.com/zju3dv/LoFTR), and two perceptual-metric weights:
-[AlexNet](https://download.pytorch.org/models/alexnet-owt-7be5be79.pth) at
-`torch_evaluation/hub/checkpoints/alexnet-owt-7be5be79.pth`, and
-[LPIPS Alex v0.1](https://github.com/richzhang/PerceptualSimilarity/blob/master/lpips/weights/v0.1/alex.pth)
-at `torch_evaluation/lpips/alex-v0.1.pth`. These metric paths are relative to the same models root.
-
-The tables describe the current mainline tool routes, with portable path aliases retained
-in this distribution. Tools are selected by the case, rather than run in a fixed sequence.
-Check `configs/tools.research.yaml` for the exact interpreter, resource list and version.
-Keep perception/generation environments separate from Isaac Sim/RoboDojo. Dependency
-probes do not establish successful inference, scene quality or physical agreement.
-
-## Download layout
-
-The example local config sets `data_project` to `workbench/resources`, `model_root` to
-its `models/` directory and `tool_root` to `workbench/tools`. For example, after obtaining
-any required upstream access and installing the Hugging Face CLI:
-
-```sh
-hf download facebook/sam3 sam3.pt --local-dir workbench/resources/models/sam3
-hf download depth-anything/DA3METRIC-LARGE model.safetensors config.json \
-  --local-dir workbench/resources/models/da3_metric
-hf download imlixinyang/FlashWorld model.ckpt \
-  --local-dir workbench/resources/models/flashworld
-hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers \
-  --include 'text_encoder/*' 'tokenizer/*' 'vae/*' \
-  --local-dir workbench/resources/models/flashworld-wan-components
-```
-
-These commands are optional downloads, not part of installation. Preserve upstream
-config/tokenizer files, record the downloaded revision and hashes, and keep acquired
-resources outside Git. Runtime jobs disable implicit Hugging Face/Transformers downloads.
-
-## Data and licensing
-
-This repository does not include a source-code license.
-External code, weights, recordings and assets retain their own terms. FlashWorld weights
-are listed as CC BY-NC-SA 4.0; DA3-LARGE / DA3-GIANT-1.1 as CC BY-NC 4.0; VGGT-Ω uses
-Meta's noncommercial research terms; SAM 3 and Hunyuan use their own access/license terms.
-Refer to the linked model cards before acquisition or use. No third-party weights,
-private policy checkpoint, demonstration or solved scene is redistributed here.
-
-The root allowlist in `.gitignore` keeps internal reports, tests, development scripts,
-local config, environments and run artifacts out of this publication. Runtime skill
-files and `AGENTS.md` are retained because the host loads them during agent execution.
+This repository does not include a source-code license. External code, weights,
+recordings and assets retain their own terms; consult their original sources before use.
+No third-party weights, private policy checkpoint, demonstration or solved scene is
+redistributed here.

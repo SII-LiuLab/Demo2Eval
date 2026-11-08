@@ -9,7 +9,13 @@ Read the repository's sole `AGENTS.md`. Work from the selected experiment, host 
 verified capabilities. A fresh workbench has no inherited release or solved scene.
 Configured model files are distinct from case-admitted operations.
 
-## Choose the owner
+## Continue with one owner
+
+Quality targets are feedback. Choose calibration, physics or appearance diagnostics by
+the current uncertainty and cost; a failed score does not prevent another useful check.
+Keep a best runnable candidate with explicit deficits. Optional tool failures close that
+route, not the scene or campaign. Development/review sessions are bounded and on demand.
+Do not wait for qualification or perfect scores before continuing authorized work.
 
 | Work | Entry point | Focused reference |
 | --- | --- | --- |
@@ -29,7 +35,7 @@ Recover the current parent, exact method pin, permitted sources, layout/reset bi
 closed hypotheses and remaining deadline from the brief and scoped ledger snapshot.
 Reuse the complete admitted embodiment/control profile; recover this source's layout
 from its own allowed observations. General profiles live in `configs/robots/`; case
-facts live in the explicitly supplied, ignored case configuration under `workbench/`.
+facts live in explicitly supplied, ignored case configurations under `workbench/`.
 
 Read exact arguments/readiness from the active host catalog. Do not print or rediscover
 the full catalog every turn. Reuse completed unchanged results; different route prose,
@@ -65,7 +71,7 @@ failed candidates, owned evidence, minimal reproduction and required input/outpu
 contract. Let development own the reusable solution; do not ask a human to supply its
 algorithm. A host programming failure must be repaired before resuming the study.
 
-Independent parent/candidate comparison precedes publication. Execute the exact accepted
+Record parent/candidate comparison and the reason for adoption or rejection. Execute the exact selected
 archive in a subsequent scene session and consume its output. Context loading, a tool
 unit test or publication alone does not establish reconstruction improvement. After
 warmup, freeze the method and keep new-source batch/test feedback outside development.

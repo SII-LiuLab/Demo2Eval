@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 
 from arise.domain.contracts import Contract
+from arise.rsi.opportunities import MethodOpportunity
 from arise.rsi.tools import ARGUMENTS, ToolCall
 from arise.runtime.jobs import JobSpec
 
@@ -30,9 +31,17 @@ class IterationIntent(Contract):
         return self
 
 
+class ReviewDecision(Contract):
+    review_id: str = Field(min_length=1, max_length=128)
+    decision: Literal["adopt", "reject", "partial"]
+    reason: str = Field(min_length=8, max_length=2000)
+
+
 class ResearchAction(Contract):
     version: Literal["coding-action-1"] = "coding-action-1"
-    kind: Literal["tool", "job", "assess", "finish", "handoff", "repair", "return", "backtrack"]
+    kind: Literal[
+        "tool", "job", "assess", "finish", "handoff", "repair", "return", "backtrack", "review"
+    ]
     route: str = Field(
         description="Stable hypothesis or repair route, shared by its retries and candidate "
         "variants. Name the cause being tested, not the assess endpoint. Change it only "
@@ -40,6 +49,8 @@ class ResearchAction(Contract):
     )
     rationale: str
     iteration: IterationIntent | None = None
+    opportunity: MethodOpportunity | None = None
+    review_decision: ReviewDecision | None = None
     job: JobSpec | None = None
     tool: ToolCall | None = None
     scene: Path | None = None
@@ -53,6 +64,8 @@ class ResearchAction(Contract):
 
     @model_validator(mode="after")
     def explicit_action(self):
+        if self.opportunity is not None and self.kind not in {"assess", "finish", "handoff"}:
+            raise ValueError("learning opportunities accompany assess, finish or handoff only")
         if not self.route.strip() or not self.rationale.strip():
             raise ValueError("research actions need a route and an evidence-based rationale")
         if self.kind == "assess" and self.route == self.kind:
@@ -68,15 +81,17 @@ class ResearchAction(Contract):
         elif self.kind == "repair":
             if self.target_stage is None or any((self.job, self.scene, self.initial_state)):
                 raise ValueError("repair requires a target stage and rationale only")
-        elif self.kind in {"handoff", "backtrack"}:
+        elif self.kind in {"handoff", "backtrack", "review"}:
             if any((self.job, self.scene, self.initial_state)):
                 raise ValueError("handoff and backtrack require only route and rationale")
         elif self.job is not None or (
             self.kind in {"assess", "finish", "return"} and self.scene is None
         ):
             raise ValueError("assessment and finish require a scene, never a tool job")
-        if self.kind != "repair" and self.target_stage is not None:
-            raise ValueError("only repair actions select a target stage")
+        if self.kind == "review" and self.review_decision is not None:
+            raise ValueError("a review request cannot decide its own advice")
+        if self.kind not in {"repair", "assess"} and self.target_stage is not None:
+            raise ValueError("only assessment and repair actions select a feedback focus")
         return self
 
 
@@ -84,8 +99,10 @@ class BenchmarkNeedsInput(ValueError):
     """A host-owned evidence prerequisite is missing; do not invent a replacement."""
 
 
-def request_schema(role: str) -> dict:
+def request_schema(role: str, *, review_enabled: bool = False) -> dict:
     schema = ResearchAction.model_json_schema()
+    if not review_enabled:
+        schema["properties"]["kind"]["enum"].remove("review")
     if role == "runtime":
         schema["properties"].pop("job")
         schema["properties"]["kind"]["enum"].remove("job")
@@ -93,9 +110,11 @@ def request_schema(role: str) -> dict:
     return schema
 
 
-def structured_request_schema(tool_names: tuple[str, ...] | None = None) -> dict:
+def structured_request_schema(
+    tool_names: tuple[str, ...] | None = None, *, review_enabled=False
+) -> dict:
     """Disjoint operations prevent irrelevant scene/tool fields on terminal actions."""
-    schema = request_schema("runtime")
+    schema = request_schema("runtime", review_enabled=review_enabled)
     variants = []
     for name, model in ARGUMENTS.items():
         if tool_names is not None and name not in tool_names:
@@ -146,6 +165,7 @@ def structured_request_schema(tool_names: tuple[str, ...] | None = None) -> dict
             "scene": {"type": "string"},
             "initial_state": fields["initial_state"],
             "iteration": {"$ref": "#/$defs/IterationIntent"},
+            "target_stage": fields["target_stage"],
         },
         "finish": {"scene": {"type": "string"}, "initial_state": fields["initial_state"]},
         "return": {"scene": {"type": "string"}, "initial_state": fields["initial_state"]},
@@ -155,6 +175,8 @@ def structured_request_schema(tool_names: tuple[str, ...] | None = None) -> dict
         "handoff": {},
         "backtrack": {},
     }
+    if review_enabled:
+        extras["review"] = {}
     for kind, specific in extras.items():
         if kind == "tool" and not variants:
             continue
@@ -166,6 +188,12 @@ def structured_request_schema(tool_names: tuple[str, ...] | None = None) -> dict
                     "kind": {"type": "string", "enum": [kind]},
                     "route": fields["route"],
                     "rationale": fields["rationale"],
+                    **({"review_decision": fields["review_decision"]} if kind != "review" else {}),
+                    **(
+                        {"opportunity": fields["opportunity"]}
+                        if kind in {"assess", "finish", "handoff"}
+                        else {}
+                    ),
                     **specific,
                 },
             }

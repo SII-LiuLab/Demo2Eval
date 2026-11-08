@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import time
 import traceback
@@ -23,6 +24,7 @@ from arise.rsi.protocol import (
     structured_request_schema,
 )
 from arise.rsi.records import RecursionLedger, candidate_fingerprint
+from arise.rsi.review import ReviewTrail, review_fitting
 from arise.rsi.reward import RewardPolicy, summarize_metrics
 from arise.rsi.tools import HostTools
 from arise.runtime.capabilities import Registry
@@ -43,6 +45,15 @@ def performance_targets(count, elapsed, policy, result):
     }
 
 
+def tool_boundary(call):
+    name = "tool/" + call.name
+    if call.name in {"model.infer", "provider.generate"}:
+        name += "/" + str(
+            call.arguments.get("capability", call.arguments.get("provider", "unknown"))
+        )
+    return name
+
+
 class ResearchLoop:
     def __init__(
         self,
@@ -57,8 +68,11 @@ class ResearchLoop:
         policy: ResearchPolicy | None = None,
         started_unix_s: float | None = None,
         method_instance=None,
+        deadline_unix_s: float | None = None,
+        review_session=None,
     ):
         self.root, self.session, self.registry = root.resolve(), session, registry
+        self.review_session = review_session
         self.runner = Runner(self.root)
         self.assess = assess
         self.method = None
@@ -76,6 +90,11 @@ class ResearchLoop:
         self.images = images
         self.policy, self.started_unix_s = policy, started_unix_s
         self.deadline_unix_s = None
+        self.host_deadline_unix_s = deadline_unix_s
+        self.progress_scope = {
+            "component_metrics": policy.progress_components if policy else None,
+            "minimum_gain": policy.progress_minimum_gain if policy else 0,
+        }
         self.decision_deadline_unix_s = None
         if turn_slice is not None and (isinstance(turn_slice, bool) or turn_slice < 1):
             raise ValueError("turn slice must be a positive integer")
@@ -85,6 +104,73 @@ class ResearchLoop:
     def _guard(self):
         if any(not Path(p).is_file() or digest(Path(p)) != h for p, h in self.versions.items()):
             raise ValueError("frozen implementation, evidence or evaluation protocol changed")
+
+    def _expert(self, action, feedback, experiment, directory, closed):
+        policy = self.policy.reviewer if self.policy else None
+        if policy is None or policy.max_calls == 0 or feedback.get("final_test"):
+            self.reviews.event("review_deferred", {"reason": "review is unavailable in this scope"})
+            return
+        facts = fitting_feedback(feedback)
+        payload = json.dumps(facts, sort_keys=True, allow_nan=False)
+        evidence_id = hashlib.sha256(payload.encode()).hexdigest()
+        evidence = directory / f"review-evidence-{evidence_id[:16]}.json"
+        if not evidence.exists():
+            evidence.write_text(payload)
+        files = {str(evidence): digest(evidence)}
+        scene = feedback.get("scene") or getattr(
+            getattr(self.assess, "config", None), "scene", None
+        )
+        if scene and Path(scene).is_file() and Path(scene).suffix in {".yaml", ".yml"}:
+            files[str(Path(scene).resolve())] = digest(Path(scene))
+        packet = {
+            "experiment": experiment,
+            "split": "fit",
+            "scope": evidence_id,
+            "question": action.rationale,
+            "evidence": [f"fitting:{evidence_id}"],
+            "files": files,
+            "candidate": feedback.get("candidate"),
+            "method": self.method.pin.model_dump() if self.method else None,
+            "routes": closed,
+            "unavailable_routes": self.unavailable_tools,
+            "costs": {k: facts.get(k) for k in ("elapsed_s", "cumulative_s", "cost_s")},
+            "feedback": compact_feedback(facts, evidence),
+        }
+        session = self.review_session or CodexSession(self.root, self.session.config)
+        try:
+            selected_images = self._permitted_images(feedback, directory)
+            packet["visual_evidence"] = (
+                "explicit fitting/source and candidate selections"
+                if selected_images
+                else "unknown: no authorized pixels attached"
+            )
+            review_fitting(
+                self.root,
+                session,
+                packet,
+                images=selected_images,
+                deadline_unix_s=self.decision_deadline_unix_s,
+                max_seconds=policy.timeout_s,
+                max_calls=policy.max_calls,
+            )
+        except (ValueError, RuntimeError, OSError, TypeError) as error:
+            self.reviews.event("review_deferred", {"reason": str(error)[:1000]})
+        self._guard()
+        if any(not Path(p).is_file() or digest(Path(p)) != sha for p, sha in files.items()):
+            raise ValueError("expert review changed bound fitting evidence or candidate")
+        self.reviews.write()
+
+    def _permitted_images(self, feedback, directory):
+        images = self.images
+        if self.policy and self.policy.review_images and feedback.get("review_images"):
+            paths = tuple(Path(p) for p in feedback["review_images"])
+            for path in paths:
+                allowed = (directory, self.root / "assessments" / directory.name)
+                if not any(path.resolve().is_relative_to(root.resolve()) for root in allowed):
+                    raise ValueError("preview is outside this experiment's fitting evidence")
+            reviewed = stage_review_images(paths, directory)
+            images = tuple(dict.fromkeys((*reviewed, *images)))[:10]
+        return images
 
     @staticmethod
     def _inside(path: Path, directory: Path):
@@ -135,10 +221,19 @@ class ResearchLoop:
                 raise ValueError("candidate scene is missing; complete its managed tool job first")
             if action.initial_state is not None:
                 self._inside(action.initial_state, directory)
-                if not action.initial_state.is_file() or not hasattr(self.assess, "workflow"):
-                    raise ValueError(
-                        "explicit initialization needs a staged workflow and state file"
+                if not action.initial_state.is_file():
+                    raise ValueError("explicit initialization needs an owned state file")
+                prepare = getattr(self.assess, "prepare", None)
+                if not callable(prepare):
+                    raise ValueError("evaluator does not support explicit initialization")
+                try:
+                    inspect.signature(prepare).bind(
+                        action.scene, initial_state=action.initial_state
                     )
+                except (TypeError, ValueError) as error:
+                    raise ValueError(
+                        "evaluator preparation contract does not support explicit initialization"
+                    ) from error
         if action.kind == "return" and not hasattr(self.assess, "return_repair"):
             raise ValueError("return requires a staged repair subproblem")
 
@@ -174,16 +269,35 @@ class ResearchLoop:
     def _run(self, experiment: str, prompt: str, directory: Path) -> dict:
         ledger = self.root / "ledger.sqlite"
         recursions = RecursionLedger(ledger, experiment)
+        self.reviews = ReviewTrail(
+            self.root,
+            experiment,
+            directory,
+            method=self.method.pin.model_dump() if self.method else None,
+            learning=self.policy is not None
+            and self.policy.learn_experience
+            and not self.policy.final_test,
+            source_identity=getattr(getattr(self.assess, "template", None), "case", None),
+            limits=self.policy.reviewer.model_dump()
+            if self.policy and self.policy.reviewer
+            else None,
+        )
+        playbook = self.reviews.snapshot()
         if self.method is not None:
             self.method.loaded(experiment)
             prompt += (
                 "\nSelected archived method "
                 + self.method.pin.version
                 + "; use its admitted high-level operation for archived execution.\n"
-                + self.method.context
             )
 
         def finish(result):
+            if self.policy and self.policy.continuous:
+                retained = recursions.best_runnable(
+                    getattr(self.assess, "config", None), **self.progress_scope
+                )
+                if retained is not None:
+                    result["retained_candidate"] = retained
             if self.deadline_unix_s is not None:
                 elapsed = time.time() - self.started_unix_s
                 count = sum(r["effective"] for r in recursions.rows())
@@ -213,6 +327,7 @@ class ResearchLoop:
             },
             "images": {str(p): digest(p) for p in self.images},
             "research_policy": self.policy.model_dump(mode="json") if self.policy else None,
+            "review_playbook": playbook,
         }
         with Store(ledger) as store:
             existing = store.db.execute(
@@ -243,6 +358,26 @@ class ResearchLoop:
                         },
                     )
                 self.deadline_unix_s = self.started_unix_s + self.policy.wall_seconds
+                deadline = store.db.execute(
+                    "SELECT detail FROM events WHERE entity=? AND kind='campaign_deadline' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (experiment,),
+                ).fetchone()
+                if deadline:
+                    self.deadline_unix_s = min(
+                        self.deadline_unix_s, json.loads(deadline[0])["deadline_unix_s"]
+                    )
+                if self.host_deadline_unix_s is not None:
+                    self.deadline_unix_s = min(self.deadline_unix_s, self.host_deadline_unix_s)
+                    if (
+                        not deadline
+                        or self.deadline_unix_s < json.loads(deadline[0])["deadline_unix_s"]
+                    ):
+                        store.event(
+                            experiment,
+                            "campaign_deadline",
+                            {"deadline_unix_s": self.deadline_unix_s},
+                        )
                 self.decision_deadline_unix_s = (
                     self.deadline_unix_s - self.policy.final_capture_reserve_s
                 )
@@ -283,6 +418,7 @@ class ResearchLoop:
         self.action_error_streaks = checkpoint.get(
             "action_error_streaks", self.action_errors.copy()
         )
+        self.unavailable_tools = checkpoint.get("unavailable_tools", {})
         expired = self.deadline_unix_s is not None and time.time() >= self.deadline_unix_s
         recovery = expired and (directory / "final/capture.json").is_file()
         if expired and not recovery:
@@ -344,14 +480,34 @@ class ResearchLoop:
             return finish(self._finalize_best(experiment, directory, recursions, recovery=True))
 
         def action_error(boundary, detail, turn):
+            transient = detail.get("state") in {"queued", "deferred"} or (
+                detail.get("execution_started") is not True
+                and "GPU queue wait exceeded budget" in str(detail.get("error", ""))
+            )
+            if transient:
+                detail.update(
+                    failure_kind="resource_wait",
+                    retryable=True,
+                    next_action="defer this tool or retry within the unchanged experiment budget",
+                )
+                self.search.deferred(action, stage=getattr(self.assess, "stage", "acceptance"))
+                self._checkpoint(experiment, directory, turn, detail, closed)
+                return None
             # Bound bad requests/execution independently of scientific route verdicts.
             # Stable host boundaries prevent a changed route label from resetting retries.
             self.action_errors[boundary] = self.action_errors.get(boundary, 0) + 1
             self.action_error_streaks[boundary] = self.action_error_streaks.get(boundary, 0) + 1
             detail["error_boundary"] = boundary
             detail["error_streak"] = self.action_error_streaks[boundary]
+            optional = boundary.startswith(("tool/", "job/"))
+            if self.policy and self.policy.continuous and optional:
+                if self.action_error_streaks[boundary] >= 2:
+                    self.unavailable_tools[boundary] = detail.copy()
+                    detail["next_action"] = "use an available alternative; this route is suspended"
             self._checkpoint(experiment, directory, turn, detail, closed)
             if self.action_error_streaks[boundary] >= 2:
+                if self.policy and self.policy.continuous and optional:
+                    return None
                 return finish({"state": "protocol_failed", "complete": False, "feedback": detail})
             return None
 
@@ -360,7 +516,10 @@ class ResearchLoop:
             for boundary in boundaries:
                 self.action_error_streaks.pop(boundary, None)
 
-        if any(count >= 2 for count in self.action_error_streaks.values()):
+        if any(
+            count >= 2 and boundary not in self.unavailable_tools
+            for boundary, count in self.action_error_streaks.items()
+        ):
             # Also cover interruption after the checkpoint and before the terminal result.
             return finish({"state": "protocol_failed", "complete": False, "feedback": feedback})
         for turn in range(checkpoint["turn"], self.session.config.max_turns):
@@ -415,7 +574,10 @@ class ResearchLoop:
                     ""
                     if structured
                     else json.dumps(
-                        request_schema(self.policy.role if self.policy else "development")
+                        request_schema(
+                            self.policy.role if self.policy else "development",
+                            review_enabled=bool(self.policy and self.policy.reviewer),
+                        )
                     )
                 )
                 + "\nPrevious verified feedback: "
@@ -424,7 +586,28 @@ class ResearchLoop:
                 + json.dumps(closed)
                 + "\nHost search watchdog: "
                 + json.dumps(self.search.brief())
+                + "\nIndependent expert advice and conditional experience:\n"
+                + json.dumps(
+                    self.reviews.brief(
+                        prompt + json.dumps(compact_feedback(feedback, fitting_path))
+                    ),
+                    allow_nan=False,
+                )
             )
+            if self.policy and self.policy.reviewer:
+                instruction += (
+                    "\nRequest bounded independent expertise with kind=review and a specific "
+                    "question in rationale. It is optional and cannot certify native/SR facts. "
+                    "On a subsequent action, review_decision may record adopt/reject/partial "
+                    "with review_id and a reason. Unreferenced advice earns no use/benefit credit."
+                )
+            if self.method is not None:
+                instruction += self.method.context_for(
+                    json.dumps(compact_feedback(feedback, fitting_path), allow_nan=False)
+                    if feedback
+                    else prompt,
+                    experiment,
+                )
             if structured:
                 instruction += (
                     "\nReturn the supplied output schema as your final response: one root action "
@@ -458,12 +641,17 @@ class ResearchLoop:
                     }
                 )
                 catalog = self.tools.catalog()
-                active = {name: tool for name, tool in catalog.items() if tool["available"]}
+                active = {
+                    name: tool
+                    for name, tool in catalog.items()
+                    if tool["available"] and f"tool/{name}" not in self.unavailable_tools
+                }
                 catalog_path = directory / "host-tool-catalog.json"
                 self._inside(catalog_path, directory)
                 catalog_path.write_text(json.dumps(active, indent=2) + "\n")
                 protected = (*protected, catalog_path)
                 instruction += "\nAvailable host tools: " + json.dumps(tuple(active))
+                instruction += "\nSuspended optional routes: " + json.dumps(self.unavailable_tools)
                 instruction += (
                     f"\nExact tool schemas are in the host-owned {catalog_path}. "
                     "Read the needed schema before using a tool; reuse schemas already in "
@@ -501,22 +689,16 @@ class ResearchLoop:
                     schema = directory / "request.schema.json"
                     self._inside(schema, directory)
                     schema.write_text(
-                        json.dumps(structured_request_schema(tuple(active)), indent=2)
+                        json.dumps(
+                            structured_request_schema(
+                                tuple(active), review_enabled=bool(self.policy.reviewer)
+                            ),
+                            indent=2,
+                        )
                     )
                     options.update(output=request, schema=schema)
-                images = self.images
-                if self.policy and self.policy.review_images and feedback.get("review_images"):
-                    paths = tuple(Path(p) for p in feedback["review_images"])
-                    for path in paths:
-                        allowed = (directory, self.root / "assessments" / experiment)
-                        if not any(
-                            path.resolve().is_relative_to(root.resolve()) for root in allowed
-                        ):
-                            raise ValueError(
-                                "preview is outside this experiment's fitting evidence"
-                            )
-                    reviewed = stage_review_images(paths, directory)
-                    images = tuple(dict.fromkeys((*reviewed, *images)))[:10]
+                images = self._permitted_images(feedback, directory)
+                turn_protected = {str(p): digest(p) for p in (*protected, *images)}
                 if images:
                     response = self.session.run(
                         experiment,
@@ -548,7 +730,48 @@ class ResearchLoop:
                     return result
                 return finish({"state": "agent_failed", "complete": False, "error": str(error)})
             self._guard()
+            partial_action = None
             if not response["completed"]:
+                recoverable = response.get("error") in {
+                    "timed_out",
+                    "startup_stalled",
+                    "transport_stalled",
+                    "CLI_exit_stalled",
+                    "CLI exited without a completed turn",
+                }
+                unchanged = all(
+                    Path(p).is_file() and digest(Path(p)) == expected
+                    for p, expected in turn_protected.items()
+                )
+                if (
+                    recoverable
+                    and unchanged
+                    and request.is_file()
+                    and (
+                        request.resolve().is_relative_to(directory)
+                        and request.stat().st_size <= 65536
+                    )
+                ):
+                    try:
+                        partial_action = decode_action(request.read_text(), structured=structured)
+                    except (ValueError, UnicodeError):
+                        pass
+                if partial_action is not None:
+                    self.action_errors["agent"] = self.action_errors.get("agent", 0) + 1
+                    with Store(ledger) as store:
+                        store.event(
+                            experiment,
+                            "agent_partial_action_recovered",
+                            {
+                                "error": response["error"],
+                                "request": str(request),
+                                "request_sha256": digest(request),
+                                "kind": partial_action.kind,
+                                "scope": "Typed artifact only; CLI remains failed and charged. "
+                                "Host scope and evaluation checks still apply.",
+                            },
+                        )
+            if not response["completed"] and partial_action is None:
                 # Retry the last verified tool result, including pending authorized images.
                 # Transport failure is recorded separately, never a replacement observation.
                 feedback = {**feedback, "retry_error": str(response["error"])[:1500]}
@@ -563,11 +786,12 @@ class ResearchLoop:
                 return finish(
                     {"state": "agent_failed", "complete": False, "error": response["error"]}
                 )
-            action_resolved("agent")
+            if response["completed"]:
+                action_resolved("agent")
             try:
                 if not request.is_file() or request.stat().st_size > 65536:
                     raise ValueError("coding turn needs one bounded request JSON")
-                action = decode_action(request.read_text(), structured=structured)
+                action = partial_action or decode_action(request.read_text(), structured=structured)
             except (ValueError, UnicodeError) as error:
                 feedback = {
                     "state": "invalid_action",
@@ -578,8 +802,31 @@ class ResearchLoop:
                     return result
                 continue
             action_resolved("action")
+            if action.kind == "review":
+                self._expert(action, feedback, experiment, directory, closed)
+                self._checkpoint(experiment, directory, turn, feedback, closed)
+                continue
             try:
                 self._action_scope(action, directory)
+                boundary = (
+                    tool_boundary(action.tool)
+                    if action.kind == "tool"
+                    else f"job/{action.job.capability}"
+                    if action.kind == "job"
+                    else None
+                )
+                if boundary in self.unavailable_tools:
+                    feedback = {
+                        "state": "route_unavailable",
+                        "boundary": boundary,
+                        "next_action": "choose another available tool or retain the candidate",
+                    }
+                    self._checkpoint(experiment, directory, turn, feedback, closed)
+                    continue
+                if action.target_stage is not None and action.kind == "assess":
+                    if not hasattr(self.assess, "select_focus"):
+                        raise ValueError("this evaluator has no selectable feedback focus")
+                    self.assess.select_focus(action.target_stage)
                 if action.kind in {"assess", "finish", "return"} and hasattr(
                     self.assess, "prepare"
                 ):
@@ -598,7 +845,7 @@ class ResearchLoop:
                 boundary = (
                     "candidate"
                     if action.kind in {"assess", "finish", "return"}
-                    else f"tool/{action.tool.name}"
+                    else tool_boundary(action.tool)
                     if action.kind == "tool"
                     else f"job/{action.job.capability}"
                     if action.kind == "job"
@@ -619,7 +866,7 @@ class ResearchLoop:
                     ]
                 attempts = [u for u in uses if u.get("version") == self.method.pin.version]
                 if (
-                    not self.method.context
+                    not self.method.has_guidance
                     and not any(u.get("state") == "completed" for u in attempts)
                     and (action.kind == "finish" or not attempts)
                 ):
@@ -631,6 +878,44 @@ class ResearchLoop:
                     }
                     self._checkpoint(experiment, directory, turn, feedback, closed)
                     continue
+            try:
+                review_action = self.reviews.choose(action, turn)
+            except (ValueError, TypeError, KeyError, OSError) as error:
+                self.reviews.event(
+                    "review_processing_error",
+                    {"stage": "decision", "error": str(error)[:1000], "turn": turn},
+                )
+                review_action = None
+            if action.opportunity is not None:
+                measured = recursions.rows()
+                with Store(ledger) as store:
+                    store.event(
+                        experiment,
+                        "method_opportunity",
+                        {
+                            "opportunity": action.opportunity.model_dump(mode="json"),
+                            "source_experiment": experiment,
+                            "turn": turn,
+                            "episode": getattr(
+                                getattr(self.assess, "template", None), "case", None
+                            ),
+                            "proposed_scene_sha256": digest(action.scene) if action.scene else None,
+                            "previous_host_measurement": {
+                                k: measured[-1].get(k)
+                                for k in (
+                                    "candidate",
+                                    "metrics",
+                                    "hard_constraints",
+                                    "run_evidence",
+                                    "cumulative_s",
+                                )
+                            }
+                            if measured
+                            else None,
+                            "scope": "agent learning proposal; previous host measurements remain "
+                            "distinct from current unassessed claims",
+                        },
+                    )
             stages = (
                 getattr(
                     self.assess, "assessment_stages", (getattr(self.assess, "stage", "acceptance"),)
@@ -679,14 +964,15 @@ class ResearchLoop:
                     or feedback.get("valid") is False
                 )
                 if not tool_failed:
-                    action_resolved(f"tool/{action.tool.name}")
+                    action_resolved(tool_boundary(action.tool))
                 if hasattr(self.assess, "tool_milestone"):
                     milestone = self.assess.tool_milestone(self.root, experiment)
                     if milestone.get("workflow_complete"):
                         self._checkpoint(experiment, directory, turn, milestone, closed)
                         return finish({"state": "milestone_reached", **milestone})
                 if tool_failed:
-                    if result := action_error(f"tool/{action.tool.name}", feedback, turn):
+                    self.reviews.outcome(review_action, feedback)
+                    if result := action_error(tool_boundary(action.tool), feedback, turn):
                         return result
                     continue
             elif action.kind == "job":
@@ -778,10 +1064,12 @@ class ResearchLoop:
                         versions={
                             "protocol": digest(self.policy.reward),
                             "benchmark": definition["benchmark"],
+                            "method": self.method.pin.model_dump() if self.method else None,
                             "baseline_candidate": candidate_fingerprint(self.assess.config.scene)
                             if hasattr(self.assess, "config")
                             else None,
                         },
+                        **self.progress_scope,
                     )
                     feedback["recursion"] = {
                         k: record[k]
@@ -798,7 +1086,23 @@ class ResearchLoop:
                             "cumulative_s",
                         )
                     }
-                    if self.method is not None and self.method.context and record["effective"]:
+                    if self.method is not None:
+                        with Store(ledger) as store:
+                            store.event(
+                                experiment,
+                                "method_reuse_feedback",
+                                {
+                                    **self.method.pin.model_dump(),
+                                    "candidate": record["candidate"],
+                                    "comparison": record["progress_comparison"],
+                                    "metrics": record["metrics"],
+                                    "cumulative_s": cumulative,
+                                    "causal_benefit": None,
+                                    "scope": "subsequent scene observation; execution receipts and "
+                                    "paired method comparisons remain separate evidence",
+                                },
+                            )
+                    if self.method is not None and self.method.has_guidance and record["effective"]:
                         runs = tuple(
                             key
                             for key, value in record["run_evidence"].items()
@@ -813,6 +1117,7 @@ class ResearchLoop:
                         return result
                     continue
                 self.search.assessed(feedback, kind=action.kind)
+                self.reviews.outcome(review_action, feedback)
                 if feedback.get("complete") is True:
                     self._checkpoint(experiment, directory, turn, feedback, closed)
                     result = {"state": "complete", "complete": True, "assessment": feedback}
@@ -842,6 +1147,14 @@ class ResearchLoop:
                     if outcome is not None
                     else (not feedback.get("improved") and not feedback.get("baseline"))
                 )
+                component = feedback.get("recursion", {}).get("progress_comparison", {})
+                if (
+                    self.policy
+                    and self.policy.progress_components is not None
+                    and component.get("allowed")
+                    and component.get("improved")
+                ):
+                    failed = False
                 if failed and action.kind != "return":
                     # Automatic assessment can fail downstream of its starting stage.
                     stage = feedback.get("assessed_stage", "acceptance")
@@ -877,6 +1190,8 @@ class ResearchLoop:
                 return finish(
                     {"state": "needs_attention", "complete": False, "reason": action.rationale}
                 )
+            if action.kind not in {"assess", "finish", "return"}:
+                self.reviews.outcome(review_action, feedback)
             self._checkpoint(experiment, directory, turn, feedback, closed)
         if self.policy and self.policy.final_capture_reserve_s:
             return finish(self._finalize_best(experiment, directory, recursions))
@@ -909,7 +1224,7 @@ class ResearchLoop:
         rows = [
             r
             for r in measured
-            if r.get("reconstruction_valid")
+            if r.get("measurement_valid", r.get("reconstruction_valid"))
             and Path(r["scene"]).is_file()
             and candidate_fingerprint(Path(r["scene"])) == r["candidate"]
         ]
@@ -933,10 +1248,20 @@ class ResearchLoop:
         best = None
         for row in rows:
             parent = lineage.get(row.get("parent"))
-            if parent is not None and not compare_progress(parent, row)["allowed"]:
+            if (
+                parent is not None
+                and not compare_progress(parent, row, **getattr(self, "progress_scope", {}))[
+                    "allowed"
+                ]
+            ):
                 continue
-            comparison = compare_progress(best, row)
-            if comparison["allowed"] and (best is None or comparison["improved"]):
+            comparison = compare_progress(best, row, **getattr(self, "progress_scope", {}))
+            if comparison["allowed"] and (
+                best is None
+                or comparison["improved"]
+                or row["candidate"] == best["candidate"]
+                and row.get("measurement_valid", row.get("reconstruction_valid"))
+            ):
                 best = row
         source = Path(best["scene"]) if best else self.assess.config.scene
         state = best.get("initial_state") if best else None
@@ -978,6 +1303,7 @@ class ResearchLoop:
             "routes": closed,
             "action_errors": getattr(self, "action_errors", {}),
             "action_error_streaks": getattr(self, "action_error_streaks", {}),
+            "unavailable_tools": getattr(self, "unavailable_tools", {}),
             "search": self.search.state,
         }
         feedback_path = directory / f"feedback-{turn + 1:03d}.json"

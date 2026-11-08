@@ -1,4 +1,7 @@
-Annotate only the attached initial fitting frames in their original pixel coordinates.
+Annotate the attached initial fitting frames in their original pixel coordinates.
+The host may also attach timestamped temporal contact sheets from the same permitted
+demonstration. Use them to understand view coverage, visibility changes and mechanisms;
+all returned bounding boxes still refer to the separately attached initial frame.
 Return the supplied structured JSON directly. Do not run commands, read repository or
 experiment history, or write files. The host supplies the exact camera/image order,
 native dimensions and required object identities.

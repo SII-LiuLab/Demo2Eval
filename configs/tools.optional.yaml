@@ -1,0 +1,66 @@
+capabilities:
+- name: sam3d-objects
+  version: upstream-880389b-objects-1
+  kind: generation
+  executable: ${sam3d_python}
+  libraries: ["${sam3d_source}", "${sam3d_source}/notebook"]
+  modules: [sam3d_objects, inference]
+  resources: ["${sam3d_pipeline}"]
+  gpu: true
+  gpu_reservation_gib: 30
+  source: https://github.com/facebookresearch/sam-3d-objects
+  license: SAM License; gated checkpoint access and upstream terms required
+  supports: [masked_object_mesh, baked_uv_texture_prior]
+  limitations:
+  - SAM 3D Objects is distinct from SAM3 segmentation
+  - upstream requires a GPU with at least 32 GB VRAM; never preempt other jobs
+  - adapter requests real textured GLB; GS-only output is rejected
+  - scale, layout, hidden shape and collision quality require separate source validation
+- name: imagegen
+  version: codex-imagegen-1
+  kind: generation
+  protocol: codex-imagegen-1
+  remote: true
+  executable: ${python}
+  resources: ["${codex}"]
+  source: https://platform.openai.com/docs/guides/image-generation
+  license: configured provider terms; generated assets retain provenance
+  supports: [image_generation, texture_prior]
+  limitations:
+  - requires the standalone Codex image_generation capability and coding-plan login
+  - runs an isolated traced Codex CLI session; desktop task pipes are never inherited
+  - raw demonstration upload requires authorization
+- name: meshy
+  version: configured-provider-1
+  kind: generation
+  protocol: request-bridge-1
+  remote: true
+  executable: ${meshy_bridge}
+  source: https://docs.meshy.ai/
+  license: provider and acquired asset terms
+  supports: [text_to_mesh, image_to_mesh, texture_prior]
+  limitations:
+  - explicit configured provider; no implicit credentials or source uploads
+  - generated shape, scale and contacts require source validation
+- name: affordcraft
+  version: configured-local-1
+  kind: retrieval
+  executable: ${project}/.venv/bin/python
+  resources: ["${affordcraft_index}", "${affordcraft_manifest}"]
+  source: https://github.com/AffordCraft/AffordCraft
+  license: upstream code and retrieved asset terms
+  supports: [structured_asset_retrieval]
+  limitations: [retrieval is a prior; contact diagnostics are feedback]
+- name: worldmirror
+  version: configured-local-1
+  kind: multiview_geometry
+  gpu: true
+  gpu_reservation_gib: 10
+  executable: ${worldmirror_bridge}
+  protocol: request-bridge-1
+  libraries: ["${worldmirror_source}"]
+  resources: ["${worldmirror_checkpoint}"]
+  source: https://github.com/Tencent-Hunyuan/HunyuanWorld-Mirror
+  license: upstream code and checkpoint terms
+  supports: [camera_depth_geometry_prior]
+  limitations: [predictions need metric registration and held-frame checks]

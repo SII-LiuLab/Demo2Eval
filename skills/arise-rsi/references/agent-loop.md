@@ -1,10 +1,19 @@
 # Agent and host loop
 
+Current runs default to continuous feedback and a single scene owner. Choose an
+assessment's `target_stage` without passing another stage first. Optional tool or
+method failure retains the parent and continues useful work; the campaign can defer
+one scene and run the others. Freeze a selected version after bounded warmup rather
+than waiting for perfect scores. The staged acceptance/repeat ordering below applies
+only to explicitly selected `legacy-stages` regressions. It must not block continuous
+reconstruction. Data integrity, causal policy inputs and finite resource ownership
+still apply to both modes.
+
 For a formal study, run `arise study check --config SELECTED_STUDY` on the actual
-selected config. The public distribution includes no historical studies or solved scenes.
-Missing source restrictions, independent episode states, camera references or a reviewed
-suite stop formal admission before model turns. Retained best scenes supplied by the user
-are regression references, not source-only starting assets.
+selected config. No historical case or solved scene is bundled with this runtime.
+Missing source restrictions, independent episode states, camera
+references or a reviewed suite stop formal admission before model turns. Retained best
+scenes in bundle.yaml are regression references, not source-only starting assets.
 Run arise rsi --config CASE_HARNESS --group GROUP --experiment NAME.
 Use one experiment identity throughout continuation. Check its recorded session, best
 parent, closed routes and remaining budget before resuming; do not start a new name to
@@ -13,6 +22,17 @@ develop and a new frozen method boundary, then a fresh scene comparison through 
 The installed Codex CLI uses gpt-6.1-sol and the saved ChatGPT coding-plan login.
 configs/agent.yaml selects the session; configs/rsi.yaml selects runtime/development role,
 wall deadline and iteration target. API-key variables are removed from the child process.
+All roles share the workbench's CLI ledger. Each launch atomically holds its configured
+`turn_reservation_input_tokens` / `turn_reservation_output_tokens`. A timeout retains that
+allocation and any larger reported lower bound; it never becomes a zero-cost turn.
+Public response counters provide a watchdog. These are accounting allocations and
+turn-boundary limits, not provider-enforced per-request token caps.
+`arise --workbench WORKBENCH usage` recovers attested terminal counters from saved streams.
+An old unreserved bill requires explicit host coverage via `usage --coverage AUTHORIZATION`:
+JSON fields `turn_event`, `reservation: {input_tokens, output_tokens}`, and `authorization`.
+Coverage records remain unknown bills, cannot reduce existing charges, and do not renew
+the shared budget. A timed-out session without final usage rolls into a linked fresh
+session under the same experiment, costs and original deadline.
 Both controllers freeze repository AGENTS, the base skill and its Markdown references,
 as well as the selected prompt. A guidance change needs a new version boundary; resumed
 sessions cannot silently read a different operating method.
@@ -41,6 +61,12 @@ validation/final-test values do not. A published method must execute in a subseq
 scene session, and intermediate versions reserve final testing for the last frozen one.
 The initial callable is admitted as a baseline archive, separately from improvement
 publication. Study V0 and the first method comparison must use the same pinned bytes.
+Interrupted incremental studies replay committed method transitions before consuming
+opportunities. Started scene jobs retain their exact code and experience pins. Technical
+recoveries keep their pending proposals and do not count as rejected scientific hypotheses.
+Experience accumulates as versioned, deduplicated deltas and measured program branches.
+Retrieve by the current fitting problem; retrieval, execution and measured benefit are
+separate receipts. Frozen batches read the pinned experience and retrieval snapshot only.
 Formal method suites need a reconstruction objective, reviewed native validator and
 component regression guardrails. A diagnostic release certifies only that diagnostic.
 
@@ -271,6 +297,110 @@ the CLI's schema subset. Fixed tuples use items-based arrays with retained lengt
 the host still validates full positional types. A transport/schema rejection is an
 infrastructure failure, not an evaluated scene candidate.
 
-For source inspection, use the admitted `recording.inspect` operation and its fitting-only
-feedback. `native.inspect` requires explicit recordings, bindings, robot resources and
-native runtime admission. Inspection milestones do not certify a complete reconstruction.
+A source/tool preflight verifies source identity, a named host operation and resumed
+feedback. It does not establish reconstruction quality. Keep the exact archived-method
+execution and source identities in the receipt; stop when the declared preflight is complete.
+An optional --native-harness with explicit recordings, recording_bindings, robot asset and
+contact_subjects also checks native.inspect. Its host allowlist admits inspection only;
+it cannot assess scenes or turn a completed process into a successful reconstruction.
+
+Use per-case recordings and recording_bindings for HDF episodes. Preserve the actual file
+identity instead of selecting a task from an ambiguous parent directory. Frozen cases include
+source bytes and mapping/timing evidence. Uniform index clocks are not measured hardware sync.
+Check source/action relations: a future-state label is not an independent motor command log.
+Inspect loaded collision bodies before replay; a visual-only robot description is inadmissible
+for physical task acceptance. Do not repair a source/model mismatch by silently clipping data.
+
+## Shared infrastructure for the next study
+
+Human-directed infrastructure changes are shared base revisions, not measured method gains.
+Keep cold-start v2 immutable. Main-study hardware execution, camera installation and station
+priors must be explicit; recover each episode's layout and appearance from its permitted
+left/top/right observations. The host owns new case bindings and source-only payloads.
+
+For stage research, set method-suite `objective: reconstruction` and
+`target_stage: research-progress`, and the frozen SceneCheck `target_stage: research-progress`.
+`configs/protocols/research-progress.yaml` defines ordered observable tiers, a 0.01 diagnostic
+fraction and conditional nonregression guards. Utility never certifies SimReady. Passed parent
+facts must remain passed; unknown later stages do not block an earlier gain. Raw per-view
+metrics remain evidence. Final gated reward and visual thresholds are unchanged; missing
+independent geometry remains unknown. Publish and inherit the exact archive through existing
+MethodPin and prepared-geometry contracts.
+
+Study `scene_parallelism` and method-suite `case_parallelism` default to 1 and accept 1–3.
+Use 3 for the new main study; Runner still owns the shared GPU lock. Independent checks follow
+fitting batches, with final testing reserved for the last frozen method. Infrastructure
+interruptions resume the same sessions and original clocks. Do not invent alias trials.
+Use research-policy `closed_route_behavior: change-hypothesis` and development
+`rejected_route_behavior: change-hypothesis` to keep searching after two failed validations;
+the old default is `stop`. The host can configure 3600s scene wall / 1200s full-capture reserve
+and development `max_attempts: 8`, `wall_seconds: 43200`. Respect cumulative host accounting.
+
+The existing `resources.input_geometry_method` plus `method_inputs` can carry a frozen
+source-only payload. Include explicit scene and initial-state paths, embodiment/robot model
+resources, permitted source identities and camera clocks, localization masks/reference and
+assembly plan, shared priors with provenance, and owned fitting geometry/tool/preview paths
+needed by the procedure. Include every dependency in `method_inputs`; omit independent
+validation/test truth and observations. `arise-prepared-geometry-1` supports an owned CPU
+geometry implementation returning scene, initial_state and diagnostics, not just a plan.
+
+CLI `workspace` accepts an existing absolute directory for human-directed development;
+reconstruction sessions remain confined to their proposal workspace, and resume preserves
+exact scope. `max_turns` accepts up to 128 with gpt-6.1-sol and unchanged permission controls.
+Background admission may list `additional_backends` alongside the legacy single `backend`;
+all alternatives retain the same physical/visual surface ownership boundary.
+
+For whole-session validators in managed jobs, use `scene.host_bootstrap(canonical_repository)`
+as the explicit `-c` argument, declaring the canonical host source and check resources as
+frozen inputs. This imports orchestration from the host package; native/model workers still
+freeze their source. Never import a full controller from an incidental tool capsule or
+weaken its guidance/source identity guards to reuse a session.
+
+Review follow-up uses `research-progress-2`. Fixed guards accept
+`minimum_parent_ordinal` (default 0); SSIM/LPIPS nonregression begins at parent ordinal 6,
+while registration/support and known task guards remain active at earlier stages.
+MethodSuite `minimum_gain` defaults to 0; the new research suite may use `5.0e-5`.
+All previously true hard facts remain mandatory. Do not relabel old comparisons.
+
+Automatic assessment can pass registration/initialization and then fail physical task
+success in the same candidate. Retain a verified research-stage gain under the frozen
+positive-fact and numeric guards; the failed task and null final reward stay failed/null.
+Final capture selects from measured, safe candidates using that same comparison.
+The CLI brief is a bounded factual projection of its protected existing feedback file;
+read that file for complete fitting diagnostics instead of repeatedly printing dense reports.
+
+An implementation correction needs stopped owners and an explicit version boundary.
+Study `implementation_epoch` defaults to 0; a positive epoch requires `epoch_reason` and
+uses separate scene/method IDs under the same study. Preserve prior snapshots, source
+sessions, clocks and cumulative costs. This is a declared matched rerun after a common
+infrastructure correction, never a reset of an interrupted candidate's budget or an RSI gain.
+Compare both conditions with the corrected host; do not silently reclassify old failures.
+
+`observable_reconstruction_complete` requires the unchanged physical/visual/source/repeat
+checks plus non-null `observable_reward`. That reward reuses frozen non-geometry rules;
+missing observable metrics do not receive credit. Legacy `complete`/`reward` remain strict,
+with unavailable `geometry_verified` and `policy_ready` unknown. Budget
+`observable_performance_target_met` reports this observable goal separately from legacy
+`performance_target_met`; neither field supplies missing geometry or policy certification.
+
+Optional `perception.complete` takes owned RGB `source` and owned NPZ `support` with a
+native-size boolean `observed` mask. It runs existing local `vision inpaint` through registered
+`lama` and its local checkpoint, preserves observed pixels, and returns completed.png,
+original support/provenance hashes and run IDs. Generated pixels remain estimates, with no
+acceptance. No model install, remote upload or mandatory completion step is introduced.
+
+## Optional expert challenge
+
+The runtime profile admits at most two 60-second expert calls per scene. Request one
+with `kind: review` for cross-layer ambiguity, incomplete behavioral support for a local
+metric gain, or a reusable method question. The host supplies fitting-only evidence,
+current allowed previews, exact versions, failed routes and charged costs. Identical
+requests reuse their recorded result, including failures. A failed or declined review
+leaves the parent and other actions available.
+
+A later action may attach `review_decision` with `review_id`, `adopt`/`reject`/`partial`
+and a reason. Decisions, action receipts, fitting observations and advisory experience
+are linked separately; none proves advice-specific benefit. Accepted method questions
+enter the existing opportunity queue. New method archives snapshot allowed experience.
+`learn_experience` is independent of final-test execution: frozen batches disable live
+cross-scene experience even when a separate host performs independent evaluation.

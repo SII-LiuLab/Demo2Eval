@@ -1,5 +1,17 @@
 # Reusable foreground reconstruction and editing
 
+Prefer registered AffordCraft retrieval and bounded local refinement. A partial local cache
+returns only available entries; acquisition does not require the whole library. Use SAM 3D
+Objects for masked mesh/texture generation when admitted, and Hunyuan as an optional backup.
+SAM3 segmentation is distinct. GS-only output is insufficient: the SAM 3D adapter requests
+mesh postprocessing and texture baking, and rejects missing UV/color textures. Runtime and
+checkpoint readiness are separate from actual inference evidence.
+
+Follow draft → matched multi-view render → defect → local Blender/material edit → native
+comparison. Use `asset.compare` to protect reliable geometry and inspect effective USD
+materials after import. Keep the parent after a bounded unsuccessful route. Texture edits
+preserve poses, mechanisms and collider data; geometry repairs receive separate evidence.
+
 Use an editable asset scaffold, fitting observations and independent native checks.
 The deliverable is a scene-ready asset and its measured result, not a plausible preview.
 Keep case identities, annotations, camera inventories and iteration numbers outside this skill.

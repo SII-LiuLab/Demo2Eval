@@ -45,9 +45,9 @@ class EvaluationScope(Contract):
     predicate: ResourcePin
     sr_tolerance: Finite = Field(gt=0, lt=1)
     confidence: Finite = Field(default=0.95, gt=0.5, lt=1)
-    policy_rollout_limit: int = Field(default=2, ge=0, le=20)
-    policy_evaluation_limit: int = Field(default=2, ge=0, le=2)
-    policy_batch_limit: int = Field(default=1, ge=1, le=10)
+    policy_rollout_limit: int = Field(default=2, ge=0)
+    policy_evaluation_limit: int = Field(default=2, ge=0)
+    policy_batch_limit: int = Field(default=1, ge=1)
     sampling: Literal["independent-conditional-trials", "unverified"] = "unverified"
 
     @model_validator(mode="after")
@@ -122,7 +122,19 @@ class AgentReview(Contract):
     hypotheses: tuple[str, ...]
     next_test: str
     scope: str
+    evidence: tuple[str, ...] = Field(default=(), max_length=24)
+    root_causes: tuple[str, ...] = Field(default=(), max_length=6)
+    expected_impact: str | None = Field(default=None, max_length=2000)
+    method_question: str | None = Field(default=None, max_length=2000)
+    component: str = Field(default="cross-layer", min_length=3, max_length=120)
+    applicability: tuple[str, ...] = Field(default=(), max_length=8)
+    unknowns: tuple[str, ...] = Field(default=(), max_length=12)
     # An agent's judgment never supplies native physical or SR equivalence evidence.
+
+
+class ReviewPolicy(Contract):
+    max_calls: int = Field(default=2, ge=0, le=3)
+    timeout_s: float = Field(default=60, gt=0, le=180, allow_inf_nan=False)
 
 
 class FeedbackRequest(Contract):

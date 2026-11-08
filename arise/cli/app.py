@@ -64,6 +64,8 @@ def main(argv=None):
     cancel = sub.add_parser("cancel")
     cancel.add_argument("run_id")
     sub.add_parser("status")
+    usage = sub.add_parser("usage", help="reconcile CLI receipts or apply explicit host coverage")
+    usage.add_argument("--coverage", type=Path, help="host authorization JSON; never an exact bill")
     context = sub.add_parser("context")
     context.add_argument("--limit", type=int, default=6)
     context.add_argument(
@@ -235,6 +237,23 @@ def main(argv=None):
             args.output.write_text(json.dumps(result, indent=2))
         print(yaml.safe_dump(result, sort_keys=False))
         return 0 if result.get("ready", result.get("complete", True)) else 1
+    elif args.command == "usage":
+        from arise.rsi.agent import CodexConfig, CodexSession
+
+        session = CodexSession(args.workbench, CodexConfig(executable=Path("unused")))
+        claim = session.root / ".codex-token-admission"
+        claim.mkdir(parents=True, exist_ok=True)
+        from arise.runtime.process import control_lock
+
+        with control_lock(claim, persistent=True):
+            result = {"reconciled": session.reconcile_usage()}
+            if args.coverage:
+                result["coverage"] = session.cover_usage(args.coverage)
+            try:
+                result["budget"] = session.campaign_budget()
+            except ValueError as error:
+                result.update(state="needs_budget_reconciliation", reason=str(error))
+            print(json.dumps(result, indent=2))
     elif args.command == "asset":
         print(json.dumps(assets.dispatch(args), indent=2))
     elif args.command == "resolve":
@@ -400,7 +419,12 @@ def main(argv=None):
             turn_slice=args.turn_slice,
         )
         print(yaml.safe_dump(result_summary(result), sort_keys=False))
-        if not result["complete"] and not result.get("workflow_complete"):
+        if (
+            not result["complete"]
+            and not result.get("workflow_complete")
+            and result["state"]
+            not in {"yielded", "evaluated_incomplete", "budget_exhausted", "stalled"}
+        ):
             return 1
     elif args.command == "agent":
         from arise.rsi.agent import CodexConfig, CodexSession, stage_review_images

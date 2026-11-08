@@ -36,5 +36,9 @@ Publication rejection does not erase a measured local gain. Preserve useful owne
 components and their conditions; you may combine them in a later proposal. A partial
 gain never becomes the published runtime default without the complete fixed comparison.
 Keep edits bounded and preserve successful procedures alongside failure corrections.
+Experience deltas use stable keys; change the version when revising a key's content.
+State applicability, the actual procedure, evidence references, limits and counterexamples.
+Unpublished archived programs may be useful alternatives, but are not runtime defaults.
+The host records measured comparison experience; do not invent benefit annotations.
 For skill/prompt changes, request a fresh scene-agent comparison under matched inputs and
 budgets; a helper's output alone does not measure how that guidance changes reconstruction.

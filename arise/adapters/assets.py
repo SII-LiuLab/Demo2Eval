@@ -21,8 +21,11 @@ LIBRARIES = {
 class AffordCraftLibrary:
     """Library-specific paths, with extraction limited to a requested source object."""
 
-    def __init__(self, index: Path, root: Path, manifest: Path | None = None):
+    def __init__(
+        self, index: Path, root: Path, manifest: Path | None = None, *, cache: Path | None = None
+    ):
         self.root = root.resolve()
+        self.cache = cache
         with index.open(newline="") as stream:
             self.rows = list(csv.DictReader(stream))
         document = json.loads((manifest or self.root / "manifest.json").read_text())
@@ -37,11 +40,19 @@ class AffordCraftLibrary:
             raise ValueError("asset path must stay within the selected library root")
         return path
 
+    def source_file(self, candidate_id: str) -> Path:
+        row = next((r for r in self.rows if r["candidate_id"] == candidate_id), None)
+        if row is None:
+            raise ValueError("unknown asset candidate: " + candidate_id)
+        return self._source(self._entry(row))
+
     def search(self, category: str, limit: int = 10, library: str | None = None) -> list[dict]:
         if limit < 1:
             raise ValueError("limit must be positive")
         result = []
         for row in self.rows:
+            if (LIBRARIES[row["library"]], row["source_object"]) not in self.files:
+                continue  # A partial local cache does not promise the full public inventory.
             if row["category"].casefold() != category.casefold() or (
                 library and row["library"] != library
             ):
@@ -64,10 +75,10 @@ class AffordCraftLibrary:
                 "up_axis": "y",
                 "units_evidence": "source units unknown; prepare into declared metric bounds",
             }
-        if Path(candidate_id).name != candidate_id:
+        if Path(candidate_id).name != candidate_id or candidate_id in {".", ".."}:
             raise ValueError("candidate ID must be a local directory name")
-        cache = self.root / ".arise-cache"
-        cache.mkdir(exist_ok=True)
+        cache = self.cache or self.root / ".arise-cache"
+        cache.mkdir(parents=True, exist_ok=True)
         destination = cache / candidate_id
         prefix = (
             PurePosixPath(row["source_object"]) if row["library"] == "partnet_mobility" else None

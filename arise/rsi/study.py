@@ -1,4 +1,4 @@
-"""Two-level research scheduling with frozen cases and explicit readiness gates."""
+"""Resumable scene work with bounded, evidence-driven method revisions."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
@@ -17,6 +17,7 @@ from arise.rsi.methods import DevelopConfig, DevelopmentLoop, MethodPin, load_de
 from arise.rsi.records import RecursionLedger, candidate_fingerprint
 from arise.rsi.scheduling import ordered_map
 from arise.rsi.workflow import WorkflowPolicy
+from arise.runtime.capabilities import Registry
 from arise.runtime.config import resolve_document, write_snapshot
 from arise.runtime.process import control_lock
 from arise.runtime.provenance import digest
@@ -31,7 +32,10 @@ class StudyConfig(Contract):
     development: Path | None = None
     groups: tuple[str, ...] = Field(min_length=1)
     cameras: tuple[str, ...] = Field(min_length=1)
-    method_updates: int = Field(default=1, ge=0, le=4)
+    scene_images: dict[str, Annotated[tuple[Path, ...], Field(max_length=10)]] = Field(
+        default_factory=dict
+    )
+    method_updates: int = Field(default=0, ge=0, le=4)
     phase: Literal["warmup", "frozen-batch"] = "warmup"
     frozen_method: MethodPin | None = None
     warmup_episodes: tuple[str, ...] = ()
@@ -46,6 +50,11 @@ class StudyConfig(Contract):
     implementation_epoch: int = Field(default=0, ge=0)
     epoch_reason: str | None = Field(default=None, min_length=8)
     method_rejection: Literal["continue-parent", "stop"] = "continue-parent"
+    scene_failure: Literal["continue", "stop"] = "continue"
+    method_update_mode: Literal["on-demand", "scheduled"] = "on-demand"
+    schedule: Literal["batch", "incremental"] = "batch"
+    microbatch_size: int = Field(default=1, ge=1)
+    wall_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def distinct_identity(self):
@@ -58,14 +67,19 @@ class StudyConfig(Contract):
                 or self.starting_point != "source-evidence"
             ):
                 raise ValueError("frozen batch must exclude warmup sources and start from evidence")
-        elif not self.method_updates or self.frozen_method is not None:
+        elif self.frozen_method is not None or (self.method_updates and self.development is None):
             raise ValueError(
-                "warmup uses independently admitted development, not a frozen batch pin"
+                "warmup revisions require a development contract; "
+                "frozen pins belong to frozen-batch"
             )
         if self.implementation_epoch and not self.epoch_reason:
             raise ValueError("a new implementation epoch requires an explicit reason")
         if len(set(self.groups)) != len(self.groups) or len(set(self.cameras)) != len(self.cameras):
             raise ValueError("study case and camera identities must be distinct")
+        if not set(self.scene_images) <= set(self.groups):
+            raise ValueError("scene image bindings must name selected study groups")
+        if any(len(set(paths)) != len(paths) for paths in self.scene_images.values()):
+            raise ValueError("scene image bindings must be distinct within each group")
         if self.scope == "formal" and self.starting_point != "source-evidence":
             raise ValueError("formal reconstruction comparisons cannot start from solved scenes")
         for selected in (self.development_groups, self.episode_selection_groups):
@@ -81,6 +95,10 @@ def load_study(path: Path) -> StudyConfig:
     for key in ("harness", "agent", "scene_policy", "development"):
         if data.get(key) is not None:
             data[key] = (path.resolve().parent / data[key]).resolve()
+    data["scene_images"] = {
+        group: [(path.resolve().parent / image).resolve() for image in images]
+        for group, images in data.get("scene_images", {}).items()
+    }
     return StudyConfig.model_validate(data)
 
 
@@ -91,8 +109,34 @@ def check_study(config: StudyConfig, workbench: Path | None = None) -> dict:
     checks = []
 
     def check(case, name, passed, reason):
-        checks.append({"case": case, "check": name, "passed": bool(passed), "reason": reason})
+        advisory = config.scope == "development" and name in {
+            "initial_state",
+            "workflow",
+            "multi_time_reference",
+            "visual_metrics",
+            "region_roles",
+            "object_catalog",
+            "fitting_object_catalog",
+        }
+        advisory = advisory or (
+            config.scope == "development"
+            and config.phase == "warmup"
+            and config.scene_failure == "continue"
+            and (name.startswith("method_") or name == "development_prompt")
+        )
+        checks.append(
+            {
+                "case": case,
+                "check": name,
+                "passed": bool(passed),
+                "required": not advisory,
+                "reason": reason,
+            }
+        )
 
+    for group, images in config.scene_images.items():
+        for image in images:
+            check(group, "scene_review_image", image.is_file(), str(image))
     for path in (config.agent, config.scene_policy):
         check("study", "configuration", path.is_file(), str(path))
     if config.scope == "formal" and config.scene_policy.is_file():
@@ -106,27 +150,38 @@ def check_study(config: StudyConfig, workbench: Path | None = None) -> dict:
     check(
         "study",
         "method_development",
-        (config.development is not None and config.development.is_file())
+        (
+            not config.method_updates
+            or config.development is not None
+            and config.development.is_file()
+        )
         if config.phase == "warmup"
         else config.frozen_method is not None,
         "an independently reviewed method suite must be admitted",
     )
     if config.development and config.development.is_file():
-        development = load_develop_config(config.development)
-        check("study", "method_suite", development.suite.is_file(), str(development.suite))
-        if config.scope == "formal" and development.suite.is_file():
-            suite, _ = resolve_document(development.suite)
+        try:
+            development = load_develop_config(config.development)
+            check("study", "method_suite", development.suite.is_file(), str(development.suite))
+            if config.scope == "formal" and development.suite.is_file():
+                suite, _ = resolve_document(development.suite)
+                check(
+                    "study",
+                    "method_objective",
+                    suite.get("objective") == "reconstruction",
+                    "formal method comparison must measure reconstruction, not a diagnostic",
+                )
             check(
-                "study",
-                "method_objective",
-                suite.get("objective") == "reconstruction",
-                "formal method comparison must measure reconstruction, not a diagnostic",
+                "study", "development_prompt", development.prompt.is_file(), str(development.prompt)
             )
-        check("study", "development_prompt", development.prompt.is_file(), str(development.prompt))
-        parent_ready = development.baseline_release is not None or (
-            development.baseline is not None and development.baseline.is_file()
-        )
-        check("study", "method_parent", parent_ready, "explicit baseline package or release pin")
+            parent_ready = development.baseline_release is not None or (
+                development.baseline is not None and development.baseline.is_file()
+            )
+            check(
+                "study", "method_parent", parent_ready, "explicit baseline package or release pin"
+            )
+        except (ValueError, OSError) as error:
+            check("study", "method_configuration", False, str(error))
     for group in config.groups:
         try:
             case = load_loop_config(config.harness, group)
@@ -306,9 +361,7 @@ def check_study(config: StudyConfig, workbench: Path | None = None) -> dict:
             check(
                 group,
                 "visual_metrics",
-                case.visual_metrics
-                and "visual-metrics"
-                in {t["name"] for t in resolve_document(case.tools)[0]["capabilities"]},
+                case.visual_metrics and "visual-metrics" in Registry.load(case.tools).capabilities,
                 "registered local LPIPS and shared regional/temporal scorer",
             )
             check(
@@ -340,8 +393,17 @@ def check_study(config: StudyConfig, workbench: Path | None = None) -> dict:
             )
         except (ValueError, KeyError, OSError) as error:
             check(group, "case_configuration", False, str(error))
+    common_ready = all(c["passed"] for c in checks if c["case"] == "study" and c["required"])
+    ready_groups = [
+        group
+        for group in config.groups
+        if common_ready and all(c["passed"] for c in checks if c["case"] == group and c["required"])
+    ]
     return {
-        "ready": all(c["passed"] for c in checks),
+        "ready": all(c["passed"] for c in checks if c["required"]),
+        "evidence_complete": all(c["passed"] for c in checks),
+        "ready_groups": ready_groups,
+        "deferred_groups": [g for g in config.groups if g not in ready_groups],
         "scope": config.scope,
         "cameras": list(config.cameras),
         "checks": checks,
@@ -351,12 +413,13 @@ def check_study(config: StudyConfig, workbench: Path | None = None) -> dict:
 
 
 class Study:
-    """Run scenes, publish one improvement, then reuse its exact archive in fresh scenes."""
+    """Continue source-bound scenes and reuse archives after optional method revisions."""
 
     def __init__(self, workbench: Path, config_path: Path):
         self.root = workbench.resolve()
         self.path = config_path.resolve()
         self.config = load_study(self.path)
+        self.deadline_unix_s = None
 
     def run(self, name: str, *, recover_attempts: int = 0) -> dict:
         if not 0 <= recover_attempts <= 3:
@@ -370,20 +433,10 @@ class Study:
             with control_lock(directory, persistent=True):
                 self._admit_epoch(name)
                 result = self._run(name, directory)
-            if result.get("state") != "interrupted":
+            if result.get("state") != "interrupted" and not result.get("retryable_steps"):
                 return result
             detail = json.dumps(result, sort_keys=True).lower()
-            transient = any(
-                s in detail
-                for s in (
-                    "connection reset",
-                    "temporarily unavailable",
-                    "timed out",
-                    "timed_out",
-                    "workspace routing discovery failed",
-                    "rate limit",
-                )
-            )
+            transient = bool(result.get("retryable_steps")) or self._transient(result)
             if not transient or detail in seen or attempt == recover_attempts:
                 return {
                     **result,
@@ -445,18 +498,22 @@ class Study:
                     },
                 )
 
-    def initial_method(self) -> MethodPin:
+    def initial_method(self) -> MethodPin | None:
         from arise.rsi.methods import InheritedMethod, MethodDevelopment, load_package
         from arise.runtime.jobs import Runner
 
         if self.config.phase == "frozen-batch":
             InheritedMethod(self.root, self.config.frozen_method, Runner(self.root))
             return self.config.frozen_method
+        if self.config.development is None:
+            return None
         config = load_develop_config(self.config.development)
         if config.baseline_release:
             InheritedMethod(self.root, config.baseline_release, Runner(self.root))
             return config.baseline_release
         developer = MethodDevelopment(self.root, config.suite)
+        developer.runner.deadline_unix_s = getattr(self, "deadline_unix_s", None)
+        developer.runner.deadline_unix_s = self.deadline_unix_s
         candidate = developer.propose(load_package(config.baseline))
         return MethodPin.model_validate(developer.admit_baseline(candidate))
 
@@ -472,21 +529,72 @@ class Study:
         from arise.rsi.experiments import implementation_version
         from arise.runtime.layout import guidance_files, project_root
 
-        write_snapshot(
-            directory / "resolved.yaml",
-            {
-                "configuration": config.model_dump(mode="json"),
-                "implementation": implementation_version(),
-                "guidance": {
-                    str(p.relative_to(project_root())): digest(p)
-                    for p in guidance_files(project_root())
-                },
-                "starting_scenes": {
-                    g: candidate_fingerprint(load_loop_config(config.harness, g).scene)
-                    for g in config.groups
-                },
+        starting_scenes, source_versions = {}, {}
+        config_paths = [self.path, config.harness, config.agent, config.scene_policy]
+        if config.development:
+            config_paths.append(config.development)
+        input_versions = {}
+        for path in config_paths:
+            input_versions[str(path)] = digest(path) if path.is_file() else None
+            if path.is_file():
+                _, inputs = resolve_document(path)
+                input_versions.update({str(p): digest(p) for p in inputs})
+        image_versions = {
+            group: {str(path): digest(path) if path.is_file() else None for path in images}
+            for group, images in config.scene_images.items()
+        }
+        for images in config.scene_images.values():
+            for path in images:
+                metadata = path.with_suffix(".json")
+                input_versions[str(metadata)] = digest(metadata) if metadata.is_file() else None
+        for group in config.groups:
+            try:
+                case = load_loop_config(config.harness, group)
+                starting_scenes[group] = candidate_fingerprint(case.scene)
+                inputs = [case.scene, *getattr(case, "method_inputs", ())]
+                inputs += list(getattr(case, "resources", {}).values())
+                inputs += list(getattr(case, "initial_states", {}).values())
+                inputs += [
+                    getattr(case, key)
+                    for key in ("batch", "policy", "scoring", "tools", "workflow", "view_protocol")
+                    if getattr(case, key, None)
+                ]
+                input_versions.update(
+                    {str(path): digest(path) if path.is_file() else None for path in inputs}
+                )
+                from arise.adapters.datasets import read_episode
+
+                source_versions[group] = {
+                    episode: episode_fingerprint(
+                        read_episode(
+                            recording,
+                            bindings=getattr(case, "recording_bindings", {}).get(episode),
+                            check_video=False,
+                        )
+                    )
+                    for episode, recording in getattr(case, "recordings", {}).items()
+                }
+            except (ValueError, KeyError, OSError) as error:
+                starting_scenes[group] = {"unavailable": str(error)}
+        snapshot = {
+            "configuration": config.model_dump(mode="json"),
+            "implementation": implementation_version(),
+            "guidance": {
+                str(p.relative_to(project_root())): digest(p)
+                for p in guidance_files(project_root())
             },
-        )
+            "starting_scenes": starting_scenes,
+            "inputs_sha256": input_versions,
+            "source_fingerprints": source_versions,
+            "scene_images_sha256": image_versions,
+        }
+        try:
+            write_snapshot(directory / "resolved.yaml", snapshot)
+        except ValueError as error:
+            raise ValueError(
+                "study source, guidance or implementation changed; declare a new "
+                "implementation_epoch and epoch_reason before reusing this study name"
+            ) from error
         readiness = check_study(config, self.root)
         with Store(self.root / "ledger.sqlite") as store:
             store.event(name, "study_preflight", readiness)
@@ -499,28 +607,92 @@ class Study:
                 if (value := json.loads(r[0])).get("implementation_epoch", 0)
                 == config.implementation_epoch
             ]
+        with Store(self.root / "ledger.sqlite") as store:
+            epoch = store.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind='study_epoch_started' "
+                "ORDER BY id DESC LIMIT 1",
+                (name,),
+            ).fetchone()
+        deadline = (
+            json.loads(epoch[0])["root_started_unix_s"] + config.wall_seconds
+            if config.wall_seconds is not None and epoch
+            else None
+        )
+        self.deadline_unix_s = deadline
+        if deadline is not None and time.time() >= deadline:
+            return {"state": "budget_exhausted", "complete": False, "steps": records}
         # Latest updates replace only their own step, never create alias trials.
         records = list({r["step"]: r for r in records}.values())
-        if not readiness["ready"]:
+        groups = tuple(readiness.get("ready_groups", config.groups if readiness["ready"] else ()))
+        if not groups or config.scene_failure == "stop" and not readiness["ready"]:
             result = {"state": "needs_input", "complete": False, "readiness": readiness}
             (directory / "result.json").write_text(json.dumps(result, indent=2))
             return result
+        initial = self._initial_binding(name, records)
         try:
-            pin = self.initial_method()
+            if initial is None:
+                pin = self.initial_method()
+            else:
+                pin = MethodPin.model_validate(initial["method"]) if initial["method"] else None
         except (ValueError, OSError, RuntimeError) as error:
-            return {
-                "state": "needs_input",
-                "complete": False,
-                "phase": "initial_method_admission",
-                "reason": str(error),
-            }
-        for version in range(config.method_updates + 1):
+            if (
+                config.phase == "frozen-batch"
+                or config.scope == "formal"
+                or config.scene_failure == "stop"
+            ):
+                return {
+                    "state": "needs_input",
+                    "complete": False,
+                    "phase": "initial_method_admission",
+                    "reason": str(error),
+                }
+            pin = None
+            with Store(self.root / "ledger.sqlite") as store:
+                store.event(
+                    name,
+                    "method_unavailable",
+                    {
+                        "reason": str(error),
+                        "scope": "continue base scene work; no method adoption claimed",
+                    },
+                )
+        if initial is None:
+            with Store(self.root / "ledger.sqlite") as store:
+                store.event(
+                    name,
+                    "study_method_initialized",
+                    {
+                        "implementation_epoch": config.implementation_epoch,
+                        "method": pin.model_dump() if pin else None,
+                    },
+                )
+        ready_groups = set(groups)
+        all_groups = config.groups
+        windows = (
+            [
+                all_groups[i : i + config.microbatch_size]
+                for i in range(0, len(all_groups), config.microbatch_size)
+            ]
+            if config.schedule == "incremental"
+            else [all_groups] * (config.method_updates + 1)
+        )
+        method_attempts = 0
+        for version, groups in enumerate(windows):
+            groups = tuple(group for group in groups if group in ready_groups)
 
             def scene_step(group, version=version, records=tuple(records), pin=pin):
                 step = f"v{version}-{group}"
                 saved = next((r for r in records if r["step"] == step), None)
                 if saved is not None:
                     return saved
+                if deadline is not None and time.time() >= deadline:
+                    return {
+                        "step": step,
+                        "kind": "scene",
+                        "method": None,
+                        "result": {"state": "budget_exhausted", "complete": False},
+                    }
+                pin = self._scene_pin(name, step, pin)
                 try:
                     result = run_scene(
                         workbench=self.root,
@@ -529,16 +701,23 @@ class Study:
                         experiment=f"{namespace}-{step}",
                         agent_config=config.agent,
                         policy_path=config.scene_policy,
+                        images=config.scene_images.get(group, ()),
                         method=pin,
-                        final_test=version == config.method_updates
+                        learn_experience=config.phase != "frozen-batch",
+                        final_test=(
+                            config.phase == "frozen-batch"
+                            or config.schedule == "batch"
+                            and version == config.method_updates
+                        )
                         and not config.independent_evaluation,
+                        **({"deadline_unix_s": deadline} if deadline is not None else {}),
                     )
                 except (ValueError, RuntimeError, OSError) as error:
                     result = {"state": "interrupted", "complete": False, "reason": str(error)}
                 saved = {
                     "step": step,
                     "kind": "scene",
-                    "method": pin.model_dump(),
+                    "method": pin.model_dump() if pin else None,
                     "result": result,
                 }
                 if result["state"] not in {
@@ -554,9 +733,9 @@ class Study:
                     self._record_interruption(name, step, result)
                 return saved
 
-            batch = ordered_map(scene_step, config.groups, config.scene_parallelism)
+            batch = ordered_map(scene_step, groups, config.scene_parallelism)
             # All fitting sessions finish before independent evaluation begins.
-            for group, saved in zip(config.groups, batch, strict=True):
+            for group, saved in zip(groups, batch, strict=True):
                 step = saved["step"]
                 if saved["result"]["state"] in {
                     "yielded",
@@ -566,6 +745,9 @@ class Study:
                     "protocol_failed",
                     "host_failed",
                 }:
+                    if config.scene_failure == "continue" and saved["result"]["state"] != "yielded":
+                        records = list({**{r["step"]: r for r in records}, step: saved}.values())
+                        continue
                     return {
                         "state": "yielded"
                         if saved["result"]["state"] == "yielded"
@@ -577,7 +759,10 @@ class Study:
                 if config.independent_evaluation:
                     saved = self._independent(name, directory, version, group, saved)
                 records = list({**{r["step"]: r for r in records}, step: saved}.values())
-                if pin is not None:
+                scene_pin = (
+                    MethodPin.model_validate(saved["method"]) if saved.get("method") else None
+                )
+                if scene_pin is not None:
                     with Store(self.root / "ledger.sqlite") as store:
                         uses = [
                             json.loads(r[0])
@@ -593,108 +778,220 @@ class Study:
                         "final_test_failed",
                     }
                     if evaluated and not any(
-                        u.get("version") == pin.version and u.get("state") == "completed"
+                        u.get("version") == scene_pin.version and u.get("state") == "completed"
                         for u in uses
                     ):
+                        if config.scene_failure == "continue":
+                            saved["result"] = {
+                                **saved["result"],
+                                "state": "method_not_used",
+                                "complete": False,
+                                "reason": "publication/context loading do not prove execution",
+                            }
+                            self._record(name, saved)
+                            continue
                         return {
                             "state": "method_not_used",
                             "complete": False,
                             "step": step,
                             "reason": "publication/context loading do not prove execution",
                         }
-            if version == config.method_updates:
-                break
+            final_version = version
+            if version == len(windows) - 1:
+                continue
+            # Replay committed transitions before checking already-consumed opportunities.
             step = f"method-{version + 1}"
             saved = next((r for r in records if r["step"] == step), None)
-            if saved is None:
-                development = load_develop_config(config.development)
-                feedback = {
-                    group: {
-                        "trials": [
-                            {
-                                k: row[k]
-                                for k in (
-                                    "scene",
-                                    "initial_state",
-                                    "stage",
-                                    "intent",
-                                    "metrics",
-                                    "decision",
-                                    "reason",
-                                    "research_progress",
-                                )
-                                if k in row
-                            }
-                            for row in RecursionLedger(
-                                self.root / "ledger.sqlite", f"{namespace}-v{version}-{group}"
-                            ).rows()[-3:]
-                        ],
-                        "owned_tools": str(
-                            self.root / "agents" / f"{namespace}-v{version}-{group}" / "tools"
-                        ),
-                        "source_reproduction": {
-                            "scene": str(load_loop_config(config.harness, group).scene),
-                            "method_inputs": [
-                                str(p)
-                                for p in getattr(
-                                    load_loop_config(config.harness, group), "method_inputs", ()
-                                )
-                            ],
-                            "input_geometry_method": str(
-                                getattr(
-                                    load_loop_config(config.harness, group), "resources", {}
-                                ).get("input_geometry_method", "")
-                            ),
-                        },
-                        "handoff": {
-                            key: next(r for r in records if r["step"] == f"v{version}-{group}")[
-                                "result"
-                            ].get(key)
-                            for key in ("state", "reason", "handoff")
-                        },
-                    }
-                    for group in (config.development_groups or config.groups)
-                }
-                feedback_path = directory / f"method-{version + 1}-fit-feedback.yaml"
-                write_snapshot(
-                    feedback_path, {"scope": "fitting scene trials only", "cases": feedback}
-                )
-                development = development.model_copy(
-                    update={
-                        "fitting_inputs": (
-                            *development.fitting_inputs,
-                            *self._fitting_handoff_files(namespace, version),
-                            feedback_path,
-                            *self._fitting_review_files(namespace, version),
-                        )
-                    }
-                )
-                if pin is not None:
-                    development = DevelopConfig.model_validate(
-                        {**development.model_dump(), "baseline": None, "baseline_release": pin}
+            pending = saved
+            interrupted = {"interrupted", "agent_failed", "needs_input", "yielded"}
+            if saved is not None:
+                method_attempts += 1
+                if saved["result"]["state"] == "published":
+                    pin = MethodPin.model_validate(saved["result"]["method"])
+                    continue
+                if saved["result"]["state"] not in interrupted:
+                    if config.method_rejection == "stop":
+                        return {
+                            "state": "method_not_published",
+                            "complete": False,
+                            "step": step,
+                            "result": saved["result"],
+                        }
+                    continue
+                saved = None  # Resume the original development step and its existing budget.
+            elif method_attempts >= config.method_updates:
+                continue
+            from arise.rsi.opportunities import collect_opportunities
+
+            opportunities = collect_opportunities(
+                self.root / "ledger.sqlite",
+                tuple(
+                    f"{namespace}-{row['step']}"
+                    for row in records
+                    if row.get("kind") == "scene"
+                    and any(
+                        row["step"].endswith("-" + g)
+                        for g in (config.development_groups or all_groups)
                     )
-                session = CodexSession(
-                    self.root, CodexConfig.model_validate(resolve_document(config.agent)[0])
+                ),
+            )
+            consumed = {
+                (identity, row.get("opportunity_revisions", {}).get(identity))
+                for row in records
+                if row.get("kind") == "method" and row["result"].get("state") not in interrupted
+                for identity in row.get("opportunities", ())
+            }
+            opportunities = [
+                row
+                for row in opportunities
+                if not any(
+                    (identity, None) in consumed
+                    for identity in (row["id"], *row.get("legacy_ids", ()))
                 )
-                result = DevelopmentLoop(self.root, session, development).run(f"{namespace}-{step}")
+                and (row["id"], row.get("revision")) not in consumed
+            ]
+            if (
+                config.method_update_mode == "on-demand"
+                and pending is None
+                and not opportunities
+                and not any(
+                    row["result"].get("state") in {"stalled", "needs_attention"}
+                    or row["result"].get("handoff")
+                    for row in batch
+                )
+            ):
+                if config.schedule == "incremental":
+                    continue
+                break
+            if deadline is not None and time.time() >= deadline:
+                break
+            if pending is None:
+                method_attempts += 1
+            if saved is None:
+                pending_record = {
+                    "step": step,
+                    "kind": "method",
+                    "opportunities": pending["opportunities"]
+                    if pending is not None
+                    else [row["id"] for row in opportunities],
+                    "opportunity_revisions": pending.get("opportunity_revisions", {})
+                    if pending is not None
+                    else {row["id"]: row["revision"] for row in opportunities if "revision" in row},
+                    "parent": pending.get("parent")
+                    if pending is not None
+                    else pin.model_dump()
+                    if pin
+                    else None,
+                    "result": {"state": "interrupted", "reason": "development attempt started"},
+                }
+                self._record(name, pending_record)
+                try:
+                    development = load_develop_config(config.development)
+                    feedback = {
+                        group: {
+                            "trials": [
+                                {
+                                    k: row[k]
+                                    for k in (
+                                        "scene",
+                                        "initial_state",
+                                        "stage",
+                                        "intent",
+                                        "metrics",
+                                        "decision",
+                                        "reason",
+                                        "research_progress",
+                                    )
+                                    if k in row
+                                }
+                                for row in RecursionLedger(
+                                    self.root / "ledger.sqlite", f"{namespace}-v{version}-{group}"
+                                ).rows()[-3:]
+                            ],
+                            "owned_tools": str(
+                                self.root / "agents" / f"{namespace}-v{version}-{group}" / "tools"
+                            ),
+                            "source_reproduction": {
+                                "scene": str(load_loop_config(config.harness, group).scene),
+                                "method_inputs": [
+                                    str(p)
+                                    for p in getattr(
+                                        load_loop_config(config.harness, group), "method_inputs", ()
+                                    )
+                                ],
+                                "input_geometry_method": str(
+                                    getattr(
+                                        load_loop_config(config.harness, group), "resources", {}
+                                    ).get("input_geometry_method", "")
+                                ),
+                            },
+                            "handoff": {
+                                key: next(r for r in records if r["step"] == f"v{version}-{group}")[
+                                    "result"
+                                ].get(key)
+                                for key in ("state", "reason", "handoff")
+                            },
+                        }
+                        for group in (config.development_groups or groups)
+                        if group in groups
+                    }
+                    feedback_path = directory / f"method-{version + 1}-fit-feedback.yaml"
+                    if pending is None or not feedback_path.is_file():
+                        write_snapshot(
+                            feedback_path,
+                            {
+                                "scope": "fitting scene trials only",
+                                "cases": feedback,
+                                "opportunities": opportunities,
+                            },
+                        )
+                    review_files = self._fitting_review_files(namespace, version, groups)
+                    review_images = {
+                        digest(path): path
+                        for path in (*development.review_images, *review_files)
+                        if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+                    }
+                    development = development.model_copy(
+                        update={
+                            "deadline_unix_s": deadline,
+                            "fitting_inputs": (
+                                *development.fitting_inputs,
+                                *self._fitting_handoff_files(namespace, version, groups),
+                                feedback_path,
+                                *(path for path in review_files if path.suffix.lower() == ".json"),
+                            ),
+                            "review_images": tuple(review_images.values())[-10:],
+                        }
+                    )
+                    if pin is not None:
+                        development = DevelopConfig.model_validate(
+                            {**development.model_dump(), "baseline": None, "baseline_release": pin}
+                        )
+                    session = CodexSession(
+                        self.root, CodexConfig.model_validate(resolve_document(config.agent)[0])
+                    )
+                    try:
+                        result = DevelopmentLoop(self.root, session, development).run(
+                            f"{namespace}-{step}"
+                        )
+                    except (ValueError, RuntimeError, OSError) as error:
+                        result = {"state": "interrupted", "complete": False, "reason": str(error)}
+                except (ValueError, OSError, RuntimeError) as error:
+                    result = {"state": "interrupted", "complete": False, "reason": str(error)}
+                saved = {**pending_record, "result": result}
+                self._record(name, saved)
+                records = list({**{r["step"]: r for r in records}, step: saved}.values())
                 if result["state"] == "yielded":
                     return {"state": "yielded", "complete": False, "step": step}
                 if result["state"] in {"agent_failed", "interrupted", "needs_input"}:
                     self._record_interruption(name, step, result)
-                    return {
-                        "state": "interrupted",
-                        "complete": False,
-                        "step": step,
-                        "result": result,
-                    }
-                saved = {
-                    "step": step,
-                    "kind": "method",
-                    "parent": pin.model_dump() if pin else None,
-                    "result": result,
-                }
-                self._record(name, saved)
-                records.append(saved)
+                    if config.method_rejection == "stop":
+                        return {
+                            "state": "interrupted",
+                            "complete": False,
+                            "step": step,
+                            "result": result,
+                        }
             if saved["result"]["state"] != "published":
                 if config.method_rejection == "stop":
                     return {
@@ -709,7 +1006,7 @@ class Study:
                         "method_parent_retained",
                         {
                             "step": step,
-                            "parent": pin.model_dump(),
+                            "parent": pin.model_dump() if pin else None,
                             "reason": saved["result"]["state"],
                         },
                     )
@@ -717,11 +1014,16 @@ class Study:
                 pin = MethodPin.model_validate(saved["result"]["method"])
         order = [
             step
-            for v in range(config.method_updates + 1)
+            for v in range(len(windows))
             for step in (*[f"v{v}-{g}" for g in config.groups], f"method-{v + 1}")
         ]
         records.sort(key=lambda r: order.index(r["step"]))
-        final_cases = [r for r in records if r["step"].startswith(f"v{config.method_updates}-")]
+        final_cases = [
+            r
+            for r in records
+            if r.get("kind") == "scene"
+            and (config.schedule == "incremental" or r["step"].startswith(f"v{final_version}-"))
+        ]
         independent_known = not config.independent_evaluation or (
             len(final_cases) == len(config.groups)
             and all(
@@ -754,7 +1056,14 @@ class Study:
         result = {
             "state": "complete" if complete else "evaluated_incomplete",
             "complete": complete,
-            "research_complete": len(final_cases) == len(config.groups) and independent_known,
+            "research_complete": len(final_cases) == len(config.groups)
+            and independent_known
+            and all(
+                r["result"].get("research_complete") is True
+                or r["result"].get("workflow_complete") is True
+                or r["result"].get("complete") is True
+                for r in final_cases
+            ),
             "independent_complete": independent_complete,
             "observable_reconstruction_complete": (
                 len(final_cases) == len(config.groups)
@@ -774,20 +1083,54 @@ class Study:
             ),
             "policy_ready": None,
             "steps": records,
+            "deferred_groups": readiness.get("deferred_groups", []),
+            "method": pin.model_dump() if pin else None,
             "scope": config.scope,
             "prior_exposure": config.prior_exposure,
             "implementation_epoch": config.implementation_epoch,
         }
+        pending = [
+            row
+            for row in records
+            if row["result"].get("state")
+            in {"interrupted", "agent_failed", "needs_input", "host_failed", "protocol_failed"}
+        ]
+        if pending:
+            result["pending_steps"] = [row["step"] for row in pending]
+            result["retryable_steps"] = [
+                row["step"] for row in pending if self._transient(row["result"])
+            ]
         (directory / "result.json").write_text(json.dumps(result, indent=2))
         return result
+
+    @staticmethod
+    def _transient(result):
+        failure = result.get("result", result)
+        if failure.get("state") not in {"interrupted", "agent_failed", "needs_input"}:
+            return False
+        detail = json.dumps(failure, sort_keys=True).lower()
+        if any(word in detail for word in ("budget", "usage is unknown", "permission")):
+            return False
+        return any(
+            word in detail
+            for word in (
+                "connection reset",
+                "temporarily unavailable",
+                "timed out",
+                "timed_out",
+                "workspace routing discovery failed",
+                "rate limit",
+            )
+        )
 
     def _independent(self, name, directory, version, group, saved):
         from arise.rsi.benchmark import NativeBenchmark
 
         source = saved["result"].get("assessment", {}).get("scene")
-        splits = (
-            ("validation", "test") if version == self.config.method_updates else ("validation",)
+        final = self.config.phase == "frozen-batch" or (
+            self.config.schedule == "batch" and version == self.config.method_updates
         )
+        splits = ("validation", "test") if final else ("validation",)
         independent = saved.setdefault("independent", {})
         case = load_loop_config(self.config.harness, group)
         fitting_only = getattr(case, "selection_mode", "independent-episodes") == "fitting-only"
@@ -832,10 +1175,12 @@ class Study:
             self._record(name, saved)
         return saved
 
-    def _fitting_handoff_files(self, name, version):
+    def _fitting_handoff_files(self, name, version, groups=None):
         """Freeze only selected fitting artifacts and explicit host source-only payloads."""
         paths = []
-        for group in self.config.development_groups or self.config.groups:
+        for group in self.config.development_groups or groups or self.config.groups:
+            if groups is not None and group not in groups:
+                continue
             case = load_loop_config(self.config.harness, group)
             paths.append(case.scene)
             paths.extend(getattr(case, "method_inputs", ()))
@@ -848,12 +1193,21 @@ class Study:
                 paths.extend(Path(row[key]) for key in ("scene", "initial_state") if row.get(key))
             owned = self.root / "agents" / f"{name}-v{version}-{group}"
             paths.extend(sorted(owned.glob("feedback-*.json"))[-3:])
-        return tuple(dict.fromkeys(p for p in paths if p.is_file()))
+            paths.append(owned / "expert-review.json")
+        return tuple(
+            dict.fromkeys(
+                p
+                for p in paths
+                if p.is_file() and p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}
+            )
+        )
 
-    def _fitting_review_files(self, name, version):
+    def _fitting_review_files(self, name, version, groups=None):
         """Reuse only images already admitted to the selected development scene agents."""
         paths = []
-        for group in self.config.development_groups or self.config.groups:
+        for group in self.config.development_groups or groups or self.config.groups:
+            if groups is not None and group not in groups:
+                continue
             scene = self.root / "agents" / f"{name}-v{version}-{group}"
             review = scene / "review"
             if review.is_dir():
@@ -871,6 +1225,62 @@ class Study:
             result.setdefault("implementation_epoch", self.config.implementation_epoch)
         with Store(self.root / "ledger.sqlite") as store:
             store.event(name, "study_step", result)
+
+    def _scene_pin(self, name, step, pin):
+        """A started scene keeps its exact method and archived experience on resume."""
+        epoch = self.config.implementation_epoch
+        with Store(self.root / "ledger.sqlite") as store:
+            for row in store.db.execute(
+                "SELECT detail FROM events WHERE entity=? "
+                "AND kind='study_scene_binding' ORDER BY id DESC",
+                (name,),
+            ):
+                binding = json.loads(row[0])
+                if binding.get("implementation_epoch", 0) == epoch and binding["step"] == step:
+                    return (
+                        MethodPin.model_validate(binding["method"]) if binding["method"] else None
+                    )
+            definition = None
+            if pin is not None:
+                row = store.db.execute(
+                    "SELECT definition FROM candidates WHERE id=?", (pin.version,)
+                ).fetchone()
+                definition = json.loads(row[0]) if row else None
+            store.event(
+                name,
+                "study_scene_binding",
+                {
+                    "implementation_epoch": epoch,
+                    "step": step,
+                    "method": pin.model_dump() if pin else None,
+                    "experience_snapshot": (definition or {}).get("experience_snapshot"),
+                    "scope": "immutable method definition; no hot adoption during a scene",
+                },
+            )
+        return pin
+
+    def _initial_binding(self, name, records):
+        """Recover initialization without readmitting M0 before replaying accepted children."""
+        epoch = self.config.implementation_epoch
+        with Store(self.root / "ledger.sqlite") as store:
+            bindings = []
+            for row in store.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind IN "
+                "('study_method_initialized','study_scene_binding') ORDER BY id",
+                (name,),
+            ):
+                value = json.loads(row[0])
+                if value.get("implementation_epoch", 0) == epoch:
+                    bindings.append(value)
+        if bindings:
+            return bindings[0]
+        # Older checkpoints predate explicit initialization and scene bindings.
+        for row in records:
+            if row.get("kind") == "scene":
+                return {"method": row.get("method")}
+            if row.get("kind") == "method":
+                return {"method": row.get("parent")}
+        return None
 
     def _record_interruption(self, name, step, result):
         with Store(self.root / "ledger.sqlite") as store:

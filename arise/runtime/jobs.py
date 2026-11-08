@@ -22,6 +22,7 @@ from arise.domain.contracts import Contract
 from arise.runtime.layout import package_root, source_files
 from arise.runtime.process import (
     control_lock,
+    isolated_environment,
     process_identity,
     process_memory_gib,
     spawn_process,
@@ -58,9 +59,14 @@ class JobSpec(Contract):
     parameters: dict = Field(default_factory=dict)
     gpu: bool = False
     timeout_s: float = Field(default=1800, gt=0)
-    queue_timeout_s: float = Field(default=3600, gt=0)
+    queue_timeout_s: float = Field(default=60, gt=0)
     memory_gib: float = Field(default=24, gt=0)
-    gpu_memory_gib: float = Field(default=28, gt=0)
+    gpu_memory_gib: float = Field(
+        default=28,
+        gt=0,
+        description="Aggregate host GPU-use ceiling; not a per-job allocation or reservation.",
+    )
+    gpu_reservation_gib: float | None = Field(default=None, gt=0)
     cacheable: bool = False
     parent: str | None = None
     environment: dict[str, str] = Field(default_factory=dict)
@@ -87,6 +93,12 @@ class RunBudget(Contract):
     gpu_hours: float = Field(default=0, ge=0, allow_inf_nan=False)
     artifacts_gb: float = Field(default=100, gt=0, allow_inf_nan=False)
     basis: str = "CPU only; GPU work requires an explicit resource allowance"
+    exclusive_gpu: bool = False
+    wait_for_services: tuple[str, ...] = ()
+    max_codex_input_tokens: int | None = Field(default=None, ge=0, strict=True)
+    max_codex_output_tokens: int | None = Field(default=None, ge=0, strict=True)
+    max_host_gpu_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    default_gpu_reservation_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 def cache_key(spec: JobSpec, package: Path | None = None) -> str:
@@ -149,6 +161,8 @@ class Runner:
         self.budget_path = (
             budget_path.resolve(strict=True)
             if budget_path is not None
+            else self.root / "budget.yaml"
+            if (self.root / "budget.yaml").is_file()
             else self.root.parent / "configs/budget.yaml"
         )
         from arise.domain.contracts import read_contract
@@ -173,6 +187,49 @@ class Runner:
         self.budget["sha256"] = digest(self.budget_path) if self.budget_path.is_file() else None
         self.deadline_unix_s: float | None = None
 
+    def resource_wait_reason(self, spec: JobSpec | None = None) -> str | None:
+        """Observe other owners; never stop, recover or alter their jobs."""
+
+        def query(argv):
+            try:
+                return subprocess.run(argv, capture_output=True, text=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+
+        for unit in self.budget.get("wait_for_services", ()):
+            result = query(
+                ["systemctl", "--user", "show", unit, "--property=ActiveState", "--value"]
+            )
+            if result is None or result.returncode:
+                return f"cannot establish service ownership: {unit}"
+            if result.stdout.strip() in {"active", "activating", "reloading", "deactivating"}:
+                return f"waiting for independent service: {unit}"
+        if spec is not None and spec.gpu_reservation_gib is not None:
+            result = query(
+                ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"]
+            )
+            try:
+                free = (
+                    [float(v) / 1024 for v in result.stdout.splitlines()]
+                    if result is not None and not result.returncode
+                    else []
+                )
+            except ValueError:
+                free = []
+            if not free or min(free) < spec.gpu_reservation_gib:
+                return "waiting for the declared GPU-memory reservation"
+            if gpu_memory_gib() + spec.gpu_reservation_gib > spec.gpu_memory_gib:
+                return "GPU reservation would cross the aggregate host-use ceiling"
+        if self.budget.get("exclusive_gpu"):
+            result = query(
+                ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"]
+            )
+            if result is None or result.returncode:
+                return "cannot establish GPU ownership"
+            if result.stdout.strip():
+                return "waiting for independent GPU processes"
+        return None
+
     def artifact_bytes(self) -> int:
         def removed_directory(error):
             if not isinstance(error, FileNotFoundError):
@@ -195,6 +252,17 @@ class Runner:
         return total
 
     def run(self, spec: JobSpec) -> dict:
+        if spec.gpu:
+            ceiling = self.budget.get("max_host_gpu_gib")
+            spec = spec.model_copy(
+                update={
+                    "gpu_memory_gib": min(spec.gpu_memory_gib, ceiling)
+                    if ceiling
+                    else spec.gpu_memory_gib,
+                    "gpu_reservation_gib": spec.gpu_reservation_gib
+                    or self.budget.get("default_gpu_reservation_gib"),
+                }
+            )
         if self.deadline_unix_s is not None and time.time() >= self.deadline_unix_s:
             raise RuntimeError("experiment wall-clock budget exhausted before tool launch")
         if self.artifact_bytes() > self.artifact_limit:
@@ -258,6 +326,7 @@ class Runner:
                     with lock_path.open("a") as lock:
                         if spec.gpu:
                             queued_at = time.monotonic()
+                            previous_wait = None
                             while True:
                                 if (
                                     self.deadline_unix_s is not None
@@ -283,6 +352,15 @@ class Runner:
                                         "GPU queue wait exceeded budget",
                                     )
                                 try:
+                                    reason = self.resource_wait_reason(spec)
+                                    if reason:
+                                        if reason != previous_wait:
+                                            store.event(
+                                                identity, "resource_wait", {"reason": reason}
+                                            )
+                                            previous_wait = reason
+                                        time.sleep(1)
+                                        continue
                                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                                     break
                                 except BlockingIOError:
@@ -323,11 +401,16 @@ class Runner:
 
     def _unstarted(self, store, identity, directory, state, error):
         started = store.db.execute("SELECT started FROM runs WHERE id=?", (identity,)).fetchone()[0]
+        submitted = store.db.execute(
+            "SELECT MIN(created) FROM events WHERE entity=?", (identity,)
+        ).fetchone()[0]
         result = {
             "id": identity,
             "state": state,
             "error": error,
-            "elapsed_s": time.time() - started if started is not None else 0.0,
+            "elapsed_s": time.time()
+            - (started if started is not None else submitted or time.time()),
+            "execution_started": started is not None,
             "outputs": {},
             "cache_hit": False,
             "source_archive_sha256": self._archive(directory),
@@ -384,7 +467,7 @@ class Runner:
                 "UPDATE runs SET state='running',started=? WHERE id=?", (started, identity)
             )
         env = {
-            **os.environ,
+            **isolated_environment(dict(os.environ)),
             "PYTHONDONTWRITEBYTECODE": "1",
             "HF_HUB_OFFLINE": "1",
             "TRANSFORMERS_OFFLINE": "1",

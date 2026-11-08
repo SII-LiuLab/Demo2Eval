@@ -12,7 +12,9 @@ from arise.runtime.provenance import digest
 TOKEN = re.compile(r"\$\{([a-z][a-z0-9_]*)\}")
 
 
-def resolve_document(path: Path) -> tuple[dict, tuple[Path, ...]]:
+def resolve_document(
+    path: Path, *, allow_unconfigured: bool = False
+) -> tuple[dict, tuple[Path, ...]]:
     path = path.resolve()
     text = path.read_text()
     value = yaml.safe_load(text)
@@ -43,13 +45,15 @@ def resolve_document(path: Path) -> tuple[dict, tuple[Path, ...]]:
         def replace(match):
             name = match.group(1)
             if name not in aliases:
+                if allow_unconfigured:
+                    return match.group(0)
                 raise ValueError(f"missing machine path {name!r}; configure {local}")
             if name in trail:
                 raise ValueError("cyclic machine path: " + " -> ".join((*trail, name)))
             return expand(aliases[name], (*trail, name))
 
         result = TOKEN.sub(replace, text)
-        if "${" in result:
+        if "${" in result and not allow_unconfigured:
             raise ValueError(f"invalid named path syntax in {path}")
         return result
 

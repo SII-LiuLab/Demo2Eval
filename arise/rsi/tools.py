@@ -1,9 +1,10 @@
-"""Host-owned high-level operations; runtime proposals never choose an interpreter or script."""
+"""Versioned host operations, including owned candidate-specific CPU asset programs."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal, get_args
 
 from pydantic import Field, StrictBool, model_validator
 
@@ -34,6 +35,40 @@ class BackgroundGenerateArguments(Contract):
 
 
 class BackgroundObservationsArguments(Contract):
+    pass
+
+
+class ProviderArguments(Contract):
+    provider: str
+    request: Path
+
+
+LocalModelName = Literal[
+    "da3-metric", "da3-joint", "da3-giant", "vggt-omega", "sam3d-objects", "hunyuan-omni"
+]
+LOCAL_MODELS = get_args(LocalModelName)
+
+
+class LocalModelArguments(Contract):
+    capability: LocalModelName
+    source: Path
+    indices: tuple[int, ...] = Field(default=(), max_length=8)
+    seed: int = Field(default=0, ge=0)
+    mask: Path | None = None
+
+
+class BlenderArguments(Contract):
+    script: Path
+    inputs: tuple[Path, ...] = ()
+
+
+class LibraryArguments(Contract):
+    category: str = Field(min_length=1)
+    candidate: str | None = None
+    limit: int = Field(default=10, ge=1, le=20)
+
+
+class ControlFitArguments(Contract):
     pass
 
 
@@ -139,12 +174,18 @@ class SurfacePatchArguments(Contract):
 
 
 ARGUMENTS = {
+    "asset.library": LibraryArguments,
+    "asset.blender": BlenderArguments,
+    "model.infer": LocalModelArguments,
+    "provider.generate": ProviderArguments,
+    "control.fit": ControlFitArguments,
     "background.observations": BackgroundObservationsArguments,
     "background.prepare": BackgroundPrepareArguments,
     "perception.segment": SegmentArguments,
     "perception.complete": CompleteArguments,
     "background.fit": BackgroundFitArguments,
     "background.generate": BackgroundGenerateArguments,
+    "background.refine": BackgroundGenerateArguments,
     "method.invoke": MethodArguments,
     "geometry.apply_method": GeometryMethodArguments,
     "asset.surface_patch": SurfacePatchArguments,
@@ -168,6 +209,22 @@ ARGUMENTS = {
 }
 
 DESCRIPTIONS = {
+    "background.refine": "Owned JSON request; operation select/prepare/compose/partition/coverage. "
+    "Select clear unoccluded temporal views, prepare masked plates for provider.generate, restore "
+    "observed pixels using a verified completion receipt, exclude full covariance support, "
+    "and audit declared moving-camera frusta against shared surface geometry. "
+    "Request contracts: arise.reconstruction.background_refine. Generated pixels remain priors.",
+    "asset.library": "Search the registered local AffordCraft index or resolve one candidate "
+    "into owned storage. Borrowed libraries remain read-only; no implicit asset downloads.",
+    "asset.blender": "Run an owned, bounded CPU Blender geometry/material program. It receives "
+    "--output asset.glb after --. Use CPU geometry/material edits; scale is unverified.",
+    "model.infer": "Run a registered local DA3/VGGT-Omega geometry prior, SAM 3D Objects "
+    "masked mesh/texture prior, or optional Hunyuan fallback "
+    "on owned fitting images. Lazy isolated inference, at most eight selected views, no downloads.",
+    "provider.generate": "Invoke a configured file-based generation/retrieval provider. "
+    "No desktop task identity or implicit uploads; unavailable providers need an alternative.",
+    "control.fit": "Fit bounded bilateral drives/friction/gravity response from the frozen "
+    "source-only recipe. One optimizer invocation, separate validation; no policy SR objective.",
     "background.observations": "Stage only admitted fitting RGB/K/E/IDs into owned NPZ packets "
     "grouped by resolution, using the frozen background recipe; no weights or held RGB.",
     "background.prepare": "Exclude explicit SAM mask prompts from canonical fitting pixels; "
@@ -262,6 +319,36 @@ class HostTools:
         camera_admission = self.camera_fit_admission()
 
         def available(name):
+            if name == "asset.library":
+                tool = self.registry.capabilities.get("affordcraft")
+                return bool(
+                    tool
+                    and not tool.describe().configuration_error
+                    and len(tool.describe().resources) == 2
+                    and all(p.is_file() for p in tool.describe().resources)
+                )
+            if name == "asset.blender":
+                tool = self.registry.capabilities.get("blender")
+                return bool(tool and tool.describe().executable.is_file())
+            if name == "model.infer":
+                return any(
+                    t.describe().executable.is_file() and not t.describe().configuration_error
+                    for key, t in self.registry.capabilities.items()
+                    if key in LOCAL_MODELS
+                )
+            if name == "provider.generate":
+                return any(
+                    t.describe().protocol in {"request-bridge-1", "codex-imagegen-1"}
+                    and t.describe().configuration_error is None
+                    and t.describe().executable.is_file()
+                    for t in self.registry.capabilities.values()
+                )
+            if name == "control.fit":
+                return bool(
+                    getattr(getattr(self.benchmark, "config", None), "resources", {}).get(
+                        "recipe_control_alignment"
+                    )
+                )
             if name == "geometry.apply_method":
                 from arise.rsi.methods.geometry import available as geometry_available
 
@@ -319,6 +406,30 @@ class HostTools:
                 "description": DESCRIPTIONS[name],
                 "arguments": model.model_json_schema(),
                 "available": available(name),
+                **(
+                    {
+                        "providers": {
+                            key: {
+                                "version": t.describe().version,
+                                "configured": not t.describe().configuration_error,
+                                "executable_exists": t.describe().executable.is_file(),
+                                "resources_present": all(
+                                    p.is_file() for p in t.describe().resources
+                                ),
+                                "inference_verified": False,
+                            }
+                            for key, t in self.registry.capabilities.items()
+                            if (name == "model.infer" and key in LOCAL_MODELS)
+                            or (
+                                name == "provider.generate"
+                                and t.describe().protocol
+                                in {"request-bridge-1", "codex-imagegen-1"}
+                            )
+                        }
+                    }
+                    if name in {"model.infer", "provider.generate"}
+                    else {}
+                ),
                 **({"source_admission": camera_admission} if name == "calibration.fit" else {}),
                 **(
                     {
@@ -363,6 +474,129 @@ class HostTools:
             from arise.rsi.background import prepare_tool
 
             return prepare_tool(self, call.name, args, workspace, output)
+
+        if call.name == "provider.generate":
+            from arise.adapters.models.provider import generate
+
+            return generate(self, args.provider, args.request, workspace, output)
+
+        if call.name == "background.refine":
+            from arise.reconstruction.background_refine import execute
+
+            return execute(self, args.request, workspace, output)
+
+        if call.name == "model.infer":
+            from arise.adapters.models.local import infer
+
+            return infer(self, args, workspace, output)
+
+        if call.name == "asset.blender":
+            if not inside(args.script) or args.script.suffix != ".py" or not args.script.is_file():
+                raise ValueError("Blender needs an owned candidate-specific CPU asset program")
+            if args.script.stat().st_size > 65536 or any(
+                not inside(p) or not p.is_file() for p in args.inputs
+            ):
+                raise ValueError("Blender programs/inputs must be bounded owned files")
+            output.mkdir(parents=True, exist_ok=False)
+            asset = output / "asset.glb"
+            capability = self.registry.capabilities["blender"]
+            tool = capability.describe()
+            result = capability.run(
+                self.runner,
+                JobSpec(
+                    capability=tool.name,
+                    version=tool.version,
+                    argv=(
+                        str(tool.executable),
+                        "--background",
+                        "-noaudio",
+                        "--threads",
+                        "4",
+                        "--factory-startup",
+                        "--python",
+                        str(args.script),
+                        "--",
+                        "--output",
+                        str(asset),
+                    ),
+                    inputs=(args.script, *args.inputs, *self.registry.inputs),
+                    outputs=(asset,),
+                    timeout_s=180,
+                    memory_gib=8,
+                ),
+            )
+            if result["state"] == "completed":
+                from arise.adapters.geometry.visual import load_visual
+
+                result["asset"] = str(asset)
+                result["summary"] = load_visual(asset).report()
+            return result
+
+        if call.name == "asset.library":
+            import shutil
+
+            from arise.adapters.assets import AffordCraftLibrary
+            from arise.runtime.provenance import digest
+
+            capability = self.registry.capabilities["affordcraft"]
+            tool = capability.describe()
+            if len(tool.resources) != 2 or tool.configuration_error:
+                raise ValueError("AffordCraft needs its configured local index and manifest")
+            index, manifest = tool.resources
+            library = AffordCraftLibrary(index, manifest.parent, manifest)
+            output.mkdir(parents=True, exist_ok=False)
+            report = output / "library.json"
+            argv = (
+                ("resolve", "--candidate", args.candidate)
+                if args.candidate
+                else ("search", "--category", args.category, "--limit", str(args.limit))
+            )
+            inputs = (
+                index,
+                manifest,
+                *((library.source_file(args.candidate),) if args.candidate else ()),
+            )
+            result = capability.run(
+                self.runner,
+                JobSpec(
+                    capability=tool.name,
+                    version=tool.version,
+                    argv=(
+                        str(tool.executable),
+                        "-m",
+                        "arise.cli.assets",
+                        "asset",
+                        *argv,
+                        "--index",
+                        str(index),
+                        "--manifest",
+                        str(manifest),
+                        "--root",
+                        str(manifest.parent),
+                        "--output",
+                        str(report),
+                    ),
+                    inputs=(*inputs, *self.registry.inputs),
+                    outputs=(report,),
+                    timeout_s=120,
+                ),
+            )
+            if result["state"] == "completed":
+                summary = json.loads(report.read_text())
+                if args.candidate:
+                    source = Path(summary["source"])
+                    if not inside(source):
+                        target = output / source.name
+                        shutil.copyfile(source, target)
+                        source = target
+                    summary.update(owned_source=str(source), sha256=digest(source))
+                result["summary"] = summary
+            return result
+
+        if call.name == "control.fit":
+            self.benchmark.frozen.assert_frozen()
+            recipe = self.benchmark.config.resources["recipe_control_alignment"]
+            return self.benchmark.frozen.evaluate.control_fit(recipe, output)
 
         if call.name == "perception.complete":
             from arise.rsi.completion import complete

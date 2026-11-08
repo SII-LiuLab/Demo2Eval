@@ -55,6 +55,10 @@ def dispatch(args):
             missing = [str(p) for p in description.resources if not p.is_file()]
             tools[name] = {
                 "enabled": description.enabled,
+                "configured": description.configuration_error is None,
+                "configuration_error": description.configuration_error,
+                "protocol": description.protocol,
+                "remote": description.remote,
                 "purpose": list(description.supports),
                 "executable_exists": description.executable.is_file(),
                 "missing_resources": missing,
@@ -91,6 +95,8 @@ def dispatch(args):
 
                 if request.kind != "agent-review":
                     raise ValueError("reviewer must have the agent-review feedback kind")
+                if request.split != "fit":
+                    raise ValueError("expert review accepts fitting evidence only")
                 reviewed = run_review(
                     args.workbench,
                     args.agent,

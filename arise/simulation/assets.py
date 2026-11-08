@@ -185,8 +185,10 @@ def write_asset(asset: AssetSpec, path: Path):
         root.GetPrim().SetCustomDataByKey(
             "arise:frictionCombineMode", asset.physics.friction_combine_mode
         )
-    if asset.physics and (asset.physics.contact_stiffness_n_m is not None
-                          or asset.physics.friction_combine_mode is not None):
+    if asset.physics and (
+        asset.physics.contact_stiffness_n_m is not None
+        or asset.physics.friction_combine_mode is not None
+    ):
         apply_contact_properties(contact.GetPrim(), asset.physics)
     if asset.physics and asset.physics.contact_stiffness_n_m is not None:
         stiffness = asset.physics.contact_stiffness_n_m
@@ -232,7 +234,14 @@ def write_asset(asset: AssetSpec, path: Path):
                 material = PBRMaterial(baseColorFactor=part.visual.main_color)
             settings = asset.visual_materials.get(material.name)
             if settings is None:
-                binding = usd_material(stage, path, name, material, namespace=asset.name)
+                binding = usd_material(
+                    stage,
+                    path,
+                    name,
+                    material,
+                    namespace=asset.name,
+                    samplers=imported.samplers.get(material.name, {}),
+                )
             else:
                 from PIL import Image
 
@@ -310,7 +319,10 @@ def write_asset(asset: AssetSpec, path: Path):
             contact, UsdShade.Tokens.weakerThanDescendants, "physics"
         )
     if asset.dynamic:
-        UsdPhysics.RigidBodyAPI.Apply(root.GetPrim()).CreateRigidBodyEnabledAttr(True)
+        rigid = UsdPhysics.RigidBodyAPI.Apply(root.GetPrim())
+        rigid.CreateRigidBodyEnabledAttr(True)
+        if asset.kinematic:
+            rigid.CreateKinematicEnabledAttr(True)
         mass = UsdPhysics.MassAPI.Apply(root.GetPrim())
         mass.CreateMassAttr(asset.physics.mass_kg)
         properties = mass_properties(asset)

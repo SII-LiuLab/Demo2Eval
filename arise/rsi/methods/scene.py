@@ -33,9 +33,16 @@ def scene_experiment(check: SceneCheck, definition: dict, identity: str) -> str:
     return f"{check.experiment_prefix}-trial-{canonical[:10]}-{check.group}"
 
 
-def summarize_session(workbench: Path, experiment: str, target_stage: str = "complete") -> dict:
+def summarize_session(
+    workbench: Path,
+    experiment: str,
+    target_stage: str = "complete",
+    *,
+    component_metrics=None,
+    minimum_gain=0,
+) -> dict:
     """Report operational failure separately from unmeasured physical quantities."""
-    from arise.rsi.progress import research_progress
+    from arise.rsi.progress import compare_progress, research_progress
     from arise.rsi.records import RecursionLedger
     from arise.rsi.reward import flatten_metrics
 
@@ -67,16 +74,31 @@ def summarize_session(workbench: Path, experiment: str, target_stage: str = "com
     ]
     best = max(eligible, key=lambda r: r["reward"]["reward"], default=None)
     if target_stage == "research-progress":
-        best = max(
-            rows,
-            key=lambda r: research_progress(r.get("metrics", {}), r.get("hard_constraints", {}))[
-                "utility"
-            ],
-            default=None,
-        )
+        best = None
+        for row in rows:
+            current = {
+                "metrics": row.get("metrics", {}),
+                "hard_constraints": row.get("hard_constraints", {}),
+            }
+            previous = (
+                {
+                    "metrics": best.get("metrics", {}),
+                    "hard_constraints": best.get("hard_constraints", {}),
+                }
+                if best
+                else None
+            )
+            verdict = compare_progress(
+                previous, current, component_metrics=component_metrics, minimum_gain=minimum_gain
+            )
+            if verdict["allowed"] and (best is None or verdict["improved"]):
+                best = row
     hard = final.get("hard_constraints", best.get("hard_constraints", {}) if best else {})
     reward = final.get("reward", best.get("reward", {}) if best else {})
     measured = final.get("metrics", best.get("metrics", {}) if best else {})
+    if target_stage == "research-progress" and best:
+        hard = best.get("hard_constraints", {})
+        measured = best.get("metrics", {})
     valid_trials = [r for r in rows if r.get("reconstruction_valid")]
     infrastructure = result.get("state") in {
         "needs_input",
@@ -164,8 +186,17 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
         final_test=False,
         evaluation_suite=None if baseline or adopted else selected["suite"],
     )
+    from arise.rsi.config import ResearchPolicy
+
+    policy = read_contract(check.policy, ResearchPolicy)
     report = PipelineReport.model_validate(
-        summarize_session(check.workbench, experiment, check.target_stage)
+        summarize_session(
+            check.workbench,
+            experiment,
+            check.target_stage,
+            component_metrics=policy.progress_components,
+            minimum_gain=policy.progress_minimum_gain,
+        )
     )
     output.write_text(report.model_dump_json(indent=2))
 

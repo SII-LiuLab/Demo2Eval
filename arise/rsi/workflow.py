@@ -37,6 +37,7 @@ class CameraSearch(Contract):
 class WorkflowPolicy(Contract):
     version: Literal["staged-development-1"] = "staged-development-1"
     scope: Literal["development", "benchmark"] = "development"
+    progression: Literal["feedback", "legacy-stages"] = "feedback"
     reference: Path
     camera_reference: Path | None = None
     camera_search: CameraSearch | None = None
@@ -168,16 +169,26 @@ class StagedBenchmark(NativeBenchmark):
         self.last = {}
         self.best_visual = None
         self.candidate_evidence = {}
+        self.focus = "calibration"
 
     @property
     def stage(self) -> str:
+        if self.workflow.progression == "feedback":
+            return getattr(self, "focus", "calibration")
         return next((s for s in STAGES if not self.records.get(s, {}).get("passed")), "appearance")
+
+    def select_focus(self, stage: Stage):
+        if self.workflow.progression != "feedback":
+            raise ValueError("explicit feedback focus requires continuous progression")
+        self.focus = stage
 
     @property
     def assessment_stages(self) -> tuple[str, ...]:
         """Stages this assessment may enter after candidate dependency invalidation."""
         return (
-            STAGES[STAGES.index(self.stage) :] if self.workflow.automatic_stages else (self.stage,)
+            STAGES[STAGES.index(self.stage) :]
+            if self.workflow.automatic_stages and self.workflow.progression == "legacy-stages"
+            else (self.stage,)
         )
 
     def prepare(self, source: Path, *, initial_state: Path | None = None):
@@ -216,8 +227,12 @@ class StagedBenchmark(NativeBenchmark):
                 "fit_feedback is permitted. No central ledger, assessment folders or holdouts."
             ),
             "acceptance": (
-                "Development milestone only. Frozen task/solver/CCD/scoring stay unchanged; "
-                "two complete physical successes precede appearance diagnostics."
+                "Quality targets are feedback. Select target_stage on assess to answer the "
+                "next useful question; calibration/physics/appearance do not unlock one another. "
+                "Full replay and policy batches are sparse, explicitly budgeted choices. "
+                "Keep task, evidence, shared world and execution integrity fixed."
+                if self.workflow.progression == "feedback"
+                else "Legacy staged regression; not the default reconstruction workflow."
             ),
         }
 
@@ -231,6 +246,7 @@ class StagedBenchmark(NativeBenchmark):
             "previous": getattr(self, "previous", {}),
             "best_visual": getattr(self, "best_visual", None),
             "candidate_evidence": getattr(self, "candidate_evidence", {}),
+            "focus": getattr(self, "focus", "calibration"),
         }
 
     def restore(self, state):
@@ -242,6 +258,7 @@ class StagedBenchmark(NativeBenchmark):
         self.previous = state.get("previous", {})
         self.best_visual = state.get("best_visual")
         self.candidate_evidence = state.get("candidate_evidence", {})
+        self.focus = state.get("focus", "calibration")
 
     @staticmethod
     def _verify_records(records):
@@ -416,8 +433,10 @@ class StagedBenchmark(NativeBenchmark):
         from arise.rsi.progress import research_progress
         from arise.rsi.reward import summarize_metrics
 
-        if not self.workflow.automatic_stages:
-            return self._assess_stage(source, directory, initial_state=initial_state)
+        if self.workflow.progression == "feedback" or not self.workflow.automatic_stages:
+            result = self._assess_stage(source, directory, initial_state=initial_state)
+            self.candidate_evidence[candidate_fingerprint(source)] = copy.deepcopy(self.records)
+            return result
         accumulated, checks, previews = {}, [], []
         for index in range(3 + self.workflow.physics_repeats):
             stage = self.stage
@@ -711,7 +730,7 @@ class StagedBenchmark(NativeBenchmark):
                     feedback["repeatability_verified"] = (
                         self.records.get("physics", {}).get("passed") is True and not failures
                     )
-                    if failures:
+                    if failures and self.workflow.progression == "legacy-stages":
                         # Failed physics takes priority; do not queue appearance scoring.
                         self.records.pop("physics", None)
                     else:
@@ -851,9 +870,12 @@ class StagedBenchmark(NativeBenchmark):
     def repair(self, stage: Stage, rationale: str):
         if len(self.stack) >= self.workflow.max_depth:
             raise ValueError("bounded RSI repair depth exceeded")
-        if STAGES.index(stage) > STAGES.index(self.stage):
+        if self.workflow.progression == "legacy-stages" and STAGES.index(stage) > STAGES.index(
+            self.stage
+        ):
             raise ValueError("repair cannot skip an unmet upstream stage")
         self.stack.append({"stage": stage, "goal": rationale, "entered_serial": self.serial})
+        self.focus = stage
         for name in STAGES[STAGES.index(stage) :]:
             self.records.pop(name, None)
         return {
@@ -869,7 +891,9 @@ class StagedBenchmark(NativeBenchmark):
         self._candidate(source, initial_state)
         frame = self.stack[-1]
         record = self.records.get(frame["stage"], {})
-        if not record.get("passed") or record.get("serial", 0) <= frame["entered_serial"]:
+        if (
+            self.workflow.progression == "legacy-stages" and not record.get("passed")
+        ) or record.get("serial", 0) <= frame["entered_serial"]:
             raise ValueError("return requires fresh host verification of the exact repair result")
         self.stack.pop()
         return {
@@ -899,6 +923,20 @@ class StagedBenchmark(NativeBenchmark):
         self.frozen.assert_frozen()
         self._candidate(source, initial_state)
         self._verify_records(self.records)
+        if self.workflow.progression == "feedback":
+            return {
+                "complete": False,
+                "workflow_complete": True,
+                "research_complete": True,
+                "scene": str(source),
+                "initial_state": str(initial_state) if initial_state else None,
+                "scene_sha256": digest(source),
+                "quality_deficits": [
+                    s for s in STAGES if not self.records.get(s, {}).get("passed")
+                ],
+                "evidence": self.records,
+                "scope": "runnable candidate retained; quality targets are separate observations",
+            }
         if self.stack:
             raise ValueError("return verified repair subproblems before finishing")
         ready = all(self.records.get(s, {}).get("passed") for s in STAGES)

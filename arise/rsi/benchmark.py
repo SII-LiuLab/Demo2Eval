@@ -112,8 +112,32 @@ class NativeBenchmark:
     """The learner cannot choose episodes, task predicates, control source or scorer."""
 
     final_test_enabled = True
+    continuous = False
+    focus = "calibration"
+
+    @property
+    def stage(self):
+        return self.focus
+
+    @property
+    def assessment_stages(self):
+        return (self.stage,)
+
+    def select_focus(self, stage):
+        if not self.continuous:
+            raise ValueError("feedback focus requires continuous reconstruction")
+        self.focus = stage
 
     def measure_baseline(self, directory):
+        if self.continuous:
+            from arise.runtime.artifacts import referenced_files
+
+            referenced_files(self.template)
+            return self.config.scene, {
+                "reconstruction_valid": False,
+                "runnable": True,
+                "fit_feedback": {"scope": "CPU contract/resource baseline; native quality unknown"},
+            }
         return self.config.scene, self(self.config.scene, directory)
 
     def __init__(self, config: LoopConfig, root: Path, evaluator: Evaluator | None = None):
@@ -144,7 +168,12 @@ class NativeBenchmark:
             raise ValueError("scene template must belong to the frozen fitting split")
 
     def snapshot(self) -> dict:
-        return {"identity": self.frozen.identity, "previous": self.previous, "last": self.last}
+        return {
+            "identity": self.frozen.identity,
+            "previous": self.previous,
+            "last": self.last,
+            "focus": self.focus,
+        }
 
     def agent_brief(self) -> dict:
         """Selected fitting task, rather than an unscoped repository browsing exercise."""
@@ -153,6 +182,14 @@ class NativeBenchmark:
             "baseline_scene": str(self.config.scene),
             "baseline_candidate": candidate_fingerprint(self.config.scene),
             "baseline_scene_sha256": digest(self.config.scene),
+            "initial_state": str(self.config.initial_states[self.template.case])
+            if self.template.case in self.config.initial_states
+            else None,
+            "local_tool_recipes": {
+                key: str(value)
+                for key, value in self.config.resources.items()
+                if key.startswith("recipe_") or key.startswith("summary_")
+            },
             "task": self.template.task.model_dump(mode="json"),
             "world_frame": self.template.world_frame,
             "fitting_episodes": [
@@ -167,6 +204,11 @@ class NativeBenchmark:
             "robot_asset": str(self.config.robot_asset),
             "replay_source": self.config.replay_source,
             "gripper_source": self.config.gripper_source,
+            "feedback_focus": self.stage,
+            "quality_policy": "targets are feedback; choose assessment target_stage "
+            "by information and cost"
+            if self.continuous
+            else "legacy benchmark",
             "actuator_search": [s.model_dump(mode="json") for s in self.config.actuator_search],
             "numerical_search": self.config.numerical_search.model_dump(mode="json")
             if self.config.numerical_search
@@ -185,6 +227,7 @@ class NativeBenchmark:
         if state["identity"] != self.frozen.identity:
             raise ValueError("resumed benchmark implementation or frozen evidence changed")
         self.previous, self.last = state["previous"], state["last"]
+        self.focus = state.get("focus", "calibration")
 
     def physical_limits(self, scene: SceneSpec) -> dict:
         """Apply the frozen solid-thickness rule to task bodies and container walls."""
@@ -235,6 +278,8 @@ class NativeBenchmark:
 
     def guard(self, candidate: SceneSpec):
         baseline = self.template
+        if candidate.execution_profile != baseline.execution_profile:
+            raise ValueError("scene candidates preserve the declared plant execution role")
         if candidate.case != baseline.case or candidate.task != baseline.task:
             raise ValueError("coding candidates cannot change the fitting case or task protocol")
         precision = getattr(self.config, "numerical_search", None)
@@ -271,9 +316,13 @@ class NativeBenchmark:
                 raise ValueError(
                     "solver algorithm, force, stabilization and CCD protocols are frozen"
                 )
-        old_sensors = [(s.name, s.kind, s.resolution, s.clipping_range_m) for s in baseline.sensors]
+        old_sensors = [
+            (s.name, s.kind, s.resolution, s.clipping_range_m, s.motion, s.mount)
+            for s in baseline.sensors
+        ]
         if [
-            (s.name, s.kind, s.resolution, s.clipping_range_m) for s in candidate.sensors
+            (s.name, s.kind, s.resolution, s.clipping_range_m, s.motion, s.mount)
+            for s in candidate.sensors
         ] != old_sensors:
             raise ValueError("declared sensor inventory, resolution and capture bounds are frozen")
 
@@ -314,6 +363,22 @@ class NativeBenchmark:
             raise ValueError("dynamic actor identities are frozen during a coding experiment")
         if len(candidate.robots) != len(baseline.robots):
             raise ValueError("robot inventory is frozen")
+        recipe = getattr(self.config, "resources", {}).get("recipe_control_alignment")
+        if recipe:
+            from arise.domain.control_alignment import read_alignment
+            from arise.reconstruction.control_alignment import validate_control_candidate
+
+            protocol = read_alignment(recipe)
+            anchored = read_contract(protocol.scene, SceneSpec)
+            if anchored.robots != baseline.robots:
+                raise ValueError("control recipe belongs to a different anchored plant")
+            if any(
+                a.model_dump(exclude={"pose", "provenance"})
+                != b.model_dump(exclude={"pose", "provenance"})
+                for a, b in zip(candidate.robots, baseline.robots, strict=True)
+            ):
+                validate_control_candidate(baseline, candidate, protocol)
+                return
         permissions = self._actuator_permissions()
         for old, new in zip(baseline.robots, candidate.robots, strict=True):
             old_state = old.model_dump(exclude={"pose", "provenance"})
@@ -338,7 +403,37 @@ class NativeBenchmark:
             if old_state != new_state:
                 raise ValueError("recorded robot state, topology and drive protocol are frozen")
 
-    def __call__(self, source: Path, directory: Path) -> dict:
+    def prepare(self, source: Path, *, initial_state: Path | None = None):
+        """Validate a method proposal and its source-bound reset without executing physics."""
+        self.frozen.assert_frozen()
+        candidate = read_contract(source, SceneSpec)
+        self.guard(candidate)
+        admitted_path = self.config.initial_states.get(candidate.case)
+        if admitted_path is None:
+            if initial_state is None:
+                # Existing scene-only calls have no separate reset proposal to bind.
+                return
+            raise BenchmarkNeedsInput("prepared geometry needs a host-admitted initial state")
+        admitted = read_contract(admitted_path, EpisodeState)
+        state = read_contract(initial_state or admitted_path, EpisodeState)
+        if state.version != "episode-state-2" or state.episode != candidate.case:
+            raise ValueError("prepared geometry needs a station-bound reset for this episode")
+        if (
+            state.reference_sha256 != admitted.reference_sha256
+            or state.context_instances != admitted.context_instances
+        ):
+            raise ValueError("prepared reset differs from the frozen source reference/context")
+        initialized = apply_episode_state(candidate, state)
+        if initialized.robots != candidate.robots or initialized.instances != candidate.instances:
+            raise ValueError(
+                "candidate scene must exactly apply its declared episode initial state"
+            )
+        self.frozen.assert_frozen()
+
+    def __call__(self, source: Path, directory: Path, *, initial_state: Path | None = None) -> dict:
+        self.prepare(source, initial_state=initial_state)
+        if self.continuous:
+            return self._feedback(source, directory)
         self.frozen.assert_frozen()
         candidate = read_contract(source, SceneSpec)
         self.guard(candidate)
@@ -442,8 +537,26 @@ class NativeBenchmark:
             raise BenchmarkNeedsInput("source initialization failed for " + identity)
         return read_contract(Path(result["candidate_scene"]), SceneSpec)
 
-    def finish(self, source: Path, directory: Path) -> dict:
+    def finish(self, source: Path, directory: Path, *, initial_state: Path | None = None) -> dict:
+        self.prepare(source, initial_state=initial_state)
         self.frozen.assert_frozen()
+        if self.continuous:
+            candidate = read_contract(source, SceneSpec)
+            self.guard(candidate)
+            feedback_current = self.last.get("candidate") == candidate_fingerprint(source)
+            return {
+                "complete": False,
+                "workflow_complete": True,
+                "research_complete": True,
+                "scene": str(source),
+                "scene_sha256": digest(source),
+                "quality_deficits": "see retained feedback; unmeasured quantities remain unknown",
+                "fit_feedback": self.last.get("fit_feedback", {}) if feedback_current else {},
+                "stale_feedback_scene_sha256": None
+                if feedback_current
+                else self.last.get("scene_sha256"),
+                "scope": "owner completed bounded reconstruction; not policy/SR certification",
+            }
         if self.last.get("scene_sha256") != digest(source) or not self.last.get(
             "fit_validation_passed"
         ):
@@ -460,6 +573,92 @@ class NativeBenchmark:
         if not group.get("test"):
             return {"complete": False, "reason": "independent final-test split is required"}
         return self.evaluate_sources(source, "test", directory)
+
+    def _feedback(self, source: Path, directory: Path) -> dict:
+        """Run one chosen diagnostic without quality-dependent stage admission."""
+        self.frozen.assert_frozen()
+        candidate = read_contract(source, SceneSpec)
+        self.guard(candidate)
+        identity = candidate_fingerprint(source)
+        episode = self.episodes[candidate.case]
+        phase = {"calibration": "inspect", "physics": "physics", "appearance": "appearance"}[
+            self.focus
+        ]
+        result = self.frozen.evaluate.phase(candidate, episode, directory, phase, frames=24)
+        feedback = {
+            "run": result["run"],
+            "native": result.get("report", {}),
+            "failures": []
+            if result["valid"]
+            else [result.get("error") or "native execution failed"],
+        }
+        if result["valid"] and phase != "inspect":
+            feedback["physical"] = result["report"]
+        components = {}
+        frames = directory / "inspect.npz"
+        if result["valid"] and phase == "inspect" and frames.is_file():
+            from PIL import Image
+
+            from arise.adapters.datasets import frame
+            from arise.rendering.metrics import initial_image_metrics
+
+            bundle = read_episode(
+                episode, bindings=getattr(self.config, "recording_bindings", {}).get(candidate.case)
+            )
+            sources = {}
+            for sensor in candidate.sensors:
+                image = directory / (sensor.name + "-source-frame0.png")
+                Image.fromarray(frame(bundle, sensor.name, 0)).save(image)
+                sources[sensor.name] = image
+            with np.load(frames, allow_pickle=False) as images:
+                components = initial_image_metrics(sources, images)
+                classes = list(images["classes"].astype(str))
+                if "robot" in classes:
+                    for name in sources:
+                        components[f"visibility.{name}.robot_fraction"] = float(
+                            (images["labels_" + name] == classes.index("robot") + 1).mean()
+                        )
+            feedback["initial_visual"] = {
+                "metrics": components,
+                "source_frame": 0,
+                "scope": "source/native initial RGB only; mounted-camera motion and full "
+                "replay remain unverified",
+            }
+        if result["valid"] and phase == "appearance":
+            try:
+                feedback["visual"] = self.frozen.evaluate.score(
+                    episode,
+                    directory,
+                    diagnostic=True,
+                    views=tuple(s.name for s in candidate.sensors),
+                    identity=candidate.case,
+                )
+            except (ValueError, OSError, RuntimeError) as error:
+                feedback["scoring_error"] = str(error)
+        measured = {
+            "complete": False,
+            "measurement_valid": bool(components) or result["valid"] and phase != "inspect",
+            "component_metrics": components,
+            "reconstruction_valid": result["valid"] and phase != "inspect",
+            "assessed_stage": self.focus,
+            "validation_outcome": (
+                "execution_error"
+                if not result["valid"]
+                else "pending"
+                if phase == "inspect"
+                else "failed"
+                if result["report"].get("task_outcome", {}).get("success") is False
+                else "passed"
+            ),
+            "improved": False,
+            "fit_feedback": feedback,
+            "scene": str(source),
+            "scene_sha256": digest(source),
+            "candidate": identity,
+            "scope": "diagnostic feedback; execution completion does not mean quality success",
+        }
+        self.last = measured
+        return measured
 
     def evaluate_sources(self, source: Path, split: str, directory: Path) -> dict:
         """Host-only transfer evaluation of a frozen candidate on each source's own reset."""

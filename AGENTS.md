@@ -3,28 +3,37 @@
 Read `skills/arise-rsi/SKILL.md` and the selected experiment configuration.
 The host brief, admitted tools and frozen evaluation protocol define this run.
 
-- The scene agent owns diagnosis, hypotheses and candidate construction. Keep candidate
-  scenes/assets and CPU programs in the assigned proposal workspace. Shared tool changes
-  belong to the method-development workflow.
-- The host owns execution, budgets, source splits, scoring and publication. Return the
-  requested typed action; do not bypass the host with direct GPU/model jobs.
-- Preserve original demonstrations, units, coordinate frames, camera identities, clocks,
-  action provenance and task predicates. Read only the permitted fitting evidence.
-  Held-out data and the central evaluation ledger remain host-owned.
-- All cameras observe one metric world. After legal reset, objects move through physics.
-  No pose injection, hidden corrections, grasp welds or per-view geometry. Rendering must
-  not advance physics. Generated pixels and inferred geometry retain their provenance.
-- Reuse the complete admitted robot/control/asset profile. Diagnose the earliest failed
-  gate; reuse unchanged evidence instead of repeating expensive validation.
-- Respect the original experiment deadline, scoped feedback quotas and best measured
-  parent across resume and session rollover. Heartbeats and tool success are not progress.
-- Compare immutable parent/candidate methods on regression and independent sources before
-  publication. A subsequent scene must use the exact accepted archive in its construction.
-  Frozen-batch runs permit no method updates and exclude exposed warm-up sources.
-- Report dependency readiness, diagnostic milestones, full replay, task success, appearance
-  and policy/real-world agreement separately. Missing evidence remains unknown.
+- The scene agent owns diagnosis, competing hypotheses, candidate construction and the
+  next informative test. Keep scenes, assets and CPU programs in its owned workspace.
+  Reusable code, tools and guidance belong to the method-development workflow.
+- The host owns execution, finite budgets, source splits, scoring, process cleanup and
+  method publication. Return the requested typed action; do not bypass host execution.
+- Preserve original demonstrations, units, frames, camera identities, clocks, command
+  provenance and task predicates. Read permitted fitting evidence only. Held-out data
+  and the central evaluation ledger remain host-owned.
+- All cameras observe one metric world. After legal reset, manipulated objects move
+  through physics. No pose injection, hidden action corrections, grasp welds or per-view
+  geometry. Rendering takes no physics steps. Generated surfaces remain declared priors.
+- Reuse the complete admitted embodiment/control profile. Distinguish state replay,
+  command replay and policy closed loop. Fit control responses under bounded priors;
+  do not tune toward a desired success-rate ranking.
+- Quality targets are feedback, not blocking prerequisites. Choose useful tools and
+  alternatives from the evidence. Retain the best runnable candidate with explicit
+  deficits. After repeated evaluated failure, change the hypothesis or hand off.
+- Keep the original deadline, costs, unknown usage reservations, feedback quotas and best
+  parent across restart and session rollover. Heartbeats and process success are not
+  measured progress. Recover only owned processes and exact saved artifacts.
+- Request bounded independent expert review when useful. Its evidence-linked suggestions
+  may guide scene actions and method questions; record adoption/rejection, actions and
+  observations separately. Advice is not physical truth or a task-success label.
+- Compare exact parent/candidate archives on regression and independent sources before
+  publication. A subsequent scene must execute the accepted archive and consume its
+  output. Save conditions, procedures, outcomes, counterexamples and experience versions.
+  A frozen batch pins its method and experience and learns no new cross-scene memory.
+- Report dependency readiness, diagnostics, full replay, task success, appearance and
+  real/policy agreement separately. Missing evidence stays unknown. Infrastructure
+  failure is not a task failure or an evaluated scientific hypothesis.
 - Keep local paths in ignored `configs/local.yaml`; keep cases, recordings, weights,
-  assets, environments and run output under ignored `workbench/`. Do not upload raw inputs
-  to additional remote services without explicit authorization.
-- Stop and clean up only processes owned by the run. Preserve failures, raw evidence,
-  released archives and accepted parents. A host failure is not a scientific verdict.
+  acquired tools, environments and run outputs in ignored `workbench/`. Source uploads
+  to additional remote services require the run's authorization. Preserve failures,
+  source evidence and accepted parents; clean up only run-owned processes.

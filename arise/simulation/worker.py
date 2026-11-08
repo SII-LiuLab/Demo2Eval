@@ -21,6 +21,7 @@ def main():
             "evaluate",
             "trace",
             "conformance",
+            "control-fit",
         ],
     )
     parser.add_argument("--source", type=Path, required=True)
@@ -53,6 +54,9 @@ def main():
             )
         launcher = AppLauncher(options)
         app = launcher.app
+    from arise.simulation.progress import advance
+
+    advance("simulator_started", force=True)
     try:
         if args.mode == "robot":
             import_robot(args.source.resolve(), args.output.resolve())

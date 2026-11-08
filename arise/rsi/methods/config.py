@@ -6,12 +6,26 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 
 from arise.domain.contracts import Contract
 
 from .pipeline import PipelineValidator
 from .validation import EVALUATORS
+
+
+class Experience(Contract):
+    version: str = Field(default="experience-1", min_length=1)
+    key: str | None = None
+    status: Literal["active", "retired"] = "active"
+    applicability: tuple[str, ...] = ()
+    context: str = Field(min_length=8)
+    procedure: str = Field(min_length=8)
+    evidence: tuple[str, ...] = Field(min_length=1)
+    limits: str = Field(min_length=8)
+    counterexamples: tuple[str, ...] = ()
+    program: str | None = None
+    outcome: Literal["unmeasured", "supported", "counterexample", "neutral"] = "unmeasured"
 
 
 class MethodPackage(Contract):
@@ -27,11 +41,22 @@ class MethodPackage(Contract):
     dependencies: dict[str, str] = Field(min_length=1)
     input_contract: str | None = Field(default=None, min_length=1)
     output_contract: str | None = Field(default=None, min_length=1)
+    experience: tuple[Experience, ...] = ()
+    hypothesis_family: str | None = Field(default=None, min_length=3)
+    experience_delta: tuple[Experience, ...] = ()
+
+    @field_validator("hypothesis_family")
+    @classmethod
+    def stable_family(cls, value):
+        return value.strip().casefold() if value is not None else None
 
     @model_validator(mode="after")
     def prepared_plan(self):
         from .geometry import INPUT_CONTRACT, PREPARED_CONTRACT
 
+        keys = [entry.key for entry in self.experience_delta]
+        if len(keys) != len(set(keys)):
+            raise ValueError("experience delta keys must be distinct")
         if self.plan_entrypoint is not None and (
             self.input_contract != INPUT_CONTRACT or self.output_contract != PREPARED_CONTRACT
         ):
@@ -75,9 +100,16 @@ class MethodSuite(Contract):
     memory_gib: float = Field(gt=0, allow_inf_nan=False)
     cases: tuple[Case, ...] = Field(min_length=2)
     pipeline_validator: PipelineValidator | None = None
+    comparison_scope: Literal["stage", "component"] = "stage"
 
     @model_validator(mode="after")
     def independent_cases(self):
+        if self.comparison_scope == "component" and (
+            self.target_stage != "research-progress" or not self.guardrails
+        ):
+            raise ValueError(
+                "component comparison requires research-progress and explicit metric guards"
+            )
         if self.objective != "reconstruction" and self.target_stage != "complete":
             raise ValueError("a reconstruction stage requires a reconstruction objective")
         if (self.benchmark == "native-pipeline-v1") != (self.pipeline_validator is not None):
@@ -114,6 +146,7 @@ class DevelopConfig(Contract):
     baseline_release: MethodPin | None = None
     prompt: Path
     fitting_inputs: tuple[Path, ...] = ()
+    review_images: tuple[Path, ...] = Field(default=(), max_length=10)
     max_attempts: int = Field(
         default=6,
         ge=1,
@@ -122,6 +155,7 @@ class DevelopConfig(Contract):
     )
     wall_seconds: float = Field(default=2880, gt=0, allow_inf_nan=False)
     rejected_route_behavior: Literal["stop", "change-hypothesis"] = "stop"
+    deadline_unix_s: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def one_parent(self):
@@ -135,9 +169,8 @@ def load_develop_config(path: Path) -> DevelopConfig:
     for key in ("suite", "baseline", "prompt"):
         if data.get(key) is not None:
             data[key] = (path.resolve().parent / data[key]).resolve()
-    data["fitting_inputs"] = [
-        (path.resolve().parent / p).resolve() for p in data.get("fitting_inputs", [])
-    ]
+    for key in ("fitting_inputs", "review_images"):
+        data[key] = [(path.resolve().parent / p).resolve() for p in data.get(key, [])]
     return DevelopConfig.model_validate(data)
 
 

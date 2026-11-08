@@ -4,7 +4,46 @@ from pathlib import Path
 
 import numpy as np
 
-from arise.adapters.datasets import frame, read_episode
+from arise.adapters.datasets import (
+    camera_times,
+    command_timeline,
+    frame,
+    measured_states,
+    read_episode,
+    recording_origin,
+)
+
+
+def temporal_samples(bundle, camera: str, count: int) -> tuple[np.ndarray, np.ndarray, int]:
+    """Cover time, joint configurations and gripper states in one permitted demonstration."""
+    timelines = [command_timeline(bundle, arm, "state") for arm in bundle.arms]
+    origin = recording_origin(bundle, timelines)
+    times = camera_times(bundle, camera, origin)
+    if count < 4 or len(times) < 1 or not np.isfinite(times).all():
+        raise ValueError("source sampling needs a finite camera clock and at least four slots")
+    features = []
+    for arm in bundle.arms:
+        clock, joints, opening = measured_states(bundle, arm, origin)
+        values = np.column_stack((joints, opening))
+        if not np.isfinite(values).all():
+            raise ValueError("source sampling cannot replace invalid measured states")
+        features.extend(np.interp(times, clock, v) for v in values.T)
+    state = np.column_stack(features) if features else np.zeros((len(times), 1))
+    scale = np.ptp(state, axis=0)
+    state = (state - state.min(axis=0)) / np.maximum(scale, 0.05)
+    duration = max(float(times[-1] - times[0]), 1e-9)
+    state = np.column_stack((state, (times - times[0]) / duration))
+    selected = list(np.unique(np.linspace(0, len(times) - 1, max(2, count // 3)).astype(int)))
+    distance = np.full(len(times), np.inf)
+    for index in selected:
+        distance = np.minimum(distance, np.sum((state - state[index]) ** 2, axis=1))
+    while len(selected) < min(count, len(times)):
+        distance[selected] = -1
+        index = int(np.argmax(distance))
+        selected.append(index)
+        distance = np.minimum(distance, np.sum((state - state[index]) ** 2, axis=1))
+    indices = np.asarray(sorted(selected), dtype=int)
+    return indices, times[indices], origin
 
 
 def sample_recording(source: Path, output: Path, group: str, cameras, count: int) -> list[Path]:
@@ -18,16 +57,25 @@ def sample_recording(source: Path, output: Path, group: str, cameras, count: int
     for stream in bundle.streams:
         if stream.kind != "rgb":
             continue
-        for index in np.unique(np.linspace(0, stream.samples - 1, count).astype(int)):
+        indices, timestamps, origin = temporal_samples(bundle, stream.name, count)
+        for index, timestamp in zip(indices, timestamps, strict=True):
             rgb = frame(bundle, stream.name, int(index))
-            values = packets.setdefault(rgb.shape[:2], {"images": [], "names": []})
+            values = packets.setdefault(rgb.shape[:2], {"images": [], "names": [], "time_s": []})
             values["images"].append(rgb)
             values["names"].append(f"{group}/{bundle.episode}/{stream.name}/{index}")
+            values["time_s"].append(float(timestamp))
     output.mkdir(parents=True, exist_ok=True)
     paths = []
     for (height, width), packet in packets.items():
         path = output / f"source-{width}x{height}.npz"
-        np.savez_compressed(path, images=np.stack(packet["images"]), names=packet["names"])
+        np.savez_compressed(
+            path,
+            images=np.stack(packet["images"]),
+            names=packet["names"],
+            time_s=packet["time_s"],
+            origin_ns=origin,
+            selection="motion-diverse-v1",
+        )
         paths.append(path)
     return paths
 

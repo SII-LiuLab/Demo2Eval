@@ -17,6 +17,25 @@ from arise.domain.recording import HdfBindings
 from arise.runtime.provenance import digest
 
 
+def initial_image_metrics(images: dict, rendered) -> dict:
+    """Exact local source/native initial RGB; no registration, resampling or view dropping."""
+    from PIL import Image
+
+    metrics = {}
+    for name, path in images.items():
+        with Image.open(path) as source:
+            reference = np.asarray(source.convert("RGB"))
+        native = rendered[name]
+        values = image_metrics(reference, native)
+        metrics[f"visual.{name}.ssim"] = values["ssim"]
+        metrics[f"visual.{name}.rmse"] = float(
+            np.sqrt(np.square(reference.astype(float) / 255 - native.astype(float) / 255).mean())
+        )
+    metrics["visual.ssim_worst"] = min(metrics[f"visual.{name}.ssim"] for name in images)
+    metrics["visual.rmse_worst"] = max(metrics[f"visual.{name}.rmse"] for name in images)
+    return metrics
+
+
 def image_metrics(reference: np.ndarray, rendered: np.ndarray, region=None) -> dict:
     """RGB PSNR in dB and Wang SSIM (11 px, sigma 1.5, population moments)."""
     if reference.shape != rendered.shape or reference.ndim != 3 or reference.shape[2] != 3:

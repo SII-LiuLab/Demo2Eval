@@ -6,7 +6,9 @@ import importlib.metadata
 import json
 import subprocess
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
+
+from pydantic import Field
 
 from arise.domain.contracts import Contract
 from arise.runtime.config import resolve_document
@@ -27,6 +29,11 @@ class Description(Contract):
     enabled: bool = True
     source: str | None = None
     license: str = "not-reviewed"
+    configuration_error: str | None = None
+    protocol: Literal["command", "request-bridge-1", "codex-imagegen-1"] = "command"
+    remote: bool = False
+    gpu: bool = False
+    gpu_reservation_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class Capability(Protocol):
@@ -63,6 +70,14 @@ class CommandCapability:
 
     def probe(self):
         d = self.description
+        if d.configuration_error:
+            return {
+                "available": False,
+                "configured": False,
+                "inference_verified": False,
+                "error": d.configuration_error,
+                "limitations": d.limitations,
+            }
         resources = {str(p): p.is_file() for p in d.resources}
         executable = d.executable.is_file()
         libraries = {str(p): p.is_dir() for p in d.libraries}
@@ -75,9 +90,15 @@ class CommandCapability:
                 f"names={list(d.modules)!r};"
                 "print(json.dumps({x:importlib.util.find_spec(x) is not None for x in names}))"
             )
-            r = subprocess.run(
-                [str(d.executable), "-B", "-c", code], capture_output=True, text=True, timeout=30
-            )
+            try:
+                r = subprocess.run(
+                    [str(d.executable), "-B", "-c", code],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                return {"available": False, "inference_verified": False, "error": str(error)}
             if r.returncode == 0:
                 modules = json.loads(r.stdout)
             else:
@@ -90,6 +111,8 @@ class CommandCapability:
             and all(native_libraries.values())
             and all(modules.values()),
             "enabled": d.enabled,
+            "configured": True,
+            "executable": executable,
             "resources": resources,
             "libraries": libraries,
             "native_libraries": native_libraries,
@@ -99,6 +122,8 @@ class CommandCapability:
         }
 
     def run(self, runner: Runner, spec: JobSpec):
+        if self.description.configuration_error:
+            raise ValueError(self.description.configuration_error)
         if not self.description.enabled:
             raise ValueError("capability is disabled")
         if spec.capability != self.description.name or spec.version != self.description.version:
@@ -139,7 +164,22 @@ class Registry:
         registry = cls()
         base = path.resolve().parent
         document, registry.inputs = resolve_document(path)
-        for value in document["capabilities"]:
+        values = list(document["capabilities"])
+        inputs = list(registry.inputs)
+        for catalog in document.get("optional_catalogs", ()):
+            optional, dependencies = resolve_document(base / catalog, allow_unconfigured=True)
+            values.extend(optional["capabilities"])
+            inputs.extend(dependencies)
+        registry.inputs = tuple(dict.fromkeys(inputs))
+        for value in values:
+            if value["name"] in registry.capabilities:
+                continue
+            if "${" in json.dumps(value):
+                value = {
+                    **value,
+                    "configuration_error": "optional capability has unconfigured machine paths; "
+                    "bind its installed runtime in configs/local.yaml or choose an alternative",
+                }
             description = Description.model_validate(value)
             # Resolving an interpreter symlink would bypass its virtual environment.
             paths = {"executable": (base / description.executable).absolute()}

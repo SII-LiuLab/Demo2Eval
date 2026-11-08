@@ -48,6 +48,8 @@ class AriseTask(TaskEnv):
         self.elapsed_s = 0.0
         self.commanded_joint_position = {}
         self.episode_active = False
+        self.source_arm_targets_post_sdk = False
+        self.source_gripper_targets_post_sdk = False
         super().__init__(config, app, **kwargs)
         from env.seed_manager.seed_manager import SeedManager
 
@@ -262,6 +264,9 @@ class AriseTask(TaskEnv):
                 self.visual_context_attachment["registered_compositing"] = (
                     configure_neural_color_transport(carb.settings.get_settings())
                 )
+        from arise.simulation.motion import DrivenSurfaces
+
+        self.external_motion = DrivenSurfaces(self)
         self.episode_active = True
         if self.spec.render:
             import carb
@@ -330,13 +335,21 @@ class AriseTask(TaskEnv):
             ids = native.gripper_joint_indices
             names = [key.joint_names[int(j)] for j in ids]
             # One transfer for causal measured position/velocity and the last drive-effort estimate.
-            feedback = torch.stack((
-                key.data.joint_pos[0, ids], key.data.joint_vel[0, ids],
-                key.data.applied_torque[0, ids],
-                self.commanded_joint_position[spec.name][0, ids],
-            )).cpu().numpy()
-            opening, speed, effort = motor_feedback(description, names, *feedback[:3],
-                                                    spec.gripper_limiter)
+            feedback = (
+                torch.stack(
+                    (
+                        key.data.joint_pos[0, ids],
+                        key.data.joint_vel[0, ids],
+                        key.data.applied_torque[0, ids],
+                        self.commanded_joint_position[spec.name][0, ids],
+                    )
+                )
+                .cpu()
+                .numpy()
+            )
+            opening, speed, effort = motor_feedback(
+                description, names, *feedback[:3], spec.gripper_limiter
+            )
             requested = float(description.opening(names, feedback[3]))
             delivered = controller.step(self.elapsed_s, requested, opening, speed, effort)
             targets, _ = description.targets(delivered)
@@ -392,9 +405,13 @@ class AriseTask(TaskEnv):
 
     def sim_step(self, render=True):
         if self.episode_active:
+            self.external_motion.step(self.elapsed_s + self.dt)
             self._apply_gripper_limits()
             self._apply_compensation()
         super().sim_step(render=render)
+        from arise.simulation.progress import advance
+
+        advance("physics_step")
         if self.episode_active:
             self.elapsed_s += self.dt
 
@@ -625,6 +642,14 @@ class AriseTask(TaskEnv):
             applied = dict(desired)
             applied_velocity = dict(desired_velocity)
             for group in spec.actuators:
+                is_arm = set(group.joints) <= set(spec.joints)
+                if (
+                    is_arm
+                    and self.source_arm_targets_post_sdk
+                    or not is_arm
+                    and self.source_gripper_targets_post_sdk
+                ):
+                    continue
                 targets = np.r_[
                     [desired[name] for name in group.joints],
                     [desired_velocity[name] for name in group.joints],

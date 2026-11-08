@@ -13,6 +13,18 @@ import time
 from pathlib import Path
 
 
+def isolated_environment(source: dict[str, str]) -> dict[str, str]:
+    """Keep host policy/network settings; drop a desktop task's identity and API keys."""
+    context = {
+        "CODEX_APP_TOOLS_PIPE_PATH",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+        "CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY",
+    }
+    return {k: v for k, v in source.items() if k not in context and not k.endswith("_API_KEY")}
+
+
 def spawn_process(argv, **options) -> subprocess.Popen:
     """A supervisor owns the process group even if the calling controller is killed."""
     code = r"""

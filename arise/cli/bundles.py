@@ -23,6 +23,7 @@ def add_parser(sub):
     install.add_argument("--output", type=Path, required=True)
     install.add_argument("--render-runtime", type=Path)
     install.add_argument("--evaluation-timeout", type=float)
+    install.add_argument("--execution-profile", choices=["policy", "replay"], default="policy")
     install.add_argument(
         "--initialization", type=Path, help="source-backed legal-reset instance poses"
     )
@@ -63,6 +64,7 @@ def dispatch(args):
         render_runtime=args.render_runtime,
         initialization=args.initialization,
         evaluation_timeout_s=args.evaluation_timeout,
+        execution_profile=args.execution_profile,
     )
 
 
@@ -71,6 +73,8 @@ def run_arguments(args):
 
     runtime = args.source.resolve()
     installation = yaml.safe_load((runtime / "installation.yaml").read_text())
+    if installation.get("execution_profile") == "replay":
+        raise ValueError("policy evaluation requires the installed policy execution profile")
     argv = [
         "--workbench",
         str(args.workbench),

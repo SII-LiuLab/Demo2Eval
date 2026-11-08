@@ -76,3 +76,17 @@
 *.pem
 id_rsa*
 id_ed25519*
+
+# Development and research material stays outside the public runtime.
+**/.ipynb_checkpoints/
+*.ipynb
+*.csv
+*.tsv
+*.parquet
+*.feather
+**/reports/
+**/plans/
+**/trajectories/
+**/docs/
+/configs/robots/yam_d405.yaml
+/configs/protocols/capability.yaml

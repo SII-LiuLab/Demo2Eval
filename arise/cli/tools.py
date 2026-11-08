@@ -154,9 +154,12 @@ def execute(call: ToolCall, output: Path, audit_inputs: Path | None = None):
         frozen = yaml.safe_load(audit_inputs.read_text())
         result = audit(args.source, frozen["sha256"], Path(frozen["recording"]))
     elif call.name == "scene.validate":
+        from arise.adapters.geometry.visual import scene_visual_diagnostics
+
         scene = read_contract(args.source, SceneSpec)
         result = {
             "contract_valid": True,
+            "visual_geometry": scene_visual_diagnostics(scene),
             "scene_sha256": digest(args.source),
             "case": scene.case,
             "robots": [r.model for r in scene.robots],

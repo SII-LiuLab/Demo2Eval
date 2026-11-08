@@ -63,6 +63,7 @@ def compact_feedback(feedback: dict, path: Path) -> dict:
                 "quality_improved",
                 "improved",
                 "reconstruction_valid",
+                "measurement_valid",
                 "baseline",
                 "fit_validation_passed",
                 "reason",
@@ -83,8 +84,11 @@ def compact_feedback(feedback: dict, path: Path) -> dict:
         },
     )
     fit = fitting.get("fit_feedback", {})
+    if fitting.get("component_metrics"):
+        section("component_metrics", fitting["component_metrics"])
     if fit:
-        metrics, hard = summarize_metrics({"fit_feedback": fit}, 0)
+        cost = fitting.get("recursion", {}).get("cumulative_s", fitting.get("elapsed_s"))
+        metrics, hard = summarize_metrics({"fit_feedback": fit}, cost)
         section("hard_constraints", hard)
         section("research_progress", research_progress(metrics, hard))
         section(
@@ -114,7 +118,18 @@ def compact_feedback(feedback: dict, path: Path) -> dict:
         if comparison:
             section(
                 "retention",
-                {k: comparison[k] for k in ("version", "allowed", "improved", "regressions")},
+                {
+                    k: comparison[k]
+                    for k in (
+                        "version",
+                        "allowed",
+                        "improved",
+                        "regressions",
+                        "gains",
+                        "component_deltas",
+                    )
+                    if k in comparison
+                },
                 2048,
             )
         section(

@@ -61,6 +61,74 @@ class NativeEvaluator:
             else {}
         )
 
+    def control_fit(self, recipe: Path, directory: Path) -> dict:
+        from arise.domain.control_alignment import read_alignment
+        from arise.reconstruction.control_alignment import (
+            parameter_values,
+            parameterized_scene,
+            prior_unit,
+        )
+
+        spec = read_alignment(recipe)
+        base = read_contract(spec.scene, SceneSpec)
+        directory.mkdir(parents=True, exist_ok=False)
+        source, output = directory / "prior-scene.yaml", directory / "result.yaml"
+        prior = parameterized_scene(base, spec, parameter_values(spec, prior_unit(spec)))
+        write_contract(source, prior)
+        protocol = directory / "protocol.yaml"
+        write_contract(protocol, spec)
+        runtime = directory / "runtime"
+        snapshot(self.config.robodojo, runtime, self.runner.root / "ledger.sqlite")
+        compile_bundle(prior, source, runtime, self.config.robot_asset)
+        tool = self.isaac.describe()
+        result = self.isaac.run(
+            self.runner,
+            JobSpec(
+                capability=tool.name,
+                version=tool.version,
+                argv=(
+                    str(tool.executable),
+                    "-u",
+                    "-m",
+                    "arise.simulation.worker",
+                    "control-fit",
+                    "--source",
+                    str(source),
+                    "--output",
+                    str(output),
+                ),
+                inputs=(
+                    source,
+                    protocol,
+                    spec.scene,
+                    recipe,
+                    *(e.trajectory for e in spec.episodes),
+                    *(e.source_record.path for e in spec.episodes if e.source_record),
+                    *scene_inputs(prior, self.config.robot_asset),
+                    *runtime_inputs(runtime),
+                ),
+                outputs=(output, directory / "candidate-scene.yaml"),
+                gpu=True,
+                timeout_s=spec.timeout_s,
+                progress_file=directory / "progress.json",
+                startup_timeout_s=min(180, spec.timeout_s),
+                stall_timeout_s=min(600, spec.timeout_s),
+                environment={
+                    "ARISE_RUNTIME_ROOT": str(runtime),
+                    "ARISE_CONTROL_ALIGNMENT": str(protocol),
+                    "ARISE_CONTROL_PROGRESS": str(directory / "progress.json"),
+                    "ARISE_LEDGER": str(self.runner.root / "ledger.sqlite"),
+                },
+            ),
+        )
+        return {
+            "state": result["state"],
+            "run": result["id"],
+            "error": result.get("error"),
+            "report": yaml.safe_load(output.read_text()) if output.is_file() else None,
+            "scope": "source-response identification; complete replay and policy feedback separate",
+        }
+
     def recording_inputs(self, bundle) -> tuple[Path, ...]:
         path = self.config.recording_bindings.get(bundle.episode)
         return (*bundle.input_files, *((path,) if path else ()))
@@ -350,6 +418,15 @@ class NativeEvaluator:
             raise ValueError("a short phase must be an explicit finite positive physics diagnostic")
         directory.mkdir(parents=True, exist_ok=True)
         source = directory / "scene.yaml"
+        replay_source = self.config.replay_source
+        profile_path = getattr(self.config, "execution_profiles", None)
+        if mode in {"physics", "appearance"} and profile_path:
+            from arise.domain.contracts import ExecutionProfiles, apply_execution_profile
+
+            profiles = read_contract(profile_path, ExecutionProfiles)
+            profile = next(p for p in profiles.profiles if p.name == "replay")
+            scene = apply_execution_profile(scene, profile)
+            replay_source = profile.replay_source
         write_contract(source, scene)
         runtime = directory / "runtime"
         if not self.config.robot_asset.with_suffix(".urdf").is_file():
@@ -367,7 +444,7 @@ class NativeEvaluator:
             environment = {
                 **environment,
                 **self.recording_environment(episode, scene.case),
-                "ARISE_REPLAY_SOURCE": self.config.replay_source,
+                "ARISE_REPLAY_SOURCE": replay_source,
                 "ARISE_CAPTURE": "1" if mode == "appearance" else "0",
             }
             if self.config.gripper_source:
@@ -397,7 +474,14 @@ class NativeEvaluator:
                 gpu=True,
                 inputs=tuple(dict.fromkeys(inputs)),
                 outputs=outputs,
-                environment=environment,
+                environment={
+                    **environment,
+                    "ARISE_NATIVE_PROGRESS": str(directory / "progress.json"),
+                },
+                progress_file=directory / "progress.json",
+                startup_timeout_s=180,
+                stall_timeout_s=180,
+                timeout_s=900,
                 argv=(
                     str(tool.executable),
                     "-u",
@@ -414,9 +498,11 @@ class NativeEvaluator:
         if result["state"] != "completed":
             return {
                 "valid": False,
+                "state": result["state"],
+                "execution_started": result.get("execution_started"),
                 "run": result["id"],
                 "reason": result["state"],
-                "error": str(result.get("error", ""))[:1500],
+                "error": str(result.get("error") or result["state"])[:1500],
             }
         report = yaml.safe_load(output.read_text())
         return {

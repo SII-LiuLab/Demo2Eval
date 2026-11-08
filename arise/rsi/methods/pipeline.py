@@ -211,6 +211,11 @@ def validator_spec(dev, identity, case, preparation, report, output=None):
         gpu_memory_gib=validator.gpu_memory_gib,
         environment={
             "ARISE_METHOD_OUTPUT_ROOT": str(artifact_root),
+            **(
+                {"ARISE_CAMPAIGN_DEADLINE_UNIX_S": str(dev.runner.deadline_unix_s)}
+                if dev.runner.deadline_unix_s is not None
+                else {}
+            ),
             "ARISE_EVALUATED_METHOD": json.dumps(
                 {
                     "name": dev._definition(identity)["name"],
@@ -249,6 +254,14 @@ def measure_pipeline(dev, identity, case, preparation, verification):
     if len(original.outputs) != 1:
         raise ValueError("missing validator output")
     spec = validator_spec(dev, identity, case, preparation, report, original.outputs[0])
+    # A tighter current deadline cannot invalidate an unchanged completed measurement.
+    environment = dict(spec.environment)
+    key = "ARISE_CAMPAIGN_DEADLINE_UNIX_S"
+    if key in original.environment:
+        environment[key] = original.environment[key]
+    else:
+        environment.pop(key, None)
+    spec = spec.model_copy(update={"environment": environment})
     if not _verified_job(dev, verification, spec):
         return unknown
     try:
@@ -257,6 +270,8 @@ def measure_pipeline(dev, identity, case, preparation, verification):
         # Hash/lineage guards above still fail closed. An intact malformed grading
         # result is an interruption; retain its bytes and retry the verifier only.
         return {**unknown, "reason": "validator report contract: " + str(error)}
+    prepared_cost = _run_record(dev, preparation)[2].get("elapsed_s")
+    verified_cost = _run_record(dev, verification)[2].get("elapsed_s")
     if dev.suite.target_stage == "research-progress":
         from arise.rsi.progress import research_progress
 
@@ -275,7 +290,7 @@ def measure_pipeline(dev, identity, case, preparation, verification):
             result["score"] = expected["utility"]
             result["accepted"] = expected["promotion_allowed"]
         result["scope"] += "; " + expected["scope"]
-    elif dev.suite.objective == "reconstruction":
+    elif dev.suite.objective == "reconstruction" and dev.suite.comparison_scope != "component":
         physical = {
             "task_success",
             "legal_control",
@@ -300,4 +315,19 @@ def measure_pipeline(dev, identity, case, preparation, verification):
             result["scope"] += "; reconstruction hard evidence missing or failed"
         if dev.suite.target_stage != "complete":
             result["scope"] += f"; {dev.suite.target_stage} stage only, not complete reconstruction"
+    result["metrics"]["charged_wall_s"] = (
+        prepared_cost + verified_cost
+        if all(
+            isinstance(v, (int, float)) and math.isfinite(v) for v in (prepared_cost, verified_cost)
+        )
+        else None
+    )
+    result["evidence"]["cost_scope"] = (
+        "preparation plus verification wall; nested native time counted once; "
+        "developer CLI costs remain in campaign receipts"
+    )
+    if dev.suite.target_stage == "research-progress":
+        result["research_progress"] = research_progress(
+            result["metrics"], result["hard_constraints"]
+        )
     return result

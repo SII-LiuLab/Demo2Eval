@@ -509,6 +509,8 @@ def run(
             s.name: s.clock.model_dump(mode="json") if s.clock else None for s in evidence.streams
         },
         "actuator_drive_types": environment.drive_contract(),
+        "execution_profile": spec.execution_profile,
+        "external_motion": environment.external_motion.readback,
         "control_audit": {
             "version": "recorded-target-control-1",
             "source_bytes_verified": True,

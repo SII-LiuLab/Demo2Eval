@@ -8,6 +8,7 @@ import selectors
 import shutil
 import subprocess
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -15,8 +16,10 @@ from pydantic import Field, field_validator
 
 from arise.domain.contracts import Contract
 from arise.rsi.context import agent_snapshot
+from arise.rsi.usage import UsageLedger, UsageProgress, charged_usage
 from arise.runtime.process import (
     control_lock,
+    isolated_environment,
     process_identity,
     process_memory_gib,
     resolve_process,
@@ -64,7 +67,7 @@ def stage_review_images(images: tuple[Path, ...], directory: Path) -> tuple[Path
 class CodexConfig(Contract):
     executable: Path
     model: str = Field(default="gpt-6.1-sol", min_length=1, pattern=r"^[a-zA-Z0-9_.:/-]+$")
-    effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "max"
     timeout_s: float = Field(default=1800, gt=0)
     max_turns: int = Field(default=8, ge=1, le=128)
     memory_gib: float = Field(default=24, gt=0)
@@ -75,6 +78,8 @@ class CodexConfig(Contract):
     usage_mode: Literal["per-turn", "cumulative"] = "cumulative"
     max_input_tokens: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
+    turn_reservation_input_tokens: int | None = Field(default=None, gt=0)
+    turn_reservation_output_tokens: int | None = Field(default=None, gt=0)
 
     @field_validator("workspace")
     @classmethod
@@ -90,16 +95,7 @@ def child_environment(source: dict[str, str]) -> dict[str, str]:
     Permission/sandbox policy and network configuration remain inherited. Desktop
     task IDs and its app-tool pipe belong to the parent, not a standalone CLI session.
     """
-    parent_context = {
-        "OPENAI_API_KEY",
-        "CODEX_API_KEY",
-        "CODEX_APP_TOOLS_PIPE_PATH",
-        "CODEX_THREAD_ID",
-        "CODEX_SESSION_ID",
-        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-        "CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY",
-    }
-    return {key: value for key, value in source.items() if key not in parent_context}
+    return isolated_environment(source)
 
 
 def command(
@@ -137,6 +133,7 @@ class CodexSession:
     def __init__(self, workbench: Path, config: CodexConfig):
         self.root, self.config = workbench.resolve(), config
         self.ledger = self.root / "ledger.sqlite"
+        self.accounting = UsageLedger(self.root, config)
 
     def probe(self, *, timeout_s: float = 30) -> dict:
         deadline = time.monotonic() + timeout_s
@@ -223,6 +220,21 @@ class CodexSession:
             raise ValueError("coding proposals must run in an isolated workbench/agents directory")
         directory.mkdir(parents=True, exist_ok=True)
 
+    def campaign_limits(self):
+        return self.accounting.campaign_limits()
+
+    def campaign_budget(self):
+        return self.accounting.campaign_budget()
+
+    def reconcile_usage(self):
+        return self.accounting.reconcile_usage()
+
+    def _reservation(self, experiment, budget):
+        return self.accounting._reservation(experiment, budget)
+
+    def cover_usage(self, authorization: Path):
+        return self.accounting.cover_usage(authorization)
+
     def run(
         self,
         experiment: str,
@@ -266,16 +278,27 @@ class CodexSession:
                 image.verify()
         with control_lock(directory, persistent=True):
             self._recover(experiment)
-            return self._turn(
-                experiment,
-                directory,
-                prompt,
-                protected,
-                images,
-                deadline_unix_s,
-                output=output,
-                schema=schema,
-            )
+            claim = self.root / ".codex-token-admission"
+            configured = bool(self.campaign_limits())
+            if configured:
+                claim.mkdir(exist_ok=True)
+            with control_lock(claim, persistent=True) if configured else nullcontext():
+                budget = self.campaign_budget()
+                if budget:
+                    with Store(self.ledger) as store:
+                        store.event(experiment, "campaign_token_budget", budget)
+                reservation = self._reservation(experiment, budget)
+                return self._turn(
+                    experiment,
+                    directory,
+                    prompt,
+                    protected,
+                    images,
+                    deadline_unix_s,
+                    output=output,
+                    schema=schema,
+                    reservation=reservation,
+                )
 
     def _turn(
         self,
@@ -288,6 +311,7 @@ class CodexSession:
         *,
         output=None,
         schema=None,
+        reservation=None,
     ):
         started = time.monotonic()
         if deadline_unix_s is not None and time.time() >= deadline_unix_s:
@@ -310,11 +334,12 @@ class CodexSession:
         ):
             if (
                 ceiling is not None
-                and sum((row.get("usage") or {}).get(key, 0) for row in history) >= ceiling
+                and sum(charged_usage(row, (key,))[key] for row in history) >= ceiling
             ):
                 raise ValueError(f"agent {key} budget exhausted; a new session does not reset it")
         if session and (
-            sum(row.get("session") == session for row in history) >= self.config.session_turns
+            not isinstance(previous.get("usage"), dict)
+            or sum(row.get("session") == session for row in history) >= self.config.session_turns
             or any(
                 token in str(previous.get("error", "")).lower()
                 for token in ("context window", "session not found", "context_length")
@@ -385,9 +410,12 @@ class CodexSession:
             "environment_policy": "coding-plan-parent-context-isolation-1",
             "usage": None,
             "usage_total": None,
+            "usage_reservation": reservation or {},
+            "usage_lower_bound": {},
             "messages": [],
             "item_counts": {},
             "elapsed_s": 0,
+            "started_unix_s": time.time(),
             "completed": False,
             "error": None,
             "returncode": None,
@@ -417,6 +445,7 @@ class CodexSession:
             "parent_session": parent_session,
             "deadline_unix_s": deadline_unix_s,
             "usage_mode": self.config.usage_mode,
+            "usage_reservation": result["usage_reservation"],
             "timeout_s": self.config.timeout_s,
             "images": list(result["review_images"]),
             "output": str(output) if output else None,
@@ -433,6 +462,7 @@ class CodexSession:
         transport_bytes = 0
         activity_events = {"thread.started", "turn.started", "turn.completed", "turn.failed"}
         seen_events = set()
+        usage_progress = None
 
         def consume(line):
             nonlocal turn_completed, last_activity, event_started
@@ -487,7 +517,12 @@ class CodexSession:
                     else:
                         result["usage"] = total
                     result["usage_total"] = {
-                        key: sum((row.get("usage") or {}).get(key, 0) for row in history) + value
+                        key: sum(row["usage"][key] for row in history) + value
+                        if all(
+                            isinstance(row.get("usage"), dict) and key in row["usage"]
+                            for row in history
+                        )
+                        else None
                         for key, value in result["usage"].items()
                     }
                 result["usage_reported"], turn_completed = total, True
@@ -521,6 +556,21 @@ class CodexSession:
                 selector.register(process.stdout, selectors.EVENT_READ, "out")
                 selector.register(process.stderr, selectors.EVENT_READ, "err")
                 while selector.get_map():
+                    if result["session"] is not None and self.config.usage_mode == "cumulative":
+                        if usage_progress is None:
+                            config_root = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+                            usage_progress = UsageProgress(
+                                config_root / "sessions", result["session"], previous_usage
+                            )
+                        lower = usage_progress.poll()
+                        if lower != result["usage_lower_bound"]:
+                            result["usage_lower_bound"] = dict(lower)
+                            result["usage_counter_total"] = dict(usage_progress.reported)
+                            result["usage_counter_source"] = str(usage_progress.path)
+                            self._save(event_id, result)
+                        if any(lower.get(k, 0) >= v for k, v in (reservation or {}).items()):
+                            result["error"] = "token_allocation_exhausted"
+                            break
                     if (
                         not event_started
                         and time.monotonic() - launched >= self.config.startup_timeout_s
@@ -590,9 +640,27 @@ class CodexSession:
                     if stream is not None and not stream.closed:
                         stream.close()
             (directory / "cancel").unlink(missing_ok=True)
+            if usage_progress is not None:
+                try:
+                    result["usage_lower_bound"] = dict(usage_progress.poll())
+                    result["usage_counter_total"] = dict(usage_progress.reported)
+                    result["usage_counter_source"] = str(usage_progress.path)
+                except (ValueError, OSError) as error:
+                    result["usage_recovery_error"] = str(error)[:500]
+            if process is None:
+                result["usage"] = {"input_tokens": 0, "output_tokens": 0}
+                result["usage_basis"] = "no CLI worker was launched"
+            if result["usage"] is not None and any(
+                result["usage"].get(k, -1) < v for k, v in result["usage_lower_bound"].items()
+            ):
+                result["usage"] = None
+                result["error"] = "terminal usage contradicts reported lower bound"
             if any(not Path(p).is_file() or digest(Path(p)) != h for p, h in versions.items()):
                 result["error"] = "protected evaluator, evidence or task files changed"
             result["elapsed_s"] = time.monotonic() - started
+            result["ended_unix_s"] = time.time()
+            if events_path.is_file():
+                result["events_sha256"] = digest(events_path)
             result["completed"] = bool(
                 turn_completed and result["returncode"] == 0 and result["error"] is None
             )

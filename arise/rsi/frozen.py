@@ -45,6 +45,12 @@ class FrozenCase:
             config.validate_region_binding()
             files.append(config.masks)
         files += list(config.resources.values())
+        if "recipe_control_alignment" in config.resources:
+            from arise.domain.control_alignment import read_alignment
+
+            alignment = read_alignment(config.resources["recipe_control_alignment"])
+            files += [alignment.scene, *(e.trajectory for e in alignment.episodes)]
+            files += [e.source_record.path for e in alignment.episodes if e.source_record]
         if "recipe_flashworld" in config.resources:
             from arise.rsi.background import generation_inputs
 
@@ -118,6 +124,8 @@ class FrozenCase:
             files.append((config.development_access.parent / access.protected_batch).resolve())
         if config.workflow:
             files.append(config.workflow)
+        if config.execution_profiles:
+            files.append(config.execution_profiles)
         files.append(config.robot_asset)
         if evaluator is None:
             files += list(scene_inputs(read_contract(config.scene, SceneSpec), config.robot_asset))

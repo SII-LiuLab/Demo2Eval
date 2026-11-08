@@ -62,3 +62,5 @@ def write_glb(output: Path, document, chunks, binary):
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("xb") as stream:
         stream.write(struct.pack("<4sII", b"glTF", 2, len(body) + 12) + body)
+
+

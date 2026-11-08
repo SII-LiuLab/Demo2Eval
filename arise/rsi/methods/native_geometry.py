@@ -1,5 +1,6 @@
 """Independent native verifier for geometric method packages."""
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -27,6 +28,86 @@ class GeometryCheck(Contract):
     numerical_only: bool = False
 
 
+class ComponentCheck(Contract):
+    """Frozen local first-image comparison; complete replay is a separate experiment."""
+
+    version: Literal["native-source-component-1"] = "native-source-component-1"
+    harness: Path
+    group: str
+    workbench: Path
+    images: dict[str, Path] = Field(min_length=1)
+    component: Literal["scene", "calibration"] = "scene"
+
+
+def image_components(images: dict, rendered) -> dict:
+    from arise.rendering.metrics import initial_image_metrics
+
+    return initial_image_metrics(images, rendered)
+
+
+def verify_component(preparation: Path, reference: Path, evidence: Path, output: Path):
+    import json
+
+    import numpy as np
+
+    from arise.domain.protocol import EpisodeState
+    from arise.reconstruction.state import apply_episode_state
+    from arise.rsi.benchmark import NativeBenchmark
+    from arise.rsi.config import load_loop_config
+    from arise.rsi.methods.pipeline import PipelineReport
+    from arise.runtime.store import Store
+
+    check = read_contract(reference, ComponentCheck)
+    config = load_loop_config(check.harness, check.group)
+    benchmark = NativeBenchmark(config, check.workbench)
+    if deadline := os.environ.get("ARISE_CAMPAIGN_DEADLINE_UNIX_S"):
+        benchmark.frozen.runner.deadline_unix_s = float(deadline)
+    value = yaml.safe_load(preparation.read_text())["output"]
+    prepared = prepared_scene(value, output.parent / "artifacts")
+    scene = read_contract(Path(prepared["candidate_scene"]), SceneSpec)
+    state = read_contract(Path(prepared["initial_state"]), EpisodeState)
+    scene = apply_episode_state(scene, state)
+    benchmark.guard(scene)
+    if check.component == "calibration":
+        fixed = {"sensors", "version"}
+        if scene.model_dump(exclude=fixed) != benchmark.template.model_dump(exclude=fixed):
+            raise ValueError(
+                "calibration comparison must preserve shared scene geometry, plant and reset"
+            )
+    if set(check.images) != {sensor.name for sensor in scene.sensors}:
+        raise ValueError("component comparison must cover every declared source camera")
+    directory = output.parent / "component-native"
+    run = benchmark.frozen.evaluate.phase(
+        scene, benchmark.episodes[scene.case], directory, "inspect"
+    )
+    benchmark.frozen.assert_frozen()
+    metrics, hard = {}, {}
+    if run["valid"]:
+        with np.load(directory / "inspect.npz", allow_pickle=False) as rendered:
+            metrics = image_components(check.images, rendered)
+        errors = run["report"].get("initial_state_errors", {})
+        reset = all(
+            isinstance(errors.get(key), (int, float)) and errors[key] <= 1e-5
+            for key in ("reset_joint_max_rad", "camera_position_max_m", "camera_rotation_max_rad")
+        )
+        hard = {"initial_state_verified": reset, "all_views": True}
+        with Store(check.workbench / "ledger.sqlite") as store:
+            row = store.db.execute("SELECT result FROM runs WHERE id=?", (run["run"],)).fetchone()
+        metrics["charged_wall_s"] = json.loads(row[0])["elapsed_s"] if row else None
+    known = run["valid"] and bool(metrics) and hard.get("initial_state_verified") is True
+    report = PipelineReport(
+        known=known,
+        accepted=known and hard.get("initial_state_verified") is True,
+        score=metrics.get("visual.ssim_worst") if known else None,
+        scope="Native initial-image source agreement only; source-grounded M0 includes all "
+        "current engineering. No task/replay/policy/independent-geometry certification.",
+        metrics=metrics,
+        hard_constraints=hard,
+        evidence={"native_run": run["run"], "source_evidence": str(evidence)},
+    )
+    output.write_text(json.dumps(report.model_dump(mode="json"), allow_nan=False))
+
+
 def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
     """Re-execute proposed operations and measure native reset plus untouched source times.
 
@@ -35,7 +116,11 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
     """
     import json
     import math
+    import os
     from types import SimpleNamespace
+
+    if yaml.safe_load(reference.read_text()).get("version") == "native-source-component-1":
+        return verify_component(preparation, reference, evidence, output)
 
     from arise.rsi.benchmark import NativeBenchmark
     from arise.rsi.config import load_loop_config
@@ -60,7 +145,11 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
         )
         # A diagnostic rig has no task inventory or scene-stage advancement.
         benchmark.prepare = lambda source, **_: benchmark.guard(read_contract(source, SceneSpec))
-    host = HostTools(Registry.load(config.tools), Runner(check.workbench), benchmark)
+    runner = Runner(check.workbench)
+    if deadline := os.environ.get("ARISE_CAMPAIGN_DEADLINE_UNIX_S"):
+        runner.deadline_unix_s = float(deadline)
+        benchmark.frozen.runner.deadline_unix_s = float(deadline)
+    host = HostTools(Registry.load(config.tools), runner, benchmark)
     workspace = output.parent / "verification"
     workspace.mkdir()
     value = yaml.safe_load(preparation.read_text())["output"]

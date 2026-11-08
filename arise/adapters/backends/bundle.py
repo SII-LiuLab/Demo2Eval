@@ -22,9 +22,11 @@ from arise.adapters.robots.description import describe
 from arise.domain.contracts import (
     Claim,
     Contract,
+    ExecutionProfile,
     Finite,
     Pose,
     SceneSpec,
+    apply_execution_profile,
     read_contract,
     write_contract,
 )
@@ -39,7 +41,7 @@ PREFIX = "bundle://"
 class CaseSource(Contract):
     scene: Path
     robot_asset: Path
-    reference_run: Path
+    reference_run: Path | None = None
     reference_kind: Literal["replay", "conformance"] = "replay"
     reference_ledger: Path | None = None
     evidence_run: str | None = None
@@ -52,6 +54,16 @@ class CaseSource(Contract):
     background_instances: tuple[str, ...] = ()
     background_classes: tuple[str, ...] = ()
     non_colliding_links: tuple[str, ...] = ()
+    execution_profiles: tuple[ExecutionProfile, ...] = ()
+
+    @model_validator(mode="after")
+    def named_profiles(self):
+        if self.execution_profiles and sorted(p.name for p in self.execution_profiles) != [
+            "policy",
+            "replay",
+        ]:
+            raise ValueError("declare exactly one replay and one policy execution profile")
+        return self
 
 
 class BundleSource(Contract):
@@ -140,14 +152,21 @@ def _resolve(value, root: Path):
     return value
 
 
-def load_scene(bundle: Path, name: str) -> SceneSpec:
+def load_scene(bundle: Path, name: str, *, profile: str | None = None) -> SceneSpec:
     manifest = yaml.safe_load((bundle / "bundle.yaml").read_text())
     if manifest.get("version") != "dojo-bundle-1":
         raise ValueError("unsupported deployment bundle")
     if name not in manifest["cases"]:
         raise ValueError(f"unknown bundle case: {name}")
     path = _contained(bundle, manifest["cases"][name]["scene"])
-    return SceneSpec.model_validate(_resolve(yaml.safe_load(path.read_text()), bundle))
+    scene = SceneSpec.model_validate(_resolve(yaml.safe_load(path.read_text()), bundle))
+    if profile is not None:
+        profiles = manifest["cases"][name].get("execution_profiles", ())
+        selected = next((p for p in profiles if p["name"] == profile), None)
+        if selected is None:
+            raise ValueError("bundle has no explicitly named execution profile: " + profile)
+        return apply_execution_profile(scene, ExecutionProfile.model_validate(selected))
+    return scene
 
 
 def freeze_runtime(runtime: Path, bundle: Path):
@@ -198,13 +217,33 @@ def create(
                 raise ValueError("bundle case names must be identifiers")
             original = (project / item.scene).resolve(strict=True)
             robot = (project / item.robot_asset).resolve(strict=True)
-            reference = (project / item.reference_run).resolve(strict=True)
-            reference_file = reference / (
-                "report.yaml" if item.reference_kind == "conformance" else "replay.yaml"
+            scene = read_contract(original, SceneSpec)
+            if scene.execution_profile == "replay":
+                raise ValueError("package the shared plant, not a derived replay-servo scene")
+            reference = (
+                (project / item.reference_run).resolve(strict=True) if item.reference_run else None
             )
-            raw_report = yaml.safe_load(reference_file.read_text())
+            reference_file = (
+                reference
+                / ("report.yaml" if item.reference_kind == "conformance" else "replay.yaml")
+                if reference
+                else None
+            )
+            raw_report = (
+                yaml.safe_load(reference_file.read_text())
+                if reference_file
+                else {
+                    "scene_sha256": digest(original),
+                    "episode": scene.case,
+                    "task_outcome": {"success": None},
+                    "pose_injections_after_reset": None,
+                    "diagnostic_until_s": None,
+                    "target_sources": {},
+                    "scope": "runnable export; native/replay/policy quality unmeasured",
+                }
+            )
             report = raw_report
-            if item.reference_kind == "conformance":
+            if item.reference_kind == "conformance" and reference_file:
                 from arise.runtime.artifacts import reference_identity
 
                 if item.reference_ledger is None or item.evidence_run is None:
@@ -237,7 +276,6 @@ def create(
                         "gripper": "synthetic-conformance",
                     },
                 }
-            scene = read_contract(original, SceneSpec)
             if report["scene_sha256"] != digest(original):
                 raise ValueError(f"{name}: reference replay belongs to different scene bytes")
             source_dt = scene.physics_dt_s
@@ -266,8 +304,8 @@ def create(
             if (
                 report["episode"] != scene.case
                 or (item.require_reference_success and not report["task_outcome"]["success"])
-                or report["pose_injections_after_reset"] != 0
-                or report["diagnostic_until_s"] is not None
+                or (reference_file and report["pose_injections_after_reset"] != 0)
+                or (reference_file and report["diagnostic_until_s"] is not None)
             ):
                 raise ValueError(
                     f"{name}: reference must be a complete legal execution "
@@ -387,7 +425,31 @@ def create(
             )
             evidence = output / "validation" / name
             evidence.mkdir(parents=True)
-            shutil.copyfile(reference_file, evidence / "reference.yaml")
+            if reference_file:
+                shutil.copyfile(reference_file, evidence / "reference.yaml")
+            else:
+                (evidence / "reference.yaml").write_text(
+                    yaml.safe_dump(raw_report, sort_keys=False)
+                )
+            execution_profiles = item.execution_profiles or (
+                ExecutionProfile(
+                    name="replay",
+                    replay_source="state-trajectory",
+                    provenance=Claim(
+                        kind="estimated",
+                        source="Explicit default measured-state replay diagnostic",
+                        note="Select a delivered-command profile when its source exists; "
+                        "no hardware equivalence inferred.",
+                    ),
+                ),
+                ExecutionProfile(
+                    name="policy",
+                    provenance=Claim(
+                        kind="estimated",
+                        source="Shared declared plant; identification status unchanged",
+                    ),
+                ),
+            )
             cases[name] = {
                 "scene": scene_path.relative_to(output).as_posix(),
                 "task": scene.task.name,
@@ -399,12 +461,12 @@ def create(
                 "source_scene": str(original),
                 "source_physics_dt_s": source_dt,
                 "timing": timing.model_dump(mode="json"),
-                "reference_run": str(reference),
+                "reference_run": str(reference) if reference else None,
                 "source_control": report["target_sources"],
                 "policy_validated": False,
-                "reference_kind": item.reference_kind,
-                "reference_success": bool(report["task_outcome"]["success"]),
-                "reference_complete_legal": True,
+                "reference_kind": item.reference_kind if reference else "unmeasured",
+                "reference_success": report["task_outcome"]["success"],
+                "reference_complete_legal": True if reference else None,
                 "replay_validated": False,
                 "target_interpolation": item.target_interpolation,
                 "visual_scope": "native GS attachment requires deployment observation validation",
@@ -417,6 +479,7 @@ def create(
                     "native 20%-travel per-step gripper limiter. This differs from measured-target "
                     "replay and is an explicit evaluation condition, not an identified real servo."
                 ),
+                "execution_profiles": [p.model_dump(mode="json") for p in execution_profiles],
             }
         manifest = {
             "version": "dojo-bundle-1",
@@ -512,6 +575,7 @@ def install(
     render_runtime: Path | None = None,
     initialization: Path | None = None,
     evaluation_timeout_s: float | None = None,
+    execution_profile: str = "policy",
 ) -> dict:
     """Build a pinned Dojo runtime without changing its original checkout or source bundle."""
     bundle, output = bundle.resolve(), output.absolute()
@@ -529,6 +593,10 @@ def install(
     manifest["cases"] = {name: case}
     (inputs / "bundle.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     scene = load_scene(inputs, name)
+    if case.get("execution_profiles"):
+        scene = load_scene(inputs, name, profile=execution_profile)
+    elif execution_profile != "policy":
+        raise ValueError("legacy bundle has no replay execution profile")
     if evaluation_timeout_s is not None:
         task = scene.task.model_copy(update={"timeout_s": evaluation_timeout_s})
         scene = SceneSpec.model_validate({**scene.model_dump(), "task": task.model_dump()})
@@ -622,6 +690,7 @@ def install(
         "observation_hz": case["observation_hz"],
         "camera_hz": case["camera_hz"],
         "target_interpolation": case.get("target_interpolation", "dojo_ramp"),
+        "execution_profile": execution_profile,
         "scope": "installed inputs/configuration; simulator validation is separate",
     }
     (output / "installation.yaml").write_text(yaml.safe_dump(result, sort_keys=False))
@@ -636,6 +705,15 @@ def validate_installation(runtime: Path, scene_path: Path, robot_asset: Path):
         raise ValueError("installed runtime must use its declared scene and robot")
     scene = read_contract(scene_path, SceneSpec)
     expected = load_scene(runtime / "bundle", installation["case"])
+    case = yaml.safe_load((runtime / "bundle/bundle.yaml").read_text())["cases"][
+        installation["case"]
+    ]
+    if case.get("execution_profiles"):
+        expected = load_scene(
+            runtime / "bundle",
+            installation["case"],
+            profile=installation.get("execution_profile", "policy"),
+        )
     if expected.render and expected.render.neural_background:
         if expected.render.neural_background.backend == "isolated-gsplat":
             from arise.rendering.gaussian.raster_sensor import read_recipe

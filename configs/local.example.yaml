@@ -1,3 +1,5 @@
+# Copy to local.yaml and bind only the tools admitted for your run.
+# /configure paths are placeholders; no resources or credentials are bundled.
 paths:
   python: ${project}/.venv/bin/python
   isaac_python: /configure/isaac_python
@@ -21,3 +23,18 @@ paths:
   asyncsim: /configure/asyncsim_checkout
   tool_root: ${project}/workbench/tools
   model_root: ${data_project}/models
+  pi05_python: /configure/pi05_python
+  pi05_yam_runtime: /configure/pinned_pi05_yam_runtime
+  pi05_tokenizer: /configure/pi05_tokenizer.model
+  yam_pi05_inputs: ${project}/workbench/resources/pi05-yam
+  affordcraft_index: /configure/affordcraft_index
+  affordcraft_manifest: /configure/affordcraft_manifest
+  hunyuan_source: /configure/hunyuan_source
+  meshy_bridge: /configure/meshy_bridge
+  sam3d_pipeline: /configure/sam3d_pipeline
+  sam3d_python: /configure/sam3d_python
+  sam3d_source: /configure/sam3d_source
+  worldmirror_bridge: /configure/worldmirror_bridge
+  worldmirror_checkpoint: /configure/worldmirror_checkpoint
+  worldmirror_source: /configure/worldmirror_source
+  pi05_norm_stats: /configure/pi05_norm_stats.json

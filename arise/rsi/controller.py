@@ -1,4 +1,4 @@
-"""Shared scene-session entry point used by the CLI and two-level study scheduler."""
+"""Shared scene-session entry point for the CLI and resumable campaign scheduler."""
 
 import json
 import sqlite3
@@ -67,7 +67,9 @@ def run_scene(
     turn_slice: int | None = None,
     method=None,
     final_test: bool | None = None,
+    learn_experience: bool | None = None,
     evaluation_suite: str | None = None,
+    deadline_unix_s: float | None = None,
 ) -> dict:
     started_unix_s = time.time()
     execution_start_unix_s = started_unix_s
@@ -110,6 +112,8 @@ def run_scene(
         policy = policy.model_copy(update={"method": method})
     if final_test is not None:
         policy = policy.model_copy(update={"final_test": final_test})
+    if learn_experience is not None:
+        policy = policy.model_copy(update={"learn_experience": learn_experience})
     prompt_path = prompt_path or (repository / "arise/rsi/prompts" / f"{policy.role}.txt")
     guidance = {str(p): digest(p) for p in (*guidance_files(repository), prompt_path.resolve())}
     documents["documents"]["research"] = policy.model_dump(mode="json")
@@ -131,6 +135,7 @@ def run_scene(
         benchmark = StagedBenchmark(config, workbench)
     else:
         benchmark = NativeBenchmark(config, workbench)
+    benchmark.continuous = policy.continuous
     benchmark.final_test_enabled = policy.final_test
     benchmark.review_cameras = policy.review_cameras if policy.review_images else ()
     if policy.final_capture_reserve_s:
@@ -182,6 +187,7 @@ def run_scene(
         policy=policy,
         started_unix_s=started_unix_s,
         method_instance=evaluated_method,
+        deadline_unix_s=deadline_unix_s,
     )
     prompt = (
         f"Use the read-only ARISE repository {repository}. Keep code and scenes in your "

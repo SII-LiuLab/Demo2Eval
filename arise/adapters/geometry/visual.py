@@ -19,12 +19,40 @@ from arise.domain.contracts import MaterialSpec
 Y_TO_Z = np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1.0]])
 
 
+def scene_visual_diagnostics(scene):
+    """Report local metric bounds before native rendering; fidelity remains separate."""
+    rows = {}
+    for asset in scene.assets:
+        if not asset.visual_asset:
+            continue
+        try:
+            visual = load_visual(asset.visual_asset)
+            bounds = np.asarray(visual.scene.bounds)
+            dimensions = bounds[1] - bounds[0]
+            declared = np.asarray(asset.dimensions_m)
+            rows[asset.name] = {
+                "visual_dimensions_m": dimensions.tolist(),
+                "declared_dimensions_m": declared.tolist(),
+                "local_center_m": bounds.mean(0).tolist(),
+                "dimension_ratio": (dimensions / declared).tolist(),
+                "dimensions_consistent": bool(
+                    np.allclose(dimensions, declared, rtol=0.05, atol=1e-6)
+                ),
+                "scope": "glTF Y-up to shared Z-up readback; mismatch may be scale, axes or "
+                "intentional overhang; feedback only",
+            }
+        except (ValueError, OSError) as error:
+            rows[asset.name] = {"error": str(error), "dimensions_consistent": None}
+    return rows
+
+
 @dataclass
 class VisualAsset:
     scene: trimesh.Scene
     unsupported: list[str]
     material_names: tuple[str, ...]
     emissive_strengths: dict[str, float] = dataclass_field(default_factory=dict)
+    samplers: dict[str, dict[str, tuple[str, str]]] = dataclass_field(default_factory=dict)
 
     def pieces(self):
         """Yield instances with graph transforms baked, without joining material boundaries."""
@@ -41,6 +69,16 @@ class VisualAsset:
     def decorate_gltf(self, document):
         """Keep standard HDR emission when trimesh re-exports its material view."""
         for material in document.get("materials", []):
+            fields = {**material.get("pbrMetallicRoughness", {}), **material}
+            modes = {"repeat": 10497, "clamp": 33071, "mirror": 33648}
+            for field, wrap in self.samplers.get(material.get("name"), {}).items():
+                if field in fields:
+                    # Exporters may deduplicate an image across different source samplers.
+                    texture = dict(document["textures"][fields[field]["index"]])
+                    texture["sampler"] = len(document.setdefault("samplers", []))
+                    fields[field]["index"] = len(document["textures"])
+                    document["textures"].append(texture)
+                    document["samplers"].append({"wrapS": modes[wrap[0]], "wrapT": modes[wrap[1]]})
             strength = self.emissive_strengths.get(material.get("name"))
             if strength is not None:
                 material.setdefault("extensions", {})["KHR_materials_emissive_strength"] = {
@@ -142,6 +180,7 @@ def load_visual(
         raise ValueError("GLB is glTF Y up; do not override its coordinate convention")
     unsupported = []
     emissive_strengths = {}
+    samplers = {}
     names = None
     mesh_source = source
     if suffix == ".glb":
@@ -159,7 +198,26 @@ def load_visual(
         unsupported.extend(
             e for e in document.get("extensionsUsed", []) if e != "KHR_materials_emissive_strength"
         )
-        for material in document.get("materials", []):
+        for index, material in enumerate(document.get("materials", [])):
+            fields = {**material.get("pbrMetallicRoughness", {}), **material}
+            wraps = {10497: "repeat", 33071: "clamp", 33648: "mirror"}
+            values = {}
+            for field in (
+                "baseColorTexture",
+                "metallicRoughnessTexture",
+                "normalTexture",
+                "emissiveTexture",
+            ):
+                if field not in fields:
+                    continue
+                texture = document["textures"][fields[field]["index"]]
+                sampler = (
+                    document.get("samplers", [])[texture["sampler"]] if "sampler" in texture else {}
+                )
+                values[field] = tuple(
+                    wraps[sampler.get(axis, 10497)] for axis in ("wrapS", "wrapT")
+                )
+            samplers[material.get("name", f"material_{index}")] = values
             emission = material.get("extensions", {}).get("KHR_materials_emissive_strength")
             if emission is not None:
                 strength = emission.get("emissiveStrength", 1.0)
@@ -189,8 +247,8 @@ def load_visual(
 
         texture_coordinates(document.get("materials", []))
         for sampler in document.get("samplers", []):
-            if any(key in sampler for key in ("wrapS", "wrapT", "minFilter", "magFilter")):
-                unsupported.append("source sampler settings (repeat/linear used)")
+            if any(key in sampler for key in ("minFilter", "magFilter")):
+                unsupported.append("source texture filtering (renderer-selected filtering used)")
     # Isaac's pinned trimesh 4.5 and the CPU tool's 5.x share this scene-loading API.
     scene = trimesh.load(
         mesh_source, file_type=suffix[1:], force="scene", process=False, group_material=False
@@ -234,7 +292,9 @@ def load_visual(
                 _, image = override_base(mesh.visual.material, settings)
                 if (image is not None or settings.transmission_texture) and mesh.visual.uv is None:
                     raise ValueError("named material textures require existing imported UVs")
-    return VisualAsset(scene, sorted(set(unsupported)), tuple(sorted(names)), emissive_strengths)
+    return VisualAsset(
+        scene, sorted(set(unsupported)), tuple(sorted(names)), emissive_strengths, samplers
+    )
 
 
 def prepare(source: Path, output: Path, dimensions_m, *, up_axis=None) -> dict:
@@ -426,7 +486,7 @@ def append_glb(document, binary, visual: VisualAsset, name: str, matrix, overrid
     document["nodes"][0]["children"].append(root)
 
 
-def usd_material(stage, path: Path, name: str, material, *, namespace: str):
+def usd_material(stage, path: Path, name: str, material, *, namespace: str, samplers=None):
     """Portable opaque PBR via PreviewSurface; no transmission/refraction implementation."""
     from pxr import Gf, Sdf, UsdShade
 
@@ -476,6 +536,10 @@ def usd_material(stage, path: Path, name: str, material, *, namespace: str):
         node.CreateIdAttr("UsdUVTexture")
         node.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(file.name))
         node.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set(space)
+        # glTF defaults to REPEAT. USD metadata fallback is black for ordinary PNGs.
+        wrap = (samplers or {}).get(field, ("repeat", "repeat"))
+        for axis, value in zip(("wrapS", "wrapT"), wrap, strict=True):
+            node.CreateInput(axis, Sdf.ValueTypeNames.Token).Set(value)
         node.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(*scale))
         node.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(*bias))
         node.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(

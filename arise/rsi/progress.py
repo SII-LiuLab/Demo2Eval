@@ -80,6 +80,8 @@ def compare_progress(
     protocol: Path = PROTOCOL,
     *,
     guardrails: dict | None = None,
+    component_metrics: dict | None = None,
+    minimum_gain: float = 0,
 ) -> dict:
     """Compare measured stages with the frozen protocol, never with task reward flags."""
     policy = read_contract(protocol, ProgressProtocol)
@@ -87,6 +89,8 @@ def compare_progress(
     progress = research_progress(candidate["metrics"], hard, protocol)
     regressions = list(progress["blocked"])
     previous = None
+    gains = []
+    component_deltas = {}
     if parent is not None:
         previous = research_progress(parent["metrics"], parent["hard_constraints"], protocol)
         regressions += preserved_evidence(parent["hard_constraints"], hard)
@@ -113,13 +117,66 @@ def compare_progress(
                 or direction * (after - before) < -guard.tolerance
             ):
                 regressions.append(name)
+        costs = ("charged_wall_s", "cost_s", "cost.tokens", "cost.native_calls")
+        # Raw observed components remain useful before their certification tier.
+        rules = (
+            component_metrics
+            if component_metrics is not None
+            else {
+                name: rule for group in policy.diagnostics.values() for name, rule in group.items()
+            }
+        )
+        for name, rule in rules.items():
+            if name in costs:
+                continue
+            before, after = value(parent, name), value(candidate, name)
+            if before is None or not isfinite(before):
+                continue
+            if after is None or not isfinite(after):
+                regressions.append(name)
+                continue
+            delta = (1 if rule.direction == "higher" else -1) * (after - before)
+            component_deltas[name] = delta
+            tolerance = getattr(
+                rule,
+                "tolerance",
+                getattr(
+                    policy.guardrails.get(name, policy.guardrails.get(name.rsplit(".", 1)[-1])),
+                    "tolerance",
+                    0.0,
+                ),
+            )
+            if delta < -tolerance:
+                regressions.append(name)
+            if delta > max(minimum_gain, tolerance, 1e-12):
+                gains.append(name)
+        # Cost is an improvement only alongside matched, measured quality.
+        for name in costs:
+            rule = rules.get(name)
+            if rule is None or rule.direction != "lower":
+                continue
+            before, after = value(parent, name), value(candidate, name)
+            if before is not None and after is not None and isfinite(before) and isfinite(after):
+                component_deltas[name] = before - after
+                if (
+                    component_deltas
+                    and any(k in rules and k not in costs for k in component_deltas)
+                    and before - after > max(minimum_gain, getattr(rule, "tolerance", 0))
+                ):
+                    gains.append(name)
         if progress["utility"] < previous["utility"]:
             regressions.append("research_progress.utility")
     allowed = not regressions
     return {
         "version": policy.version,
         "allowed": allowed,
-        "improved": allowed and progress["utility"] > (previous["utility"] if previous else 0),
+        "improved": allowed
+        and (
+            bool(gains)
+            or progress["utility"] > (previous["utility"] if previous else 0) + minimum_gain
+        ),
+        "gains": gains,
+        "component_deltas": component_deltas,
         "regressions": list(dict.fromkeys(regressions)),
         "progress": progress,
         "parent_progress": previous,

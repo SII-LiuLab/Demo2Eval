@@ -1,3 +1,6 @@
+optional_catalogs:
+- tools.research.yaml
+- tools.optional.yaml
 capabilities:
 - name: python
   source: https://www.python.org/

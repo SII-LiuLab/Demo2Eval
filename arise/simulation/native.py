@@ -57,7 +57,13 @@ def configuration(runtime: Path, spec: SceneSpec):
 
 
 def execute(app, mode: str, source: Path, output: Path, started: float):
+    from arise.simulation.progress import advance
+
     spec = read_contract(source, SceneSpec)
+    if mode == "evaluate" and spec.execution_profile == "replay":
+        raise ValueError(
+            "policy evaluation cannot consume a replay-servo scene; select the plant/policy profile"
+        )
     runtime = Path(os.environ.get("ARISE_RUNTIME_ROOT", output.parent / "runtime"))
     os.environ["ARISE_SCENE"] = str(source)
     sys.path.insert(0, str(runtime / "XPolicyLab"))
@@ -71,6 +77,7 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
         sys.path.insert(0, str(contrib))
     register()
     write_all(spec, runtime)
+    advance("runtime_configured", force=True)
     from task.RoboDojo.task_registry import load_task_class
 
     name, task = load_task_class(spec.task.name)
@@ -107,6 +114,11 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
     else:
         environment = task(cfg, app)
     try:
+        if mode == "control-fit":
+            from arise.simulation.control_alignment import fit
+
+            fit(environment, Path(os.environ["ARISE_CONTROL_ALIGNMENT"]), output)
+            return
         if mode == "conformance":
             from arise.simulation.conformance import run
 
@@ -476,7 +488,8 @@ def inspect(environment, output):
     subjects = configured_subjects()
     contacts = (
         ContactRecorder(environment, subjects)
-        if subjects is not None or environment.spec.task.objects else None
+        if subjects is not None or environment.spec.task.objects
+        else None
     )
     contact_data, net = None, []
     if contacts is not None:
@@ -531,6 +544,7 @@ def inspect(environment, output):
                 "collision_cooking": cooking,
                 "rigid_body_ccd": rigid_ccd,
                 "solver_settings": solver_readback,
+                "external_motion": environment.external_motion.readback,
                 "asset_collision_boundaries": asset_collision_boundaries(
                     environment.stage, environment.spec
                 ),

@@ -25,7 +25,8 @@ from arise.runtime.jobs import JobSpec, Runner, cache_key
 from arise.runtime.provenance import digest
 from arise.runtime.store import Store
 
-from .config import MethodPackage, MethodPin, MethodSuite
+from . import experience
+from .config import Experience, MethodPackage, MethodPin, MethodSuite
 from .pipeline import measure_pipeline, run_validator
 from .validation import EVALUATORS
 
@@ -59,6 +60,7 @@ class MethodDevelopment:
             Path(__file__),
             Path(__file__).with_name("controller.py"),
             Path(__file__).with_name("config.py"),
+            Path(experience.__file__),
             Path(__file__).with_name("validation.py"),
             Path(agent.__file__),
             Path(worker.__file__),
@@ -102,8 +104,13 @@ class MethodDevelopment:
                     ):
                         raise ValueError("native case must retain its canonical source identity")
 
-    def guard(self):
-        if self.runner.deadline_unix_s is not None and time.time() >= self.runner.deadline_unix_s:
+    def guard(self, *, check_deadline=True):
+        """Execution needs a live lease; shutdown still verifies frozen input integrity."""
+        if (
+            check_deadline
+            and self.runner.deadline_unix_s is not None
+            and time.time() >= self.runner.deadline_unix_s
+        ):
             raise RuntimeError("method experiment wall-clock budget exhausted")
         if any(not Path(p).is_file() or digest(Path(p)) != h for p, h in self.frozen.items()):
             raise ValueError("frozen scorer, suite, input or reference changed")
@@ -228,6 +235,29 @@ class MethodDevelopment:
         for relative in package.context_files:
             (package.root / relative).read_text(encoding="utf-8")
         definition = package.model_dump(mode="json")
+        inherited = self._definition(parent).get("experience", []) if parent else []
+        if package.experience_delta and any(not entry.key for entry in package.experience_delta):
+            raise ValueError("experience deltas require stable keys")
+        memory = experience.merge_entries(
+            inherited,
+            [
+                *self.learned_experience(),
+                *(
+                    entry.model_dump(mode="json")
+                    for entry in (*package.experience, *package.experience_delta)
+                ),
+            ],
+        )
+        if memory:
+            definition["experience"] = memory
+            definition["experience_snapshot"] = {
+                "version": "experience-snapshot-1",
+                "sha256": experience.identity(memory),
+                "retriever": experience.RETRIEVER,
+                "retriever_sha256": digest(Path(experience.__file__)),
+            }
+        else:
+            definition.pop("experience")
         if package.plan_entrypoint is None:
             definition.pop("plan_entrypoint")  # Preserve legacy package definitions.
         definition.update(
@@ -254,6 +284,119 @@ class MethodDevelopment:
             store.candidate(identity, parent, "capability", self.identity, definition)
         return identity
 
+    def learned_experience(self) -> list[dict]:
+        from arise.rsi.review import review_experience
+
+        with Store(self.ledger) as saved:
+            rows = saved.db.execute(
+                "SELECT detail FROM events WHERE kind='method_experience' ORDER BY id"
+            ).fetchall()
+        return experience.merge_entries(
+            [],
+            [
+                row["experience"]
+                for record in rows
+                if (row := json.loads(record[0])).get("suite") == self.identity
+            ]
+            + review_experience(
+                self.root,
+                {case.source_identity for case in self.suite.cases if case.split == "regression"},
+            ),
+        )
+
+    def experience_context(self, query: str, experiment: str, *, parent: str | None = None) -> str:
+        """Development may inspect old branches; runtime reads only its exact snapshot."""
+        entries = experience.merge_entries(
+            self._definition(parent).get("experience", ()) if parent else (),
+            self.learned_experience(),
+        )
+        selected = experience.retrieve(entries, query)
+        with Store(self.ledger) as saved:
+            saved.event(
+                experiment,
+                "development_experience_retrieved",
+                {
+                    "suite": self.identity,
+                    "snapshot": experience.identity(entries),
+                    "retriever": experience.RETRIEVER,
+                    "entries": [experience.entry_key(entry) for entry in selected],
+                },
+            )
+        return experience.render(selected)
+
+    def _remember_comparison(self, result):
+        """Keep executable successes and counterexamples without exposing held-out scores."""
+        candidate = result["candidate"]
+        definition = self._definition(candidate)
+        fitting = [
+            row
+            for case, row in zip(self.suite.cases, result["cases"], strict=True)
+            if case.split == "regression" and all(row[arm].get("known") for arm in ("A0", "A1"))
+        ]
+        if not fitting:
+            return
+        counterexamples = tuple(
+            sorted({str(metric) for row in fitting for metric in row.get("metric_regressions", ())})
+        )
+        observed = [
+            {
+                "runs": row["runs"],
+                "accepted": row["accepted"],
+                "A0": row["A0"],
+                "A1": row["A1"],
+            }
+            for row in fitting
+        ]
+        complete = all(row[arm].get("known") for row in result["cases"] for arm in ("A0", "A1"))
+        adoption = result["accepted"] if complete else None
+        outcome = (
+            "supported"
+            if result["accepted"]
+            else (
+                "counterexample"
+                if counterexamples or any(not row["accepted"] for row in fitting)
+                else "neutral"
+            )
+        )
+        entry = Experience(
+            key="program:" + candidate,
+            version="comparison:" + experience.identity([observed, adoption]),
+            context=definition["basis"],
+            applicability=(
+                definition["scope"],
+                definition.get("hypothesis_family") or self.suite.target_stage,
+            ),
+            procedure=f"Inspect archive {definition['archive']} (sha256 "
+            f"{definition['archive_sha']}), method {candidate}, entrypoint "
+            f"{definition['entrypoint']}; conditionally execute with fresh admitted inputs.",
+            evidence=(f"method-comparison:{candidate}:suite:{self.identity}",),
+            limits=f"{result['scope']}. Aggregate adoption verdict: {adoption}. "
+            "Only fitting observations are retained here. This does not make an "
+            "unpublished program the runtime default or prove later-source benefit.",
+            counterexamples=counterexamples,
+            program=candidate,
+            outcome=outcome,
+        ).model_dump(mode="json")
+        with Store(self.ledger) as saved:
+            previous = saved.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind='method_experience' "
+                "ORDER BY id DESC LIMIT 1",
+                (candidate,),
+            ).fetchone()
+            if not previous or json.loads(previous[0])["experience"] != entry:
+                saved.event(
+                    candidate,
+                    "method_experience",
+                    {
+                        "suite": self.identity,
+                        "experience": entry,
+                        "archive": definition["archive"],
+                        "archive_sha256": definition["archive_sha"],
+                        "fitting_observations": observed,
+                        "independent_acceptance": adoption,
+                    },
+                )
+
     def _definition(self, identity):
         with Store(self.ledger) as store:
             row = store.db.execute(
@@ -274,9 +417,11 @@ class MethodDevelopment:
         A method's ancestry may cross suites; scene-candidate scoring lineage may not.
         The comparison alias preserves that distinction and is never a runtime release.
         """
-        self.guard()
+        self.guard(check_deadline=False)
         inherited = InheritedMethod(self.root, pin, self.runner)
         definition = dict(inherited.definition)
+        if definition.get("method_suite") == self.identity:
+            return pin.version
         definition.update(
             method_suite=self.identity,
             benchmark=self.suite.benchmark,
@@ -383,6 +528,7 @@ class MethodDevelopment:
                 checked = self._decision(baseline, candidate, recorded["cases"])
                 if checked != recorded:
                     raise ValueError("completed comparison evidence changed")
+                self._remember_comparison(checked)
                 return checked
         with Store(self.ledger) as store:
             previous = store.db.execute(
@@ -411,15 +557,26 @@ class MethodDevelopment:
             }
 
         rows = self._case_batches(pair)
+        with Store(self.ledger) as store:
+            store.event(
+                candidate,
+                "method_comparison_cases",
+                {
+                    "baseline": baseline,
+                    "suite": self.identity,
+                    "cases": rows,
+                },
+            )
         result = self._decision(baseline, candidate, rows)
         with Store(self.ledger) as store:
             for case, outcome in zip(self.suite.cases, result["cases"], strict=True):
                 store.evaluate(candidate, case.name, case.split, self.identity, outcome)
             store.event(candidate, "method_comparison", result)
+        self._remember_comparison(result)
         return result
 
-    def _decision(self, baseline, candidate, rows):
-        self.guard()
+    def _decision(self, baseline, candidate, rows, *, check_deadline=True):
+        self.guard(check_deadline=check_deadline)
         if [r["case"] for r in rows] != [c.name for c in self.suite.cases]:
             raise ValueError("missing or reordered suite cases")
         outcomes, gains = [], []
@@ -447,6 +604,10 @@ class MethodDevelopment:
                         "hard_constraints": new.get("hard_constraints", {}),
                     },
                     guardrails=self.suite.guardrails,
+                    component_metrics=self.suite.guardrails
+                    if self.suite.comparison_scope == "component"
+                    else None,
+                    minimum_gain=self.suite.minimum_gain,
                 )
                 regressions = comparison["regressions"]
             else:
@@ -464,9 +625,14 @@ class MethodDevelopment:
                         or direction * (after - before) < -guard.tolerance
                     ):
                         regressions.append(metric)
+            if self.suite.target_stage == "research-progress":
+                safe = known and new["accepted"] and comparison["allowed"]
+                gain = comparison["improved"]
+            else:
+                gain = bool(known and new["score"] - old["score"] > self.suite.minimum_gain)
             safe = safe and not regressions
             compatible &= bool(safe)
-            gains.append(bool(known and new["score"] - old["score"] > self.suite.minimum_gain))
+            gains.append(bool(known and gain))
             outcomes.append(
                 {
                     **row,
@@ -493,8 +659,8 @@ class MethodDevelopment:
             "cases": outcomes,
         }
 
-    def publish(self, candidate: str) -> dict:
-        self.guard()
+    def _publication_evidence(self, candidate, *, check_deadline=True):
+        self.guard(check_deadline=check_deadline)
         self._check_native_references()
         definition = self._definition(candidate)
         with Store(self.ledger) as store:
@@ -507,10 +673,54 @@ class MethodDevelopment:
         if row is None:
             raise ValueError("missing method comparison")
         recorded = json.loads(row[0])
-        result = self._decision(recorded["baseline"], candidate, recorded["cases"])
+        result = self._decision(
+            recorded["baseline"], candidate, recorded["cases"], check_deadline=check_deadline
+        )
         if result != recorded or not result["accepted"]:
             raise ValueError("regression, unknown result or no measured gain blocks publication")
+        return definition, result
+
+    @staticmethod
+    def _match_publication(row, candidate, definition, result):
+        if (
+            row["candidate"] != candidate
+            or row["name"] != definition["name"]
+            or row["suite"] != result["suite"]
+            or row["kind"] != "improvement"
+            or json.loads(row["evidence"]) != result
+        ):
+            raise ValueError("persisted method release conflicts with its exact comparison")
+
+    def publication(self, candidate: str) -> dict | None:
+        """Reconcile committed work without extending its execution lease."""
+        self.guard(check_deadline=False)
+        with Store(self.ledger) as store:
+            row = store.db.execute(
+                "SELECT * FROM method_releases WHERE candidate=?", (candidate,)
+            ).fetchone()
+        if row is None:
+            return None
+        definition, result = self._publication_evidence(candidate, check_deadline=False)
+        self._match_publication(row, candidate, definition, result)
+        return {
+            "method": {"name": definition["name"], "version": candidate},
+            "comparison": result,
+        }
+
+    def publish(self, candidate: str) -> dict:
+        existing = self.publication(candidate)
+        if existing is not None:
+            return existing["method"]
+        definition, result = self._publication_evidence(candidate)
         with Store(self.ledger) as store, store.db:
+            store.db.execute("BEGIN IMMEDIATE")
+            row = store.db.execute(
+                "SELECT * FROM method_releases WHERE candidate=?", (candidate,)
+            ).fetchone()
+            if row is not None:
+                self._match_publication(row, candidate, definition, result)
+                return {"name": definition["name"], "version": candidate}
+            self.guard()
             store.db.execute(
                 "INSERT INTO method_releases(name,candidate,created,suite,evidence) "
                 "VALUES(?,?,?,?,?)",
@@ -522,10 +732,20 @@ class MethodDevelopment:
                     json.dumps(result, allow_nan=False),
                 ),
             )
-            store.event(
-                candidate,
-                "method_published",
-                {"name": definition["name"], "suite": self.identity, "scope": result["scope"]},
+            store.db.execute(
+                "INSERT INTO events(entity,kind,created,detail) VALUES(?,?,?,?)",
+                (
+                    candidate,
+                    "method_published",
+                    time.time(),
+                    json.dumps(
+                        {
+                            "name": definition["name"],
+                            "suite": self.identity,
+                            "scope": result["scope"],
+                        }
+                    ),
+                ),
             )
         return {"name": definition["name"], "version": candidate}
 
@@ -678,11 +898,35 @@ class InheritedMethod:
             self.context = "\n\n".join(
                 zipped.read(p).decode("utf-8") for p in self.definition["context_files"]
             )
+        self._retrieved_entries = ()
+
+    def context_for(self, query: str, experiment: str, *, max_entries=6) -> str:
+        self._guard()
+        selected = experience.retrieve(
+            self.definition.get("experience", ()), query, max_entries=max_entries
+        )
+        self._retrieved_entries = tuple(experience.entry_key(entry) for entry in selected)
+        with Store(self.root / "ledger.sqlite") as saved:
+            saved.event(
+                experiment,
+                "method_experience_retrieved",
+                {
+                    **self.pin.model_dump(),
+                    "retriever": experience.RETRIEVER,
+                    "experience_snapshot": self.definition.get("experience_snapshot"),
+                    "entries": self._retrieved_entries,
+                },
+            )
+        return self.context + experience.render(selected)
+
+    @property
+    def has_guidance(self) -> bool:
+        return bool(self.context or self._retrieved_entries)
 
     def guidance_used(self, experiment: str, candidate: str, native_runs: tuple[str, ...]):
         """Context reached a changed, natively assessed scene; loading alone is insufficient."""
         self._guard()
-        if not self.context or not native_runs:
+        if not self.has_guidance or not native_runs:
             raise ValueError("guidance use needs archived context and native evidence")
         with Store(self.root / "ledger.sqlite") as store:
             store.event(
@@ -696,12 +940,24 @@ class InheritedMethod:
                     "native_runs": native_runs,
                     "state": "completed",
                     "kind": self.kind,
+                    "experience_snapshot": self.definition.get("experience_snapshot"),
+                    "experience_retrieved": self._retrieved_entries,
+                    "experience_applied": None,
+                    "measured_experience_benefit": None,
                 },
             )
 
     def _guard(self):
         if digest(Path(self.definition["archive"])) != self.definition["archive_sha"]:
             raise ValueError("published method archive changed")
+        snapshot = self.definition.get("experience_snapshot")
+        if snapshot and snapshot["sha256"] != experience.identity(self.definition["experience"]):
+            raise ValueError("published experience snapshot changed")
+        if snapshot and snapshot.get("retriever_sha256") not in (
+            None,
+            digest(Path(experience.__file__)),
+        ):
+            raise ValueError("published experience retriever changed")
 
     def loaded(self, experiment):
         self._guard()
@@ -709,7 +965,11 @@ class InheritedMethod:
             store.event(
                 experiment,
                 "method_evaluation_loaded" if self.kind == "evaluation" else "method_loaded",
-                {**self.pin.model_dump(), "kind": self.kind},
+                {
+                    **self.pin.model_dump(),
+                    "kind": self.kind,
+                    "experience_snapshot": self.definition.get("experience_snapshot"),
+                },
             )
 
     def invoke(
@@ -780,7 +1040,14 @@ class InheritedMethod:
             store.event(
                 experiment,
                 event,
-                {**self.pin.model_dump(), "run": result["id"], "state": result["state"]},
+                {
+                    **self.pin.model_dump(),
+                    "run": result["id"],
+                    "state": result["state"],
+                    "experience_snapshot": self.definition.get("experience_snapshot"),
+                    "experience_retrieved": self._retrieved_entries,
+                    "experience_applied": None,
+                },
             )
         keys = (
             ("id", "state", "outputs", "error", "log")

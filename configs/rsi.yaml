@@ -1,12 +1,16 @@
 version: research-policy-1
 role: runtime
+continuous: true
 wall_seconds: 12000
 minimum_effective_iterations: 1
 require_iteration_intent: true
 reward: configs/protocols/reward.yaml
 closed_route_behavior: change-hypothesis
-final_capture_reserve_s: 1200
+final_capture_reserve_s: 0
 final_test: false
+reviewer:
+  max_calls: 2
+  timeout_s: 60
 search_limits:
   max_unassessed_turns: 12
   max_unassessed_seconds: 900

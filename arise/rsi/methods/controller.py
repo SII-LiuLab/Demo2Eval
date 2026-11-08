@@ -43,6 +43,132 @@ class DevelopmentLoop:
             "method_generations": len(published & used),
         }
 
+    def _budget_checkpoint(
+        self,
+        experiment,
+        request,
+        directory,
+        history,
+        *,
+        phase="agent",
+        candidate=None,
+        parent=None,
+        comparison=None,
+    ):
+        result = {"state": "budget_exhausted", "phase": phase, **self.counts(history)}
+        if candidate is not None:
+            result.update(candidate=candidate, parent_method=parent)
+            with Store(self.development.ledger) as store:
+                rows = store.db.execute(
+                    "SELECT detail FROM events WHERE entity=? AND kind='method_case_execution' "
+                    "ORDER BY id",
+                    (candidate,),
+                ).fetchall()
+                completed = store.db.execute(
+                    "SELECT detail FROM events WHERE entity=? AND kind='method_comparison' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (candidate,),
+                ).fetchone()
+                decision = store.db.execute(
+                    "SELECT detail FROM events WHERE entity=? AND kind='method_comparison_cases' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (candidate,),
+                ).fetchone()
+            result["case_executions"] = [json.loads(row[0]) for row in rows]
+            if comparison is not None or completed is not None:
+                result["comparison"] = comparison or json.loads(completed[0])
+            elif decision is not None:
+                result["phase"] = "decision"
+                result["comparison_cases"] = json.loads(decision[0])
+        if request.is_file() and request.stat().st_size <= 65536:
+            pending = {
+                "request": str(request),
+                "sha256": digest(request),
+                "scope": "Retained proposal only; no evaluation, adoption or benefit claim",
+            }
+            try:
+                manifest = Path(json.loads(request.read_text())["package"])
+                if not manifest.resolve().is_relative_to(directory):
+                    raise ValueError("submission manifest is outside its owned workspace")
+                package = load_package(manifest)
+                if (
+                    not package.root.is_relative_to(directory)
+                    or len(package.files) > 64
+                    or any(
+                        not p.resolve().is_relative_to(directory)
+                        or not p.is_file()
+                        or p.stat().st_size > 2**20
+                        for p in package.files
+                    )
+                ):
+                    raise ValueError("pending program exceeds the bounded owned-file protocol")
+                pending.update(
+                    manifest=str(manifest),
+                    manifest_sha256=digest(manifest),
+                    files={str(p): digest(p) for p in package.files},
+                )
+            except (ValueError, KeyError, OSError, TypeError) as error:
+                pending["validation_error"] = str(error)[:500]
+            result["pending_submission"] = pending
+        with Store(self.development.ledger) as store:
+            store.event(experiment, "development_budget_checkpoint", result)
+        return result
+
+    def _record_generation(self, experiment, result, history):
+        """A completion receipt may be replayed after its release was committed."""
+        result.update(self.counts([*history, result]))
+        counters = set(self.counts([])) | {"publication_reconciled"}
+        with Store(self.development.ledger) as store, store.db:
+            store.db.execute("BEGIN IMMEDIATE")
+            rows = store.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind='method_generation'",
+                (experiment,),
+            ).fetchall()
+            for row in rows:
+                previous = json.loads(row[0])
+                if previous["generation"] == result["generation"]:
+                    if {k: v for k, v in previous.items() if k not in counters} != {
+                        k: v for k, v in result.items() if k not in counters
+                    }:
+                        raise ValueError("generation completion conflicts with its saved receipt")
+                    return previous
+            store.db.execute(
+                "INSERT INTO events(entity,kind,created,detail) VALUES(?,?,?,?)",
+                (experiment, "method_generation", time.time(), json.dumps(result)),
+            )
+        return result
+
+    def _recover_publication(self, experiment, baseline, history):
+        with Store(self.development.ledger) as store:
+            row = store.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind='method_generation_pending' "
+                "ORDER BY id DESC LIMIT 1",
+                (experiment,),
+            ).fetchone()
+        pending = json.loads(row[0]) if row else None
+        if pending is None or pending["generation"] != len(history) + 1:
+            return None
+        released = self.development.publication(pending["candidate"])
+        if released is None:
+            return None
+        comparison = released["comparison"]
+        if comparison["baseline"] != baseline:
+            raise ValueError("published generation belongs to another parent")
+        result = {
+            "generation": pending["generation"],
+            "state": "published",
+            "candidate": pending["candidate"],
+            "parent_method": baseline,
+            "hypothesis_family": self.development._definition(pending["candidate"]).get(
+                "hypothesis_family"
+            ),
+            "accepted": True,
+            "comparison": comparison,
+            "method": released["method"],
+            "publication_reconciled": True,
+        }
+        return self._record_generation(experiment, result, history)
+
     @staticmethod
     def evaluated(row):
         cases = row.get("comparison", {}).get("cases", ())
@@ -53,7 +179,13 @@ class DevelopmentLoop:
     @staticmethod
     def unproductive(history):
         evaluated = [row for row in history if DevelopmentLoop.evaluated(row)]
-        return len(evaluated) >= 2 and all(row["state"] == "rejected" for row in evaluated[-2:])
+        if len(evaluated) < 2:
+            return False
+        family = evaluated[-1].get("hypothesis_family")
+        if not family:
+            return False
+        related = [row for row in evaluated if row.get("hypothesis_family") == family]
+        return len(related) >= 2 and all(row["state"] == "rejected" for row in related[-2:])
 
     def feedback(self, history):
         """Return fitting results and a release verdict, never independent-source scores."""
@@ -89,6 +221,7 @@ class DevelopmentLoop:
                     "parent_method",
                     "accepted",
                     "failure_kind",
+                    "hypothesis_family",
                 )
                 if key in row
             }
@@ -148,6 +281,7 @@ class DevelopmentLoop:
                                     "physics.joint_rmse_max_rad",
                                     "physics.penetration_max_m",
                                 )
+                                or key in getattr(self.development.suite, "guardrails", {})
                             }
                         fitting.append(summary)
                     item["comparison"]["fitting_cases"] = fitting
@@ -179,6 +313,18 @@ class DevelopmentLoop:
 
     def _run(self, experiment, directory, turn_slice):
         dev, config = self.development, self.config
+        with Store(dev.ledger) as store:
+            previous = store.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind='development_definition'",
+                (experiment,),
+            ).fetchone()
+        saved = json.loads(previous[0]) if previous else None
+        if saved and (
+            saved["definition"]["suite"] != dev.identity
+            or saved["definition"]["config"] != config.model_dump(mode="json")
+            or saved["definition"]["session"] != self.session.config.model_dump(mode="json")
+        ):
+            raise ValueError("development definition changed; resume cannot reset suite or budget")
         if config.baseline_release is not None:
             inherited = InheritedMethod(self.root, config.baseline_release, dev.runner)
             baseline = dev.adopt_published(config.baseline_release)
@@ -188,12 +334,21 @@ class DevelopmentLoop:
             inherited.loaded(experiment)
         else:
             package = load_package(config.baseline)
-            baseline = dev.propose(package)
+            baseline = saved["definition"]["baseline"] if saved else dev.propose(package)
+            dev._definition(baseline)
             baseline_files = (config.baseline, *package.files)
             baseline_context = "Baseline package: " + str(config.baseline)
         protected = {
             **dev.frozen,
-            **{str(p): digest(p) for p in (config.prompt, *baseline_files, *config.fitting_inputs)},
+            **{
+                str(p): digest(p)
+                for p in (
+                    config.prompt,
+                    *baseline_files,
+                    *config.fitting_inputs,
+                    *config.review_images,
+                )
+            },
         }
         from arise.runtime.layout import guidance_files
 
@@ -229,22 +384,61 @@ class DevelopmentLoop:
             ).fetchall()
         history = [json.loads(r[0]) for r in rows]
         if history and history[-1]["state"] == "published":
+            released = dev.publication(history[-1]["candidate"])
+            if released is None or (
+                released["method"] != history[-1]["method"]
+                or released["comparison"] != history[-1]["comparison"]
+            ):
+                raise ValueError("generation receipt differs from its persisted release")
             return {**history[-1], **self.counts(history)}
+        if recovered := self._recover_publication(experiment, baseline, history):
+            return {**recovered, **self.counts([*history, recovered])}
         if config.rejected_route_behavior == "stop" and self.unproductive(history):
             return {"state": "stopped_unproductive", **self.counts(history)}
         deadline = state["started"] + config.wall_seconds
+        if config.deadline_unix_s is not None:
+            deadline = min(deadline, config.deadline_unix_s)
         dev.runner.deadline_unix_s = deadline
+
+        def stopped(phase, error, candidate=None, comparison=None):
+            dev.guard(check_deadline=False)
+            if any(not Path(p).is_file() or digest(Path(p)) != sha for p, sha in protected.items()):
+                raise ValueError("frozen development inputs changed") from error
+            if time.time() >= deadline:
+                return self._budget_checkpoint(
+                    experiment,
+                    directory / f"method-{len(history) + 1:03d}.json",
+                    directory,
+                    history,
+                    phase=phase,
+                    candidate=candidate,
+                    parent=baseline,
+                    comparison=comparison,
+                )
+            return {
+                "state": "interrupted",
+                "phase": phase,
+                "reason": str(error),
+                **({"candidate": candidate} if candidate is not None else {}),
+                **self.counts(history),
+            }
+
         if time.time() >= deadline:
-            return {"state": "budget_exhausted", **self.counts(history)}
+            with Store(dev.ledger) as store:
+                saved = store.db.execute(
+                    "SELECT detail FROM events WHERE entity=? "
+                    "AND kind='development_budget_checkpoint' ORDER BY id DESC LIMIT 1",
+                    (experiment,),
+                ).fetchone()
+            return {
+                **(json.loads(saved[0]) if saved else {}),
+                "state": "budget_exhausted",
+                **self.counts(history),
+            }
         try:
             preflight = dev.reference_preflight()
         except (ValueError, RuntimeError, OSError) as error:
-            return {
-                "state": "interrupted",
-                "phase": "reference_preflight",
-                "reason": str(error),
-                **self.counts(history),
-            }
+            return stopped("reference_preflight", error)
         if not preflight["ready"]:
             return {"state": "needs_input", **self.counts(history), **preflight}
         with Store(dev.ledger) as store:
@@ -257,12 +451,7 @@ class DevelopmentLoop:
             try:
                 checked = dev.baseline_preflight(baseline)
             except (ValueError, RuntimeError, OSError) as error:
-                return {
-                    "state": "interrupted",
-                    "phase": "parent_preflight",
-                    "reason": str(error),
-                    **self.counts(history),
-                }
+                return stopped("parent_preflight", error)
             with Store(dev.ledger) as store:
                 store.event(experiment, "method_parent_preflight", checked)
         else:
@@ -274,24 +463,16 @@ class DevelopmentLoop:
                 "failed_cases": [r["case"] for r in checked["cases"] if not r["result"]["known"]],
                 **self.counts(history),
             }
-        images = stage_review_images(
-            tuple(
-                p
-                for p in config.fitting_inputs
-                if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
-            )[-10:],
-            directory,
-        )
+        images = stage_review_images(config.review_images, directory)
         start = len(history)
         for generation in range(start, config.max_attempts):
             if time.time() >= deadline:
-                return {"state": "budget_exhausted", **self.counts(history)}
+                return stopped("proposal", RuntimeError("method execution lease exhausted"))
             if turn_slice is not None and generation - start >= turn_slice:
                 return {"state": "yielded", **self.counts(history)}
             if any(digest(Path(p)) != sha for p, sha in protected.items()):
                 raise ValueError("frozen development inputs changed")
             request = directory / f"method-{generation + 1:03d}.json"
-            request.unlink(missing_ok=True)
             feedback_path = directory / ".development" / f"feedback-{generation + 1:03d}.json"
             feedback = self.prompt_feedback(history, feedback_path)
             prompt = (
@@ -305,10 +486,18 @@ class DevelopmentLoop:
                 + json.dumps([str(p) for p in baseline_files])
                 + "\nExplicitly permitted fitting inputs: "
                 + json.dumps([str(p) for p in config.fitting_inputs])
+                + "\nOnly explicitly attached review images are authorized for remote visual "
+                "viewing. Other image paths are for local CPU programs only: do not open them "
+                "with viewers or image tools, attach/upload them, or encode their pixels into "
+                "messages. Local aggregate measurements may be reported."
                 + "\nPackage schema: "
                 + json.dumps(MethodPackage.model_json_schema())
                 + "\nPrevious method decisions: "
                 + json.dumps(feedback)
+                + "\nRelevant archived procedures and counterexamples: "
+                + dev.experience_context(
+                    config.prompt.read_text() + json.dumps(feedback), experiment, parent=baseline
+                )
                 + "\nMethod generations are separate from scene-candidate counts."
                 + (
                     "\nTwo rejected versions closed the previous hypothesis: choose a different "
@@ -326,6 +515,7 @@ class DevelopmentLoop:
             pending = json.loads(pending_row[0]) if pending_row else None
             pending = pending if pending and pending["generation"] == generation + 1 else None
             if pending is None:
+                request.unlink(missing_ok=True)
                 try:
                     response = self.session.run(
                         experiment,
@@ -336,25 +526,48 @@ class DevelopmentLoop:
                         **({"images": images} if images else {}),
                     )
                 except ValueError as error:
-                    dev.guard()
+                    dev.guard(check_deadline=False)
                     if any(digest(Path(p)) != sha for p, sha in protected.items()):
                         raise ValueError("frozen development inputs changed") from error
+                    if time.time() >= deadline:
+                        return self._budget_checkpoint(experiment, request, directory, history)
                     return {
                         "state": "agent_failed",
                         "error": str(error),
                         **self.counts(history),
                     }
-                dev.guard()
+                dev.guard(check_deadline=False)
                 if any(digest(Path(p)) != sha for p, sha in protected.items()):
                     raise ValueError("frozen development inputs changed")
-                if not response["completed"]:
+                if time.time() >= deadline:
+                    return self._budget_checkpoint(experiment, request, directory, history)
+                if not response["completed"] and not (
+                    response.get("error") in {"timed_out", "transport_stalled", "CLI_exit_stalled"}
+                    and request.is_file()
+                    and request.stat().st_size <= 65536
+                ):
                     return {
                         "state": "agent_failed",
                         "error": response.get("error"),
                         **self.counts(history),
                     }
+                if not response["completed"]:
+                    with Store(dev.ledger) as store:
+                        store.event(
+                            experiment,
+                            "development_proposal_recovered",
+                            {
+                                "generation": generation + 1,
+                                "session": response.get("session"),
+                                "request": str(request),
+                                "sha256": digest(request),
+                                "error": response.get("error"),
+                                "scope": "Owned proposal only; failed CLI and its costs retained. "
+                                "Host validation and independent comparison still required.",
+                            },
+                        )
             result = {"generation": generation + 1, "state": "rejected"}
-            comparing = False
+            candidate, comparison, phase = None, None, "proposal"
             try:
                 if pending is not None:
                     candidate = pending["candidate"]
@@ -375,15 +588,30 @@ class DevelopmentLoop:
                         not p.is_relative_to(directory) for p in proposal.files
                     ):
                         raise ValueError("method files must belong to the proposal workspace")
+                    if not proposal.hypothesis_family:
+                        raise ValueError("development proposal requires a stable hypothesis_family")
                     candidate = dev.propose(proposal, parent=baseline)
-                    versions = dev._definition(candidate)["versions"]
+
+                    def behavior(identity):
+                        definition = dev._definition(identity)
+                        return {
+                            key: definition.get(key)
+                            for key in (
+                                "versions",
+                                "entrypoint",
+                                "plan_entrypoint",
+                                "context_files",
+                                "experience_snapshot",
+                            )
+                        }
+
                     previous_candidates = [
                         baseline,
                         *(r["candidate"] for r in history if r.get("candidate")),
                     ]
-                    if any(dev._definition(c)["versions"] == versions for c in previous_candidates):
+                    if any(behavior(c) == behavior(candidate) for c in previous_candidates):
                         raise ValueError(
-                            "duplicate method bytes are not a new evaluated hypothesis"
+                            "duplicate method behavior is not a new evaluated hypothesis"
                         )
                     with Store(dev.ledger) as store:
                         store.event(
@@ -394,8 +622,12 @@ class DevelopmentLoop:
                                 "candidate": candidate,
                             },
                         )
-                result.update(candidate=candidate, parent_method=baseline)
-                comparing = True
+                result.update(
+                    candidate=candidate,
+                    parent_method=baseline,
+                    hypothesis_family=dev._definition(candidate).get("hypothesis_family"),
+                )
+                phase = "comparison"
                 comparison = dev.compare(
                     baseline, candidate, baseline_evidence=checked, resume=True
                 )
@@ -405,6 +637,26 @@ class DevelopmentLoop:
                     comparison=comparison,
                     parent_method=baseline,
                 )
+                with Store(dev.ledger) as store:
+                    store.event(
+                        experiment,
+                        "development_comparison_checkpoint",
+                        {
+                            "generation": generation + 1,
+                            "candidate": candidate,
+                            "parent_method": baseline,
+                            "suite": dev.identity,
+                            "comparison": comparison,
+                        },
+                    )
+                phase = "decision"
+                if time.time() >= deadline:
+                    return stopped(
+                        phase,
+                        RuntimeError("method execution lease exhausted"),
+                        candidate,
+                        comparison,
+                    )
                 if not self.evaluated({"comparison": comparison}):
                     return {
                         "state": "interrupted",
@@ -413,23 +665,21 @@ class DevelopmentLoop:
                         **self.counts(history),
                     }
                 if comparison["accepted"]:
+                    phase = "publication"
                     result.update(state="published", method=dev.publish(candidate))
                 else:
-                    result["reason"] = "regression, unknown result or no measured gain"
+                    result["reason"] = "regression or no measured gain"
+                    result["failure_kind"] = "hypothesis_rejected"
             except (ValueError, OSError, RuntimeError) as error:
-                dev.guard()  # Evidence failures cannot become a successful rejection/default.
-                if comparing:
-                    return {
-                        "state": "interrupted",
-                        "reason": str(error),
-                        "candidate": candidate,
-                        **self.counts(history),
-                    }
+                interruption = stopped(phase, error, candidate, comparison)
+                if phase != "proposal" or interruption["state"] == "budget_exhausted":
+                    return interruption
                 result["reason"] = str(error)
                 result["failure_kind"] = "package_or_format"
-            result.update(self.counts([*history, result]))
-            with Store(dev.ledger) as store:
-                store.event(experiment, "method_generation", result)
+            dev.guard(check_deadline=False)
+            if any(not Path(p).is_file() or digest(Path(p)) != sha for p, sha in protected.items()):
+                raise ValueError("frozen development inputs changed")
+            result = self._record_generation(experiment, result, history)
             history.append(result)
             if result["state"] == "published":
                 return result

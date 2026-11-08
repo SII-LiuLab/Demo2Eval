@@ -1,5 +1,24 @@
 # Appearance in one shared world
 
+## Default completion and refinement route
+
+Use `background.refine` with typed requests in `arise/reconstruction/background_refine.py`:
+`select`, `prepare`, `compose`, `partition`, `coverage`. Selection reports clarity,
+foreground visibility and time/pose diversity; the owner still reviews chosen frames.
+Preparation marks holes and bounded outpaint, then supplies the exact `provider.generate`
+imagegen request. The native bridge uses a traced coding-plan CLI session and its built-in
+image generation, without a desktop app pipe or API key. Source uploads still require host
+authorization. Failure retains the parent and another route.
+
+Composition requires a completed provider-job receipt and restores every unmasked source
+pixel. Keep the generated support map when rectifying/baking into shared geometry. Use one
+anchor with consistent supporting views rather than independently redesigned backgrounds.
+Coverage samples all declared top/wrist query poses and reports unbacked frusta; it does
+not certify the rest of the room. Cleanup tests complete Gaussian covariance support.
+Plane projection needs explicitly selected surface rows, an evidenced plane and stated
+uncertainty. Distant radiance, native geometry and collisions keep separate ownership and
+receipts. Generated-area plausibility never counts as observed-area accuracy.
+
 ## Backend roles and agent access
 
 FlashWorld proposes a generated Gaussian initialization from admitted conditioning images

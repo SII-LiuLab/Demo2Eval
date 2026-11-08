@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 from scipy.stats import beta
 
 from arise.domain.evaluation import (
@@ -222,6 +223,133 @@ def _interval(outcomes: list[bool], alpha: float) -> tuple[float, float]:
     )
 
 
+def _agreement_metrics(real, simulated):
+    real, simulated = np.asarray(real, float), np.asarray(simulated, float)
+    # SIMPLER's directed pair definition, including ties:
+    # https://github.com/simpler-env/SimplerEnv/blob/main/simpler_env/utils/metrics.py
+    disagree = (simulated[:, None] > simulated) != (real[:, None] > real)
+    violations = np.abs(real[:, None] - real) * disagree
+    pearson = (
+        float(np.corrcoef(real, simulated)[0, 1])
+        if (len(real) > 1 and np.ptp(real) > 0 and np.ptp(simulated) > 0)
+        else None
+    )
+    return {
+        "absolute_sr_mae": float(np.mean(np.abs(real - simulated))),
+        "pearson": pearson,
+        "mmrv": float(violations.max(axis=1).mean()),
+    }
+
+
+def strategy_agreement(scope, real, simulated, *, split="test", draws=1000, seed=0):
+    """Fixed-condition SR and ranking feedback; never select a favorable trial window."""
+    if type(draws) is not int or not 0 <= draws <= 10000:
+        raise ValueError("uncertainty draws must be a finite bounded count")
+    policies = sorted(p.name for p in scope.policies)
+    conditions = [c for c in scope.conditions if c.split == split]
+    tables, cells = [], {}
+    for side, trials in (("real", real), ("simulated", simulated)):
+        table = {}
+        for trial in trials:
+            if trial.scope != scope.identity:
+                raise ValueError("strategy comparison changed its frozen evaluation scope")
+            if trial.mode != "policy" or trial.state != "completed":
+                continue
+            key = trial.policy, trial.condition
+            repeats = table.setdefault(key, {})
+            if trial.repeat in repeats:
+                raise ValueError("duplicate strategy trial; no window selection is allowed")
+            repeats[trial.repeat] = trial.success
+        tables.append(table)
+        cells[side] = {
+            p: [list(table.get((p, c.id), {}).values()) for c in conditions] for p in policies
+        }
+    missing = [
+        (side, p, c.id)
+        for side in cells
+        for p in policies
+        for c, values in zip(conditions, cells[side][p], strict=True)
+        if not values
+    ]
+    if not policies or not conditions or missing:
+        return {"known": False, "missing": missing, "metrics": None}
+    weights = np.asarray([c.weight for c in conditions])
+    rates = [
+        np.array(
+            [
+                sum(w * np.mean(v) for w, v in zip(weights, cells[side][p], strict=True))
+                for p in policies
+            ]
+        )
+        for side in ("real", "simulated")
+    ]
+    metrics = _agreement_metrics(*rates)
+    pairs = [(i, j) for i in range(len(policies)) for j in range(i + 1, len(policies))]
+    contrasts = {
+        f"{policies[i]} - {policies[j]}": {
+            "real": float(rates[0][i] - rates[0][j]),
+            "simulated": float(rates[1][i] - rates[1][j]),
+            "difference": float((rates[1][i] - rates[1][j]) - (rates[0][i] - rates[0][j])),
+        }
+        for i, j in pairs
+    }
+    matrices, paired = [], True
+    for table in tables:
+        selected = []
+        for c in conditions:
+            keys = [set(table[p, c.id]) for p in policies]
+            if any(k != keys[0] for k in keys) or len(keys[0]) < 2:
+                paired = False
+                break
+            selected.append(
+                np.array(
+                    [[table[p, c.id][r] for p in policies] for r in sorted(keys[0])], dtype=float
+                )
+            )
+        matrices.append(selected)
+    samples = {k: [] for k in metrics}
+    differences = {k: [] for k in contrasts}
+    if paired and scope.sampling == "independent-conditional-trials":
+        rng = np.random.default_rng(seed)
+        for _ in range(draws):
+            values = [
+                sum(
+                    w * m[rng.integers(len(m), size=len(m))].mean(axis=0)
+                    for w, m in zip(weights, side, strict=True)
+                )
+                for side in matrices
+            ]
+            for key, value in _agreement_metrics(*values).items():
+                if value is not None:
+                    samples[key].append(value)
+            for (i, j), key in zip(pairs, contrasts, strict=True):
+                differences[key].append(
+                    (values[1][i] - values[1][j]) - (values[0][i] - values[0][j])
+                )
+    alpha = (1 - scope.confidence) / 2
+
+    def interval(values):
+        return np.quantile(values, [alpha, 1 - alpha]).tolist() if values else None
+
+    for key in contrasts:
+        contrasts[key]["difference_interval"] = interval(differences[key])
+    return {
+        "known": True,
+        "scope": scope.identity,
+        "policies": policies,
+        "real_sr": dict(zip(policies, rates[0].tolist(), strict=True)),
+        "simulated_sr": dict(zip(policies, rates[1].tolist(), strict=True)),
+        "metrics": metrics,
+        "contrasts": contrasts,
+        "intervals": {k: interval(v) for k, v in samples.items()},
+        "valid_bootstrap_draws": {k: len(v) for k, v in samples.items()},
+        "uncertainty": "conditional paired-repeat bootstrap, stratified by frozen layout; pointwise"
+        if paired and scope.sampling == "independent-conditional-trials" and draws
+        else "unknown: insufficient paired repeats or unverified sampling",
+        "direction": {"absolute_sr_mae": "lower", "pearson": "higher", "mmrv": "lower"},
+    }
+
+
 def validate_feedback(
     scope: EvaluationScope, request: FeedbackRequest, report: FeedbackReport, base: Path
 ):
@@ -334,6 +462,7 @@ def qualify(
     )
     return {
         "scope": scope.identity,
+        "strategy_agreement": strategy_agreement(scope, real, simulated),
         "evaluation_grade_simready": passed,
         "closure": required,
         "behavior_aligned": behavior_aligned,

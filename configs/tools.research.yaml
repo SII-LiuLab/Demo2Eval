@@ -14,6 +14,32 @@ capabilities:
   limitations:
   - part coordinates do not identify robot mounting or optical centres
   - solid volume does not identify material density or mass
+- name: pi05-yam
+  version: manimux-xpolicylab-9146663/yam-native-jax
+  kind: policy_transport
+  executable: ${pi05_python}
+  modules:
+  - jax
+  - openpi
+  - XPolicyLab
+  - websockets
+  - yaml
+  libraries:
+  - ${pi05_yam_runtime}/openpi-src
+  - ${pi05_yam_runtime}
+  - ${pi05_yam_runtime}/XPolicyLab
+  resources:
+  - ${yam_pi05_inputs}/SHA256SUMS
+  - ${yam_pi05_inputs}/checkpoint/30000/_CHECKPOINT_METADATA
+  - ${pi05_norm_stats}
+  - ${pi05_tokenizer}
+  supports:
+  - yam_native_three_rgb
+  - joint_chunk_inference
+  - managed_local_policy
+  limitations:
+  - checkpoint import integrity and policy success are separate acceptance checks
+  - training delta joints are decoded by the original YAM output transforms
 - name: visual-metrics
   version: ssim11-region-role-residual-time-lpips-alex-v3
   kind: evaluation
@@ -335,9 +361,21 @@ capabilities:
   kind: generation
   executable: ${generation_python}
   modules:
-  - hy3dshape
+  - hy3dshape.pipelines
+  libraries:
+  - ${hunyuan_source}
   resources:
   - ${data_project}/models/hunyuan3d_omni/model/pytorch_model.bin
+  - ${data_project}/models/hunyuan3d_omni/model/config.json
+  - ${data_project}/models/hunyuan3d_omni/vae/pytorch_model.bin
+  - ${data_project}/models/hunyuan3d_omni/vae/config.json
+  - ${data_project}/models/hunyuan3d_omni/cond_encoder/pytorch_model.bin
+  - ${data_project}/models/hunyuan3d_omni/cond_encoder/config.json
+  - ${data_project}/models/hunyuan3d_omni/scheduler/config.json
+  - ${data_project}/models/hunyuan3d_omni/image_processor/config.json
+  - ${data_project}/models/hunyuan3d_omni/image_encoder/model.safetensors
+  - ${data_project}/models/hunyuan3d_omni/image_encoder/config.json
+  - ${data_project}/models/hunyuan3d_omni/image_encoder/preprocessor_config.json
   supports:
   - shape_prior
   limitations:
@@ -416,8 +454,8 @@ capabilities:
   license: Upstream LPIPS and torchvision terms; diagnostic protocol is separate
 - name: flashworld
   source: https://github.com/imlixinyang/FlashWorld/tree/424db4487de308a39e5137afbe85e7568a96193f
-  license: Apache-2.0 upstream code; FlashWorld checkpoint CC-BY-NC-SA-4.0; Wan components retain their
-    terms
+  license: Apache-2.0 upstream code; FlashWorld checkpoint CC-BY-NC-SA-4.0; Wan components
+    retain their terms
   version: 424db4487de3/single-image-local-1
   kind: generated_background_prior
   executable: ${perception_python}

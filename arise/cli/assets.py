@@ -21,11 +21,14 @@ def add_parser(sub):
     search.add_argument("--category", required=True)
     search.add_argument("--limit", type=int, default=10)
     search.add_argument("--library")
+    search.add_argument("--output", type=Path)
     resolve = operations.add_parser("resolve", help="extract only the requested local asset")
     for flag in ("index", "root"):
         resolve.add_argument(f"--{flag}", type=Path, required=True)
     resolve.add_argument("--manifest", type=Path)
     resolve.add_argument("--candidate", required=True)
+    resolve.add_argument("--output", type=Path)
+    resolve.add_argument("--cache", type=Path)
     for operation in ("inspect", "prepare"):
         command = operations.add_parser(operation)
         command.add_argument("--source", type=Path, required=True)
@@ -71,15 +74,26 @@ def dispatch(args):
         descriptor = capability.describe()
         output = args.output.resolve()
         job = JobSpec(
-            capability=descriptor.name, version=descriptor.version,
-            argv=(str(descriptor.executable), "-m", "arise.adapters.geometry.cad",
-                  "--source", str(args.source.resolve()), "--output", str(output),
-                  "--edge-m", str(args.edge_m)),
+            capability=descriptor.name,
+            version=descriptor.version,
+            argv=(
+                str(descriptor.executable),
+                "-m",
+                "arise.adapters.geometry.cad",
+                "--source",
+                str(args.source.resolve()),
+                "--output",
+                str(output),
+                "--edge-m",
+                str(args.edge_m),
+            ),
             inputs=(args.source.resolve(), *registry.inputs),
             outputs=tuple(
                 output / name for name in ("report.json", "mesh.npz", "mesh.stl", "source.step")
             ),
-            gpu=False, timeout_s=180, cacheable=False,
+            gpu=False,
+            timeout_s=180,
+            cacheable=False,
         )
         result = capability.run(Runner(getattr(args, "workbench", Path("workbench"))), job)
         if result["state"] != "completed":
@@ -121,16 +135,25 @@ def dispatch(args):
                 metallic_factor=args.metallic_factor,
             ),
         )
-    if args.asset_operation == "search":
-        return {
-            "candidates": AffordCraftLibrary(args.index, args.root, args.manifest).search(
-                args.category, args.limit, args.library
-            )
-        }
+    if args.asset_operation in {"search", "resolve"}:
+        output = args.output
+        cache = (
+            getattr(args, "cache", None)
+            or (output.parent if output else getattr(args, "workbench", Path("workbench")))
+            / "asset-cache"
+        )
+        library = AffordCraftLibrary(args.index, args.root, args.manifest, cache=cache)
+        result = (
+            {"candidates": library.search(args.category, args.limit, args.library)}
+            if args.asset_operation == "search"
+            else library.resolve(args.candidate)
+        )
+        if output:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(result, indent=2))
+        return result
     if args.asset_operation == "prepare":
         return prepare(args.source, args.output, args.dimensions_m, up_axis=args.up_axis)
-    if args.asset_operation == "resolve":
-        return AffordCraftLibrary(args.index, args.root, args.manifest).resolve(args.candidate)
     return load_visual(args.source, up_axis=args.up_axis).report()
 
 

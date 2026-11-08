@@ -9,7 +9,8 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from arise.domain.contracts import Contract
-from arise.rsi.methods.config import MethodPin
+from arise.domain.evaluation import ReviewPolicy
+from arise.rsi.methods.config import MethodPin, MetricGuard
 from arise.runtime.config import resolve_document
 
 
@@ -54,10 +55,15 @@ class ResearchPolicy(Contract):
     final_test: bool = True
     review_images: bool = False
     review_cameras: tuple[str, ...] = ()
+    reviewer: ReviewPolicy | None = None
+    learn_experience: bool = True
     closed_route_behavior: Literal["stop", "change-hypothesis"] = "stop"
     final_capture_reserve_s: float = Field(default=0, ge=0, allow_inf_nan=False)
     captured_result_recovery_s: float = Field(default=900, gt=0, allow_inf_nan=False)
     search_limits: SearchLimits = Field(default_factory=SearchLimits)
+    continuous: bool = True
+    progress_components: dict[str, MetricGuard] | None = None
+    progress_minimum_gain: float = Field(default=0, ge=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def explicit_review_scope(self):
@@ -146,10 +152,12 @@ class LoopConfig(Contract):
     numerical_search: NumericalSearch | None = None
     background_admission: BackgroundAdmission | None = None
     visual_metrics: bool = False
+    remote_source_uploads: tuple[str, ...] = ()
     initialization_run: str | None = None
     preparation_runs: tuple[str, ...] = ()
     preparation_agents: tuple[str, ...] = ()
     source_preparation_event: int | None = None
+    execution_profiles: Path | None = None
 
     @model_validator(mode="after")
     def distinct_actuator_search(self):
@@ -191,6 +199,7 @@ def load_loop_config(path: Path, group: str) -> LoopConfig:
         "view_protocol",
         "development_access",
         "workflow",
+        "execution_profiles",
     ):
         if resolved.get(name) is not None:
             resolved[name] = (root / resolved[name]).resolve()

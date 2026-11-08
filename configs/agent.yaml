@@ -1,6 +1,6 @@
 executable: ${codex}
 model: gpt-6.1-sol
-effort: high
+effort: max
 timeout_s: 600
 max_turns: 96
 memory_gib: 24
@@ -8,5 +8,7 @@ session_turns: 12
 startup_timeout_s: 90
 idle_timeout_s: 180
 usage_mode: cumulative
-max_input_tokens: 3000000
-max_output_tokens: 120000
+max_input_tokens: 10000000
+max_output_tokens: 300000
+turn_reservation_input_tokens: 3000000
+turn_reservation_output_tokens: 64000

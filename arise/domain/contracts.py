@@ -230,8 +230,7 @@ class PhysicsSpec(Contract):
         if self.contact_stiffness_n_m is None and self.contact_damping_n_s_m is None:
             values.pop("contact_stiffness_n_m", None)
             values.pop("contact_damping_n_s_m", None)
-        for key in ("friction_combine_mode", "contact_offset_m",
-                    "max_depenetration_velocity_m_s"):
+        for key in ("friction_combine_mode", "contact_offset_m", "max_depenetration_velocity_m_s"):
             if getattr(self, key) is None:
                 values.pop(key, None)
         return values
@@ -347,6 +346,7 @@ class AssetSpec(Contract):
     parameters: dict[str, Finite] = Field(default_factory=dict)
     color_rgb: Vec3
     dynamic: bool
+    kinematic: bool = False
     enable_ccd: bool = Field(
         default=False,
         strict=True,
@@ -427,6 +427,8 @@ class AssetSpec(Contract):
             raise ValueError("color channels must be in [0, 1]")
         if self.dynamic and self.physics is None:
             raise ValueError("dynamic asset requires explicit physical parameters")
+        if self.kinematic and not self.dynamic:
+            raise ValueError("externally driven surfaces require a rigid contact body")
         if self.enable_ccd and not self.dynamic:
             raise ValueError("actor CCD requires a dynamic asset")
         if self.collision_cooking:
@@ -534,10 +536,25 @@ class AssetSpec(Contract):
         return self
 
 
+class ExternalMotion(Contract):
+    driver: Literal["linear_velocity", "angular_velocity"]
+    velocity: Vec3
+    start_s: Finite = Field(default=0, ge=0)
+    end_s: Finite | None = Field(default=None, gt=0)
+    provenance: Claim
+
+    @model_validator(mode="after")
+    def interval(self):
+        if self.end_s is not None and self.end_s <= self.start_s:
+            raise ValueError("external-motion interval must be ordered")
+        return self
+
+
 class InstanceSpec(Contract):
     name: str
     asset: str
     pose: Pose
+    motion: ExternalMotion | None = None
 
 
 class TaskSpec(Contract):
@@ -713,6 +730,7 @@ class SceneSpec(Contract):
     physics_dt_s: Finite = Field(default=0.004, gt=0)
     solver: PhysxSolverSpec = PhysxSolverSpec()
     render: RenderSpec | None = None
+    execution_profile: Literal["plant", "replay", "policy"] = "plant"
 
     @property
     def semantic_classes(self) -> tuple[str, ...]:
@@ -738,6 +756,13 @@ class SceneSpec(Contract):
             raise ValueError("task references an unknown object")
         if self.task.container and self.task.container not in names:
             raise ValueError("task references an unknown container")
+        definitions = {a.name: a for a in self.assets}
+        for instance in self.instances:
+            driven = definitions[instance.asset].kinematic
+            if driven != (instance.motion is not None):
+                raise ValueError("kinematic surfaces and declared external drivers must agree")
+            if driven and instance.name in self.task.objects:
+                raise ValueError("manipulated task objects must move through contact physics")
         background = self.render.neural_background if self.render else None
         if background:
             if background.world_frame != self.world_frame:
@@ -776,6 +801,63 @@ class SceneSpec(Contract):
                     "open-bucket contact skin exceeds 10 percent of solid wall thickness"
                 )
         return self
+
+
+class ReplayDrive(Contract):
+    stiffness: Finite = Field(gt=0)
+    damping: Finite = Field(ge=0)
+
+
+class ExecutionProfile(Contract):
+    name: Literal["replay", "policy"]
+    replay_source: Literal["wire", "state", "state-trajectory", "action"] | None = None
+    drives: dict[str, dict[str, ReplayDrive]] = Field(default_factory=dict)
+    provenance: Claim
+
+    @model_validator(mode="after")
+    def isolate_replay(self):
+        if self.name == "policy" and (self.replay_source is not None or self.drives):
+            raise ValueError("policy uses the declared plant; replay servo overrides are forbidden")
+        if self.name == "replay" and self.replay_source is None:
+            raise ValueError("replay must distinguish commands from measured-state diagnostics")
+        return self
+
+
+class ExecutionProfiles(Contract):
+    version: Literal["execution-profiles-1"] = "execution-profiles-1"
+    profiles: tuple[ExecutionProfile, ...]
+
+    @model_validator(mode="after")
+    def complete_names(self):
+        if sorted(p.name for p in self.profiles) != ["policy", "replay"]:
+            raise ValueError("declare exactly one replay and one policy execution profile")
+        return self
+
+
+def apply_execution_profile(scene: SceneSpec, profile: ExecutionProfile) -> SceneSpec:
+    if scene.execution_profile == "replay":
+        raise ValueError("select profiles from the shared plant, never a derived replay scene")
+    if set(profile.drives) - {r.name for r in scene.robots}:
+        raise ValueError("execution profile references unknown robots")
+    robots = []
+    for robot in scene.robots:
+        overrides = profile.drives.get(robot.name, {})
+        if set(overrides) - {g.name for g in robot.actuators}:
+            raise ValueError("execution profile references unknown actuator groups")
+        groups = tuple(
+            group.model_copy(
+                update={**overrides[group.name].model_dump(), "provenance": profile.provenance}
+            )
+            if group.name in overrides
+            else group
+            for group in robot.actuators
+        )
+        robots.append(robot.model_copy(update={"actuators": groups}))
+    return SceneSpec.model_validate(
+        scene.model_copy(
+            update={"robots": tuple(robots), "execution_profile": profile.name}
+        ).model_dump()
+    )
 
 
 class EvidenceBundle(Contract):

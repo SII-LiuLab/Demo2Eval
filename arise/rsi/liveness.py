@@ -116,6 +116,15 @@ class SearchWatchdog:
         else:
             self.state["unimproved_assessments"] += 1
 
+    def deferred(self, action, *, stage="acceptance"):
+        # A job which never executed tested no hypothesis. Time/turn limits still apply.
+        key = action_identity(action)
+        if action.kind == "assess":
+            key = hashlib.sha256(json.dumps([key, stage]).encode()).hexdigest()
+        row = self.state["actions"].get(key)
+        if row:
+            row["count"] = max(0, row["count"] - 1)
+
     def brief(self) -> dict:
         return {
             "unassessed_turns": self.state["unassessed_turns"],
