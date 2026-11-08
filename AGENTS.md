@@ -37,3 +37,7 @@ The host brief, admitted tools and frozen evaluation protocol define this run.
   acquired tools, environments and run outputs in ignored `workbench/`. Source uploads
   to additional remote services require the run's authorization. Preserve failures,
   source evidence and accepted parents; clean up only run-owned processes.
+- Before acquiring new source checkouts, models or dependencies, present their source,
+  version, purpose, estimated bytes, terms, installed-resource reuse and environment
+  impact, then obtain explicit approval. Prevent implicit first-run downloads. A declared
+  optional route is not an installed or validated capability.

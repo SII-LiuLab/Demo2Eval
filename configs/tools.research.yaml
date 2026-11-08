@@ -486,3 +486,22 @@ capabilities:
   - generated hidden content is a prior
   - requires case-admitted environment and 704x480 conditioning
   - local weights only; no implicit downloads
+- name: s2c-3d
+  source: https://github.com/yyyoungs/S2C-3D
+  license: upstream code MIT; Pi3, Difix and perceptual/model weight terms require separate review
+  version: candidate-unadmitted-1
+  kind: optional_background_refinement_candidate
+  executable: /configure/approved_s2c3d_python
+  enabled: false
+  gpu: true
+  configuration_error: candidate only; acquisition approval, pinned environment, managed adapter and metric GS conversion are absent
+  supports:
+  - proposed_scene_specific_adaptation_and_cross_view_refinement
+  limitations:
+  - upstream source revision and complete weight sizes are not yet pinned or admitted
+  - inputs are sparse permitted real views; reuse admitted metric cameras and dynamic/static masks rather than silently re-estimating them
+  - upstream final output phase3/gs/gs.pth needs explicit camera/gauge/covariance/SH conversion before shared-world rendering
+  - use existing bounded jobs and method development; disable upstream GUI and unmanaged stage launches
+  - source code alone does not establish complete masked losses, available weights or local inference quality
+  - published RTX4090 results are not verification on the current host
+  - no source, weight or dependency acquisition before an itemized approval; no implicit first-run downloads

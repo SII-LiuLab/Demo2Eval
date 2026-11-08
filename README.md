@@ -76,7 +76,7 @@ uv run --locked arise doctor --tools configs/tools.optional.yaml --probe
 | --- | --- |
 | Metric geometry and calibration | CAD, DA3, VGGT-Omega, source masks, camera/initialization fitting |
 | Foreground assets | AffordCraft retrieval, SAM 3D Objects, Blender refinement; optional Hunyuan fallback |
-| Background appearance | Selected fitting views, GPT Image generation/editing, observed-pixel restoration, 3DGUT/gsplat fitting, workspace partition and moving-camera coverage |
+| Background appearance | Selected fitting views, GPT Image generation/editing, observed-pixel restoration, FlashWorld initialization, 3DGUT/gsplat fitting, workspace partition and moving-camera coverage |
 | Execution alignment | Source command/feedback trajectories, bounded bilateral PD/friction/gravity identification, separate replay and policy profiles |
 | Native evidence | Isaac/RoboDojo execution, contact/readback audits, multi-view captures and AsyncSim deployment integration |
 | Evaluation | Regional/temporal visual diagnostics, scoped expert review, full layout replay and sparse frozen-policy trials |
@@ -84,6 +84,14 @@ uv run --locked arise doctor --tools configs/tools.optional.yaml --probe
 `configs/tools.research.yaml` lists native/model requirements. `configs/tools.optional.yaml`
 adds provider and retrieval routes whose paths must be configured explicitly. A declared
 tool or existing checkpoint does not establish successful inference or case acceptance.
+
+FlashWorld with real-observation-constrained 3DGUT fitting is a preferred background
+candidate. Agents may skip, combine or replace operations according to image, geometry,
+coverage and execution feedback. Prepared image padding updates the camera principal
+point; cropping and resizing must retain the corresponding calibration. FlashWorld can
+check the conditioning intrinsics against its first query camera. S2C-3D is listed as a
+disabled refinement candidate requiring an approved environment, adapter and local
+verification; it is not an installed tool or a required dependency.
 
 The image-generation adapter uses an isolated, traced Codex CLI with its native image tool
 when available; it does not borrow a desktop task's identity or credentials. A configured
@@ -99,6 +107,9 @@ LPIPS/AlexNet for perceptual evaluation; and LaMa, FlashWorld or Hunyuan when se
 SAM 3 segmentation and SAM 3D Objects are separate integrations. Registry source links and
 resource lists identify the relevant upstream projects. Keep access terms, revisions,
 hashes and acquired weights outside Git.
+Before acquiring new sources, weights or dependencies, obtain approval for an itemized
+source/version, purpose, estimated size, terms and environment impact. Prevent implicit
+first-run downloads; inspection of official documentation does not install a tool.
 
 ## Evidence and data boundaries
 

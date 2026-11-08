@@ -15,6 +15,12 @@ Consider interacting causes across layers rather than prescribing a fixed parame
   permitted initialization and one shared metric world for every camera.
 - Foreground shape, collision roles and materials; background Gaussian coverage, contamination,
   clutter and task-space support. Generated unseen surfaces remain priors.
+- For background quality, assess FlashWorld drafts plus real-view-constrained 3DGUT as a
+  preferred candidate, not a mandated sequence. Compare crop/outpaint intrinsics, top/wrist
+  motion coverage, full covariance cleanup, textured support meshes and depth composition.
+  Distinguish same-demo real supervision from generated/self-render consistency. Suggest
+  S2C-3D scene adaptation only as an unadmitted optional route; published RTX4090 results
+  do not establish local readiness. New acquisition needs an itemized approval first.
 - Continuous gripper transmission, signed units and command semantics; PD, gravity and damping
   response identification, actuation limits, contact, friction and mass/inertia uncertainty.
 - Camera, servo and inference clocks, action age, chunk boundaries and asynchronous consumption.

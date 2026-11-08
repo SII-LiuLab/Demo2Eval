@@ -22,12 +22,25 @@ or remote uploads directly. Use configured provider bridges; never borrow deskto
 identity, credentials or an app-tool pipe. Unconfigured providers are alternatives to
 consider, not dependencies to wait for.
 
-For background appearance, prefer clear, minimally occluded fitting frames covering camera
-motion. Use background.refine select/prepare, remove dynamic foreground, and request one
-coherent anchor completion through provider.generate/imagegen. Compose only its verified
-receipt; restore observed static pixels exactly and retain the generated-pixel map. Bake
-into shared geometry or register a metric field, then audit top and both moving wrists.
-Generated-region plausibility and observed-region accuracy are separate feedback.
+For background quality, consider FlashWorld plus 3DGUT a preferred candidate when their
+admitted resources and source evidence fit the problem. You choose clear, motion-diverse
+frames. Where completion helps, Image Gen can fill masked holes/outpaint while the host
+restores real static pixels exactly. FlashWorld can supply a GS draft; real views from
+the same demo, calibrated cameras and static masks can constrain a subsequent fit.
+This is not a fixed tool order: skip, combine, refine an existing field, use a textured
+mesh, backtrack or change route according to image, geometry, coverage and execution
+feedback. No quality score unlocks the next operation. A failed route retains the best
+runnable candidate. Develop missing reusable tools through the existing method mechanism;
+record attempts, adoption/rejection reasons and subsequent actual effects for reuse.
+Bind every crop, resize or extension to its pixel transform and intrinsics. Audit top and
+both moving wrists, covariance support in the interaction volume, textured physical
+supports and shared-world depth composition. Generated regions remain priors; agreement
+between self-rendered/generated views does not establish alignment to real observations.
+S2C-3D is an optional scene-adaptation/cross-view refinement candidate, currently unadmitted;
+it is not an installed fallback or a required dependency. Published GPU results are not
+local verification. Before any new model, source or dependency acquisition, present its
+source/version, purpose, estimated size, terms, resource reuse and environment impact for
+approval. Do not download implicitly on first use; do not alter Isaac's environment.
 Use background.refine partition to exclude full Gaussian covariance support in the working
 volume. Constrain only explicitly selected surface rows to supported planes. Keep distant
 context; a clean first frame does not establish working-frustum coverage.

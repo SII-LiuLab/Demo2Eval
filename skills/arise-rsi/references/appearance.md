@@ -1,6 +1,14 @@
 # Appearance in one shared world
 
-## Default completion and refinement route
+## Selectable background quality routes
+
+FlashWorld plus 3DGUT is a preferred quality candidate, not a fixed order, qualification
+ladder or dependency chain. The owner and expert reviewer select, skip, combine or reject
+operations from observed image/geometry/coverage and execution feedback. A useful existing
+field may need only real-view fitting or cleanup; a mesh may be the better supported route.
+Use the current review, method-development and experience records for missing capabilities,
+attempts, adoption/rejection reasons and downstream effects. Retain the best runnable parent
+when one route fails. The procedures below describe available choices, not a scheduler.
 
 Use `background.refine` with typed requests in `arise/reconstruction/background_refine.py`:
 `select`, `prepare`, `compose`, `partition`, `coverage`. Selection reports clarity,
@@ -18,6 +26,15 @@ not certify the rest of the room. Cleanup tests complete Gaussian covariance sup
 Plane projection needs explicitly selected surface rows, an evidenced plane and stated
 uncertainty. Distant radiance, native geometry and collisions keep separate ownership and
 receipts. Generated-area plausibility never counts as observed-area accuracy.
+
+`prepare.intrinsics` binds the input raster's calibration. Padding preserves focal lengths
+and shifts the principal point by the recorded pixel transform; absent K remains unknown.
+Upstream cropping/resizing must update K and retain its source-to-plate transform. Match
+FlashWorld's first query to the actual 704x480 conditioning raster, not to the uncropped
+source. Its optional `conditioning_intrinsics` checks this binding. Keep original demo RGB,
+camera/mask identities and static-pixel support for real-observation fitting. A resized
+provider output is normalized to the requested plate before observed pixels are restored;
+this does not calibrate a changed crop or recover unseen geometry.
 
 ## Backend roles and agent access
 
@@ -42,6 +59,21 @@ inputs and owned field outputs, then submit the scene that consumes those output
 An inherited field is an input prior, not a new generation or fitting round. For a
 three-camera study, trace conditioning images, fitting observations, textures and seed
 fields back to those three admitted streams; camera query trajectories may be synthetic.
+
+S2C-3D is an optional quality candidate for scene-specific repair-model adaptation and
+cross-view-consistent Gaussian refinement ([official implementation](https://github.com/yyyoungs/S2C-3D)).
+Inputs are sparse permitted real images; reuse our admitted metric cameras and masks via
+an explicit adapter rather than silently replacing them with Pi3 estimates. Upstream's
+`phase3/gs/gs.pth` needs a documented camera/gauge, covariance and SH conversion before
+using existing partition, coverage and native depth composition. Keep textured metric
+support/collision meshes in the interaction region. Audit mask use across every loss,
+disable GUI/unmanaged child stages, and run through existing bounded jobs and checkpoints.
+The catalogue entry is disabled: source pin, complete weight/dependency inventory, terms,
+conversion and local runtime/quality tests are not admitted. RTX4090 paper results are
+not verification on this host. No S2C-specific orchestrator or mandatory installation is
+introduced. Before acquiring any new source, model or dependency, obtain approval for an
+itemized source/version, purpose, estimated bytes, terms, installed-resource reuse and
+isolated-environment impact; unknown size/terms must stay unknown until reviewed.
 
 ## Prepare scene and observations
 

@@ -21,7 +21,7 @@ from PIL import Image
 from pydantic import Field
 
 from arise.adapters.models.flashworld import SOURCE_COMMIT, decode_scene
-from arise.domain.contracts import Contract
+from arise.domain.contracts import Contract, Finite
 
 
 class PriorRequest(Contract):
@@ -36,9 +36,31 @@ class PriorRequest(Contract):
     seed: int = Field(ge=0, lt=2**32, strict=True)
     text_cache: Path | None = None
     text_receipt: Path | None = None
+    conditioning_intrinsics: tuple[Finite, Finite, Finite, Finite] | None = None
+
+
+def validate_conditioning(image_shape, query, intrinsics=None):
+    """The first query is the conditioning view, in the prepared raster's pixel gauge."""
+    if (
+        image_shape != (480, 704, 3)
+        or query.shape != (24, 11)
+        or not np.isfinite(query).all()
+        or not np.allclose(np.linalg.norm(query[:, :4], axis=1), 1, atol=1e-5)
+        or np.any(query[:, 7:9] <= 0)
+    ):
+        raise ValueError("official prior needs explicit 704x480 RGB and 24 valid camera rows")
+    if intrinsics is not None:
+        expected = np.asarray(intrinsics, dtype=float)
+        if (
+            not np.isfinite(expected).all()
+            or np.any(expected[:2] <= 0)
+            or not np.allclose(query[0, 7:] * [704, 480, 704, 480], expected, rtol=1e-5, atol=1e-5)
+        ):
+            raise ValueError("conditioning intrinsics differ from the prepared raster/first query")
 
 
 def run(environment: Path, request: Path, output: Path, phase: str):
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_DATASETS_OFFLINE="1")
     settings = json.loads(environment.read_text())
     spec = PriorRequest.model_validate(json.loads(request.read_text()))
     proposal = json.loads(Path(settings["proposal"]).read_text())
@@ -76,16 +98,7 @@ def run(environment: Path, request: Path, output: Path, phase: str):
             image = np.asarray(Image.open(spec.image).convert("RGB"))
             with np.load(spec.camera_path, allow_pickle=False) as packet:
                 query = packet["query_rows"].copy()
-            if (
-                image.shape != (480, 704, 3)
-                or query.shape != (24, 11)
-                or not np.isfinite(query).all()
-                or not np.allclose(np.linalg.norm(query[:, :4], axis=1), 1, atol=1e-5)
-                or np.any(query[:, 7:9] <= 0)
-            ):
-                raise ValueError(
-                    "official prior needs explicit 704x480 RGB and 24 valid camera rows"
-                )
+            validate_conditioning(image.shape, query, spec.conditioning_intrinsics)
             if spec.text_cache is None or spec.text_receipt is None:
                 raise ValueError("field generation needs a completed, matching local text cache")
             receipt = json.loads(spec.text_receipt.read_text())

@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 from pydantic import Field
 
-from arise.domain.contracts import Contract, Pose, SceneSpec, read_contract
+from arise.domain.contracts import Contract, Finite, Pose, SceneSpec, read_contract
 from arise.runtime.provenance import digest
 
 
@@ -27,6 +27,7 @@ class Plate(Contract):
     padding_px: int = Field(default=0, ge=0, le=128)
     source_identity: str = Field(min_length=8)
     world_frame: str = Field(min_length=1)
+    intrinsics: tuple[Finite, Finite, Finite, Finite] | None = None
 
 
 class Compose(Contract):
@@ -134,6 +135,8 @@ def prepare(spec, output):
         raise ValueError("removal mask must match the source image")
     h, w = remove.shape
     p = spec.padding_px
+    if spec.intrinsics is not None and min(spec.intrinsics[:2]) <= 0:
+        raise ValueError("plate intrinsics need positive focal lengths")
     if p > min(h, w) * 0.2:
         raise ValueError("outpaint is limited to 20 percent per image edge")
     canvas = np.full((h + 2 * p, w + 2 * p, 3), 255, np.uint8)
@@ -174,6 +177,18 @@ def prepare(spec, output):
         "request": str(output / "generation.yaml"),
         "request_sha256": digest(output / "generation.yaml"),
         "pixel_transform": [[1, 0, p], [0, 1, p]],
+        "source_resolution": [w, h],
+        "source_intrinsics": list(spec.intrinsics) if spec.intrinsics is not None else None,
+        "intrinsics": [
+            spec.intrinsics[0],
+            spec.intrinsics[1],
+            spec.intrinsics[2] + p,
+            spec.intrinsics[3] + p,
+        ]
+        if spec.intrinsics is not None
+        else None,
+        "camera_scope": "padding translation only; upstream crops/resizes must already "
+        "be reflected in supplied intrinsics. Missing calibration stays unknown.",
         "scope": "one anchor plate; register/bake into shared geometry before using in other "
         "views; prior map separate from collisions",
     }
