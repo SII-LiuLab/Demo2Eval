@@ -5,5 +5,5 @@ baseline: methods/source-m0/package.yaml
 prompt: ../arise/rsi/prompts/method-development.txt
 fitting_inputs: []
 max_attempts: 4
-wall_seconds: 1800
+wall_seconds: 43200
 rejected_route_behavior: change-hypothesis

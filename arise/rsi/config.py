@@ -38,24 +38,31 @@ class Method(Contract):
 class SearchLimits(Contract):
     """Bound scientific nonprogress independently of process/transport liveness."""
 
-    max_unassessed_turns: int = Field(default=12, ge=2, le=128)
-    max_unassessed_seconds: float = Field(default=900, gt=0, allow_inf_nan=False)
-    max_unimproved_assessments: int = Field(default=4, ge=2, le=32)
+    max_unassessed_turns: int = Field(default=32, ge=2, le=128)
+    max_unassessed_seconds: float = Field(default=10800, gt=0, allow_inf_nan=False)
+    max_unimproved_assessments: int = Field(default=12, ge=2, le=32)
     max_repeated_actions: int = Field(default=2, ge=1, le=8)
+    max_evidence_branches: int = Field(default=2, ge=0, le=4)
+    evidence_branch_turns: int = Field(default=8, ge=2, le=16)
+    evidence_branch_assessments: int = Field(default=2, ge=1, le=4)
 
 
 class ResearchPolicy(Contract):
     version: Literal["research-policy-1"] = "research-policy-1"
     role: Literal["runtime", "development"] = "runtime"
-    wall_seconds: float = Field(default=2880, gt=0, allow_inf_nan=False)
+    wall_seconds: float = Field(default=43200, gt=0, allow_inf_nan=False)
+    session_mode: Literal["persistent", "action"] = "persistent"
+    protocol_error_limit: int = Field(default=2, ge=2, le=32)
     minimum_effective_iterations: int = Field(default=6, ge=1)
     require_iteration_intent: bool = True
     reward: Path = Path("configs/protocols/reward.yaml")
     method: MethodPin | None = None
+    capability_pins: dict[str, MethodPin] = Field(default_factory=dict)
     final_test: bool = True
     review_images: bool = False
     review_cameras: tuple[str, ...] = ()
     reviewer: ReviewPolicy | None = None
+    review_mode: Literal["blocking", "async"] = "blocking"
     learn_experience: bool = True
     closed_route_behavior: Literal["stop", "change-hypothesis"] = "stop"
     final_capture_reserve_s: float = Field(default=0, ge=0, allow_inf_nan=False)
@@ -64,6 +71,7 @@ class ResearchPolicy(Contract):
     continuous: bool = True
     progress_components: dict[str, MetricGuard] | None = None
     progress_minimum_gain: float = Field(default=0, ge=0, allow_inf_nan=False)
+    review_after_failed_assessments: int = Field(default=2, ge=0, le=8)
 
     @model_validator(mode="after")
     def explicit_review_scope(self):
@@ -131,6 +139,7 @@ class LoopConfig(Contract):
     regions: dict[str, str] = Field(default_factory=dict)
     region_roles: dict[str, Literal["foreground", "background"]] = Field(default_factory=dict)
     resources: dict[str, Path] = Field(default_factory=dict)
+    capability_development: dict[str, Path] = Field(default_factory=dict)
     method_inputs: tuple[Path, ...] = ()
     appearance_audits: dict[str, Path] = Field(default_factory=dict)
     catalogs: dict[str, Path] = Field(default_factory=dict)
@@ -142,6 +151,7 @@ class LoopConfig(Contract):
     workflow: Path | None = None
     selection_mode: Literal["independent-episodes", "fitting-only"] = "independent-episodes"
     initialization_recipes: dict[str, Path] = Field(default_factory=dict)
+    unavailable_initializations: dict[str, str] = Field(default_factory=dict)
     methods: tuple[Method, ...] = ()
     max_trials: int = Field(default=12, ge=1, le=64)
     initializer: str = "arise.rsi.evaluation:recorded_initial_state"
@@ -156,8 +166,10 @@ class LoopConfig(Contract):
     initialization_run: str | None = None
     preparation_runs: tuple[str, ...] = ()
     preparation_agents: tuple[str, ...] = ()
+    source_owner: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     source_preparation_event: int | None = None
     execution_profiles: Path | None = None
+    initial_joint_tolerance_rad: float = Field(default=1e-6, ge=0, le=0.02, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def distinct_actuator_search(self):
@@ -178,10 +190,14 @@ class LoopConfig(Contract):
 
 def load_loop_config(path: Path, group: str) -> LoopConfig:
     path = path.resolve()
-    root = next((p for p in path.parents if (p / "pyproject.toml").is_file()), None)
-    if root is None:
-        raise ValueError("a harness must belong to a project containing pyproject.toml")
     data, _ = resolve_document(path)
+    root = (
+        Path(data["project_root"]).resolve()
+        if data.get("project_root")
+        else next((p for p in path.parents if (p / "pyproject.toml").is_file()), None)
+    )
+    if root is None or not (root / "pyproject.toml").is_file():
+        raise ValueError("declare a source checkout project_root containing pyproject.toml")
     if group not in data["groups"]:
         raise ValueError("requested group is absent from the harness")
     resolved = {**data["runtime"], **data["groups"][group], "group": group}
@@ -205,6 +221,7 @@ def load_loop_config(path: Path, group: str) -> LoopConfig:
             resolved[name] = (root / resolved[name]).resolve()
     for name in (
         "resources",
+        "capability_development",
         "appearance_audits",
         "catalogs",
         "initial_states",

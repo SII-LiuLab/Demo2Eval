@@ -10,8 +10,8 @@ reconstruction. Data integrity, causal policy inputs and finite resource ownersh
 still apply to both modes.
 
 For a formal study, run `arise study check --config SELECTED_STUDY` on the actual
-selected config. No historical case or solved scene is bundled with this runtime.
-Missing source restrictions, independent episode states, camera
+selected config. Historical study fixtures are not included in this runtime distribution
+and are not the current experiment. Missing source restrictions, independent episode states, camera
 references or a reviewed suite stop formal admission before model turns. Retained best
 scenes in bundle.yaml are regression references, not source-only starting assets.
 Run arise rsi --config CASE_HARNESS --group GROUP --experiment NAME.
@@ -136,9 +136,10 @@ Explicitly authorized image attachments are staged and recorded; no implicit dis
 upload. Enable review_images with an explicit review_cameras inventory before source RGB
 review. The host supplies original fitting frames and owned candidate previews, records
 delivery, and requires source review before assessment. Holdout images remain host-only.
-Managed recording inspection delivers frame-zero previews only; its other local decode
-checks do not grant image access. Additional source views/times need the admitted fitting
-observation inventory. Check actual delivered frame identities before claiming blind checks.
+Managed recording inspection defaults to frame zero. times_s requests manipulation
+moments from the same admitted fitting source and records exact frame/clock identities.
+include_trajectory exports original measured values and clocks as owned fitting data,
+never policy observations. Check delivered identities before claiming blind checks.
 Local tools can inspect raw recordings and return concise fitting diagnostics.
 Use native CLI resume with the recorded session ID, never --last. Usage totals and turn
 deltas persist. The controller lock covers model turns and intervening tools.
@@ -154,9 +155,10 @@ Correct reference identity/visibility at a declared common version boundary and 
 both methods. Do not move a correct model to explain a wrong label or call reference
 curation a learned method gain. Host check images never enter the fitting agent packet.
 
-The priority is multiframe rig calibration -> minimal foreground/contact geometry ->
-complete task success -> background refinement -> foreground appearance. An initial-mask
-gate is only coarse localization. Use separated source times and actual robot/CAD
+Develop rig/contact structure and appearance together. Establish an early background draft,
+then refine the most consequential discrepancy; a failed task does not postpone background
+or foreground appearance indefinitely. An initial-mask gate is only coarse localization.
+Use separated source times and actual robot/CAD
 observations before treating a rig as calibrated. Missing observations should trigger
 evidence preparation, rather than blind wall/friction fitting or repeated video.
 Keep a completed native verdict when later image scoring fails. Physics RGB diagnosis
@@ -297,12 +299,9 @@ the CLI's schema subset. Fixed tuples use items-based arrays with retained lengt
 the host still validates full positional types. A transport/schema rejection is an
 infrastructure failure, not an evaluated scene candidate.
 
-A source/tool preflight verifies source identity, a named host operation and resumed
-feedback. It does not establish reconstruction quality. Keep the exact archived-method
-execution and source identities in the receipt; stop when the declared preflight is complete.
-An optional --native-harness with explicit recordings, recording_bindings, robot asset and
-contact_subjects also checks native.inspect. Its host allowlist admits inspection only;
-it cannot assess scenes or turn a completed process into a successful reconstruction.
+Source/tool protocol verification establishes only its declared source and tool
+milestones. It does not count as a reconstruction round or certify native task success.
+Keep inspection-only host scopes separate from scene assessment.
 
 Use per-case recordings and recording_bindings for HDF episodes. Preserve the actual file
 identity instead of selecting a task from an ambiguous parent directory. Frozen cases include
@@ -333,8 +332,9 @@ fitting batches, with final testing reserved for the last frozen method. Infrast
 interruptions resume the same sessions and original clocks. Do not invent alias trials.
 Use research-policy `closed_route_behavior: change-hypothesis` and development
 `rejected_route_behavior: change-hypothesis` to keep searching after two failed validations;
-the old default is `stop`. The host can configure 3600s scene wall / 1200s full-capture reserve
-and development `max_attempts: 8`, `wall_seconds: 43200`. Respect cumulative host accounting.
+the old default is `stop`. Current campaigns reserve a 43200s scene wall with 14400s CLI
+leases and a 1800s full-capture reserve; development uses `max_attempts: 8`,
+`wall_seconds: 43200`. Authorized GPU/token accounting never reduces elapsed costs.
 
 The existing `resources.input_geometry_method` plus `method_inputs` can carry a frozen
 source-only payload. Include explicit scene and initial-state paths, embodiment/robot model
@@ -346,7 +346,7 @@ geometry implementation returning scene, initial_state and diagnostics, not just
 
 CLI `workspace` accepts an existing absolute directory for human-directed development;
 reconstruction sessions remain confined to their proposal workspace, and resume preserves
-exact scope. `max_turns` accepts up to 128 with gpt-6.1-sol and unchanged permission controls.
+exact scope. `max_turns` accepts up to 512 with gpt-6.1-sol and unchanged permission controls.
 Background admission may list `additional_backends` alongside the legacy single `backend`;
 all alternatives retain the same physical/visual surface ownership boundary.
 
@@ -391,12 +391,33 @@ acceptance. No model install, remote upload or mandatory completion step is intr
 
 ## Optional expert challenge
 
-The runtime profile admits at most two 60-second expert calls per scene. Request one
+The runtime profile admits at most six 7200-second expert calls per scene, within the
+original scene deadline. It attaches matched source/native previews when available and
+requests an integrated expert assessment, ranked repairs and a falsifiable test. Request one
 with `kind: review` for cross-layer ambiguity, incomplete behavioral support for a local
 metric gain, or a reusable method question. The host supplies fitting-only evidence,
 current allowed previews, exact versions, failed routes and charged costs. Identical
 requests reuse their recorded result, including failures. A failed or declined review
 leaves the parent and other actions available.
+
+The expert is an exploratory lead engineer, not only a replay auditor. Its pinned
+catalog exposes the same admitted asset, Blender, model, appearance and diagnostic
+operations through the existing host/Runner. Campaigns use `configs/tools.yaml`, which
+merges installed research and optional resources; an unavailable entry does not authorize
+acquisition. For managed operations, submit
+`{"operation":"tool","tool":{"name":"asset.library","arguments":{"category":"Bottle"}}}`
+through the review's scene channel. Scene operations can omit `source` to use the bound
+current authored scene. Alternatives stay review-owned and preserve the task/reset/hardware.
+Asset/CPU exploration does not consume the four native-probe allowance. GPU probes defer
+when busy, retaining their costs and the original review/experiment deadlines.
+
+Use a decisive probe or owned prototype when it resolves uncertainty. Reconcile the last
+prediction against measured results; change a disproved representation or route, preserve
+working contacts, and refine useful visual/background fronts without waiting for perfect
+replay. Library labels are shortlist metadata, not functional matches: inspect actual
+images/geometry before adoption. Expert outputs and failures enter the fitting graph with
+versioned artifacts. Copy useful prototypes into the scene owner's workspace before
+adoption; subsequent assessment and cross-source method comparison still establish benefit.
 
 A later action may attach `review_decision` with `review_id`, `adopt`/`reject`/`partial`
 and a reason. Decisions, action receipts, fitting observations and advisory experience
@@ -404,3 +425,20 @@ are linked separately; none proves advice-specific benefit. Accepted method ques
 enter the existing opportunity queue. New method archives snapshot allowed experience.
 `learn_experience` is independent of final-test execution: frozen batches disable live
 cross-scene experience even when a separate host performs independent evaluation.
+
+
+## Demonstration replay and plant response
+
+For the explicitly selected measured-demo contract, R tracks original measured arm
+trajectories with physical servos and the declared original gripper stream. No body or
+joint pose is injected after reset. Record target_sources and preserve all old wire
+failures. This replay demonstrates geometric/contact compatibility, not original wire
+response or policy SR. C uses recorded commands and independently identified dynamics;
+P uses the real policy deployment. Do not make plant identification a replay prerequisite.
+
+Wire-to-feedback control.fit belongs to target_profile=plant when R is measured-demo.
+Accurate measured tracking plus failed contact redirects diagnosis toward source
+registration and functional geometry. moving-pickup-2 verifies unchanged stability
+thresholds in the active gripper frame; legacy v1 world-stability verdicts stay frozen.
+A protocol correction requires explicit versioning and remeasurement, never relabeling
+a prior failed run or counting a cross-protocol difference as method benefit.

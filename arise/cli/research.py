@@ -35,8 +35,8 @@ def add_parser(sub):
     components.add_argument("--output", type=Path, required=True)
     components.add_argument("--wall-seconds", type=float, default=1800)
     components.add_argument("--fitting-image", type=Path, action="append", default=[])
-    components.add_argument("--max-codex-input-tokens", type=int, default=6_000_000)
-    components.add_argument("--max-codex-output-tokens", type=int, default=150_000)
+    components.add_argument("--max-codex-input-tokens", type=int)
+    components.add_argument("--max-codex-output-tokens", type=int)
     stage = operations.add_parser("stage-views")
     stage.add_argument("--source", type=Path, required=True)
     stage.add_argument("--output", type=Path, required=True)
@@ -153,10 +153,10 @@ def dispatch(args):
 def configure_component_budget(
     workbench: Path,
     *,
-    max_codex_input_tokens: int = 6_000_000,
-    max_codex_output_tokens: int = 150_000,
+    max_codex_input_tokens: int | None = None,
+    max_codex_output_tokens: int | None = None,
 ) -> dict:
-    """Set finite shared CLI caps once; preserve all existing finite campaign ceilings."""
+    """Set only explicitly requested caps; an uncapped campaign stays accounting-only."""
     from arise.runtime.jobs import RunBudget
     from arise.runtime.process import control_lock
 
@@ -164,6 +164,7 @@ def configure_component_budget(
         "max_codex_input_tokens": max_codex_input_tokens,
         "max_codex_output_tokens": max_codex_output_tokens,
     }
+    requested = {key: value for key, value in requested.items() if value is not None}
     if any(type(value) is not int or value < 0 for value in requested.values()):
         raise ValueError("shared token ceilings require finite nonnegative integers")
     workbench = workbench.resolve()
@@ -198,8 +199,8 @@ def configure_component_development(
     scene_policy: Path,
     wall_seconds: float = 1800,
     fitting_images: tuple[Path, ...] = (),
-    max_codex_input_tokens: int = 6_000_000,
-    max_codex_output_tokens: int = 150_000,
+    max_codex_input_tokens: int | None = None,
+    max_codex_output_tokens: int | None = None,
 ) -> dict:
     """Bind a prepared-scene M0 and protected native comparison to explicit local sources.
 

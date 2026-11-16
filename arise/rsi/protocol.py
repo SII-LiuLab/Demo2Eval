@@ -17,10 +17,13 @@ from arise.runtime.jobs import JobSpec
 class IterationIntent(Contract):
     parent_candidate: str | None = None
     defect: str = Field(min_length=8)
-    hypotheses: tuple[str, ...] = Field(min_length=2, max_length=4)
+    hypotheses: tuple[str, ...] = Field(min_length=1, max_length=4)
     change: str = Field(min_length=8)
     expected_effect: str = Field(min_length=8)
     next_step: str = Field(min_length=8)
+    first_divergence: str | None = None
+    working_prefix: tuple[str, ...] = ()
+    ruled_out: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def competing_hypotheses(self):
@@ -160,7 +163,7 @@ def structured_request_schema(
     fields = schema["properties"]
     operations = []
     extras = {
-        "tool": {"tool": {"$ref": "#/$defs/ToolCall"}},
+        "tool": {"tool": {"$ref": "#/$defs/ToolCall"}, "iteration": fields["iteration"]},
         "assess": {
             "scene": {"type": "string"},
             "initial_state": fields["initial_state"],
@@ -210,7 +213,8 @@ def structured_request_schema(
 def decode_action(text: str, *, structured: bool = False) -> ResearchAction:
     payload = json.loads(text)
     if structured:
-        if not isinstance(payload, dict) or set(payload) != {"action"}:
+        if isinstance(payload, dict) and set(payload) == {"action"}:
+            payload = payload["action"]
+        elif not isinstance(payload, dict) or "kind" not in payload:
             raise ValueError("structured requests contain exactly one action object")
-        payload = payload["action"]
     return ResearchAction.model_validate(payload)

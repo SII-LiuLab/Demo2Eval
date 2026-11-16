@@ -67,7 +67,7 @@ capabilities:
 - name: 3dgut
   source: https://github.com/nv-tlabs/3dgrut
   license: Apache-2.0 upstream code; external resources retain their own terms
-  version: official-e6f4552b408af020a96de09ab5757f9b57430aaa/arise-fit-1
+  version: official-e6f4552b408af020a96de09ab5757f9b57430aaa/arise-fit-2-isolated-runtime
   kind: static_background
   executable: ${perception_python}
   modules:

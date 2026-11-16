@@ -1,0 +1,62 @@
+Small source draft (YAML): all positions are metres, rotations xyzw, camera axes OpenCV.
+Numbers below are TYPES/placeholders to replace from the selected images, not a solved scene.
+
+world_frame: a named shared Z-up world
+robots:
+- {name: left, pose: {position_m: [x,y,z], quaternion_xyzw: [qx,qy,qz,qw]}}
+- {name: right, pose: ...}
+sensors:
+- {name: top, motion: fixed, intrinsics: [fx,fy,cx,cy], pose: ...}
+- {name: left, intrinsics: [fx,fy,cx,cy]}   # nominal wrist mount filled by helper
+- {name: right, intrinsics: [fx,fy,cx,cy]}
+assets:
+- name: an_asset
+  shape: box|cylinder|bottle|bucket|coin_bin|mesh
+  dimensions_m: [x,y,z]
+  color_rgb: [r,g,b]                     # 0..1
+  dynamic: true|false
+  physics: {mass_kg: estimate, friction_static: estimate,
+            friction_dynamic: estimate, restitution: estimate} # needed for dynamics
+instances:
+- {name: object_name, asset: an_asset, pose: ...}
+task:
+  name: task name
+  objects: [independent task bodies]
+  container: receptacle instance or null # contain/extract only
+  active_robot: arm name                # pickup/press only
+  timeout_s: longer than this demo
+  target_point_m: parent-local target   # press only
+  press_joints: [declared joint names]  # physical press only
+joints:                                # real observed internal mechanisms only
+- name: button_slide
+  parent: timer
+  child: cap
+  parent_frame: parent-local rest pose
+  axis: Z
+  limits_m: [negative_compression, 0]
+  stiffness: uncertain spring N/m
+  damping: uncertain N*s/m
+  max_force_n: uncertain spring force bound
+  provenance: {kind: estimated, source: this demo, note: physical prior}
+source_evidence:
+  objects:
+    object_name:
+      semantic_class: task class
+      observations:
+        top: {bbox_xyxy: [x0,y0,x1,y1] or null, polygon_xy: [[x,y],...], visibility: visible|partial|occluded, note: basis}
+        left: ...
+        right: ...
+  static_polygons: # Per camera: annotated records, or coordinate-only polygons.
+    top: [{semantic_class: table, polygon_xy: [[x1, y1], [x2, y2], [x3, y3]], note: visible support}]
+    left: []
+    right: []
+  source_outcome: {status: success|failed|unknown, basis: observed source response}
+
+The helper fills kind/predicate/numeric goal, original robot reset, arm hardware and solver.
+For an externally driven support, asset needs dynamic:true, kinematic:true and instance
+motion:{driver: linear_velocity|angular_velocity|surface_velocity, velocity:[vx,vy,vz],
+start_s: ..., provenance: ...}. A conveyor normally uses surface_velocity: its support
+actor remains fixed and carries objects through friction. Rotating rigid disks use
+angular_velocity. Task bodies themselves are contact-driven, never attached to a robot.
+Use named source-supported dimensions/poses and uncertainty. Do not replace a required
+open cavity with a solid box. Source preparation should remain small; native owner refines.

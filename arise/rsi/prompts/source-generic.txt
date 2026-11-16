@@ -1,0 +1,12 @@
+Write a small SceneSpec draft.yaml in the owned workspace, then run input.json's
+seed_builder. Start from this fitting demo's actual images; no other scene/layout.
+The draft declares one metric world_frame, robots with the exact declared names and
+source-estimated base poses, sensors with the declared names and estimated optical
+parameters, assets, instances and the exact required_task. Use ordinary supported
+primitives or owned source-supported meshes; expose uncertain geometry and contact priors.
+robot_priors, camera_priors and physics_prior provide explicit hardware/sensor defaults.
+Do not assume a robot brand, number of arms/joints, or camera names. The builder inserts
+the original measured reset. Add source_evidence.objects with per-camera frame-zero
+support/occlusion and source_outcome with status, basis and confidence when justified.
+The seed is provisional. Obtain full native R in the continuing conversation before
+elaborate fitting; preserve the first physical divergence and working prefix for repair.

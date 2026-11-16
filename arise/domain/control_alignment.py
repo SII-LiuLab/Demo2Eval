@@ -47,6 +47,52 @@ class ControlParameter(Contract):
         return self
 
 
+class ControlFitArguments(Contract):
+    source: Path | None = None
+    fit_window_s: tuple[Finite, Finite] | None = None
+    check_window_s: tuple[Finite, Finite] | None = None
+    basis: str = Field(default="", max_length=1500)
+    evaluations: int = Field(default=16, ge=8, le=64)
+    target_profile: Literal["plant", "replay"] = "plant"
+    robots: tuple[str, ...] = Field(
+        default=(),
+        description="Select recorded robots whose response parameters may change; empty "
+        "keeps the admitted shared fit. Source commands/telemetry remain unchanged.",
+    )
+    actuators: tuple[str, ...] = ()
+    objective_joints: tuple[str, ...] = Field(
+        default=(),
+        description="Qualified source robot/joint names for the fitting loss. "
+        "All telemetry, commands and per-joint diagnostics are retained.",
+    )
+    require_each_objective_improve: bool = False
+
+    @model_validator(mode="after")
+    def explicit_windows(self):
+        if self.require_each_objective_improve and not self.objective_joints:
+            raise ValueError("per-channel improvement needs explicit source objective joints")
+        if len(set(self.robots)) != len(self.robots) or any(not n.strip() for n in self.robots):
+            raise ValueError("response robot selection must contain unique names")
+        if self.robots and self.source is None:
+            raise ValueError("selected response robots require an owned source")
+        for names in (self.actuators, self.objective_joints):
+            if len(set(names)) != len(names) or any(not n.strip() for n in names):
+                raise ValueError("response selections need unique nonempty names")
+        if (self.actuators or self.objective_joints) and self.source is None:
+            raise ValueError("response selections require an owned source")
+        if self.target_profile == "replay" and self.source is None:
+            raise ValueError(
+                "R response fitting needs an owned source and explicit fit/check windows"
+            )
+        if self.source is not None and (
+            self.fit_window_s is None or self.check_window_s is None or len(self.basis) < 8
+        ):
+            raise ValueError(
+                "owned source fitting needs two non-contact windows and a source basis"
+            )
+        return self
+
+
 def read_alignment(path: Path):
     import yaml
 
@@ -98,10 +144,18 @@ class ControlAlignment(Contract):
     loss_clock: Literal["sample_mean", "elapsed_time"] = "elapsed_time"
     prior_weight: Finite = Field(default=0.02, ge=0)
     pair_weight: Finite = Field(default=0.02, ge=0)
+    objective_joints: tuple[str, ...] = ()
+    require_each_objective_improve: bool = False
     timeout_s: Finite = Field(default=3600, gt=0)
 
     @model_validator(mode="after")
     def identifiable_domain(self):
+        if self.require_each_objective_improve and not self.objective_joints:
+            raise ValueError("per-channel improvement needs explicit source objective joints")
+        if len(set(self.objective_joints)) != len(self.objective_joints) or any(
+            len(name.split("/")) != 2 or not all(name.split("/")) for name in self.objective_joints
+        ):
+            raise ValueError("control objective needs unique qualified source channels")
         if len({p.name for p in self.parameters}) != len(self.parameters):
             raise ValueError("optimization parameter identities must be unique")
         if len({e.name for e in self.episodes}) != len(self.episodes):

@@ -116,6 +116,13 @@ def contact_summary(trace, limit: int = 6) -> list[dict]:
                     "other": str(target),
                     "penetration_max_m": float(pair[depth_index, 3]),
                     "penetration_time_s": float(times[depth_index]),
+                    "penetration_p95_m": float(np.quantile(pair[active, 3], 0.95)),
+                    "contact_samples": int(active.sum()),
+                    "penetrating_samples": int((pair[:, 3] > 0).sum()),
+                    "depth_duration_s": {
+                        str(depth): float(np.diff(np.r_[0, times])[pair[:, 3] > depth].sum())
+                        for depth in (0.0001, 0.0005, 0.001)
+                    },
                     "normal_force_max_N": float(forces[force_index]),
                     "force_time_s": float(times[force_index]),
                     "interval_count": len(spans),
@@ -143,6 +150,8 @@ def camera_image_diagnostics(packet: Path, cameras: tuple[str, ...]) -> dict:
             flags = []
             if black > 0.99:
                 flags.append("nearly_black_view")
+            elif black > 0.2:
+                flags.append("substantial_black_region_check_source_occlusion_mount_and_clipping")
             if fractions.get("robot", 0) > 0.99:
                 flags.append("robot_covers_view_check_mount_and_clipping")
             result[name] = {
@@ -153,6 +162,73 @@ def camera_image_diagnostics(packet: Path, cameras: tuple[str, ...]) -> dict:
                 "flags": flags,
                 "scope": "native visibility diagnostic; no real-camera calibration acceptance",
             }
+    return result
+
+
+def execution_io(scene: SceneSpec, trace) -> dict:
+    """Read-only wiring/tracking facts; contact or tracking errors are not causal labels."""
+    from arise.adapters.robots.description import describe
+    from arise.adapters.robots.gripper import gripper_adapter
+    from arise.simulation.predicates import trajectory_rmse
+
+    needed = {"time_s", "joint_rad", "command_joint_rad", "applied_joint_target_rad"}
+    if not needed <= set(trace):
+        return {"available": False, "reason": "command/native readback arrays not recorded"}
+    times = trace["time_s"]
+    requested, applied, measured = (
+        trace[key] for key in ("command_joint_rad", "applied_joint_target_rad", "joint_rad")
+    )
+    if requested.shape != applied.shape or requested.shape != measured.shape:
+        raise ValueError("command/applied/readback channel dimensions differ")
+    result = {
+        "available": True,
+        "requested_to_applied_joint_max_rad": float(np.max(np.abs(requested - applied))),
+        "joint_target_readback_rmse_rad": trajectory_rmse(times, applied, measured).tolist(),
+        "scope": "recorded command binding and execution deviation; "
+        "no fitted parameters or causal verdict",
+    }
+    keys = {"robot_names", "gripper_position_si", "gripper_limits_si", "command_gripper_normalized"}
+    if not keys <= set(trace):
+        result["grippers"] = {"available": False, "reason": "finger trace not recorded"}
+        return result
+    robots = {r.name: r for r in scene.robots}
+    names = list(map(str, trace["robot_names"]))
+    if set(names) != set(robots):
+        raise ValueError("native robot readback identities differ from scene")
+    grippers = {}
+    for i, name in enumerate(names):
+        try:
+            description = describe(robots[name])
+            if "gripper_joint_names" in trace:
+                joints = list(map(str, trace["gripper_joint_names"][i]))
+            elif (
+                not any(f.curve for f in description.fingers)
+                and len({(f.closed, f.open) for f in description.fingers}) == 1
+            ):
+                # Legacy symmetric affine fingers have order-independent opening arithmetic.
+                joints = [f.joint for f in description.fingers]
+            else:
+                grippers[name] = {"available": False, "reason": "finger order not recorded"}
+                continue
+            actual = gripper_adapter(description).measured(
+                joints, trace["gripper_position_si"][:, i], trace["gripper_limits_si"][i]
+            )
+            target = trace["command_gripper_normalized"][:, i]
+            early = times <= times[0] + 1
+            grippers[name] = {
+                "available": True,
+                "initial_target": float(target[0]),
+                "initial_readback": float(actual[0]),
+                "target_readback_rmse": float(trajectory_rmse(times, target, actual)),
+                "first_second_target_error_max": float(
+                    np.max(np.abs(target[early] - actual[early]))
+                ),
+                "interpretation": "requested-target tracking, not source-real agreement; "
+                "contact, reset/geometry and controller response remain competing causes",
+            }
+        except (ValueError, OSError, KeyError) as error:
+            grippers[name] = {"available": False, "reason": str(error)}
+    result["grippers"] = grippers
     return result
 
 
@@ -200,6 +276,32 @@ def diagnose(
     if tracking.shape != (len(times), len(channels)):
         raise ValueError("joint channel identities do not match the trace")
     worst = np.argsort(tracking.max(0))[::-1][:limit]
+    lifted = [name for name, row in objects.items() if row["first_lift_30mm_s"] is not None]
+    qualitative = {
+        "author": "host diagnostic summary; expert/owner judgment remains separate",
+        "observation": (
+            "Native task succeeded; inspect visual/deployment agreement separately."
+            if report["task_outcome"].get("success")
+            else "按压尚未触发；区分是否接触按钮、实际弹簧行程不足及壳体提前承载。"
+            if scene.task.kind == "press"
+            else "放置尚未完成；检查目标入口、承托、释放和稳定状态，保留源图对照。"
+            if scene.task.kind == "contain"
+            else "堆叠尚未完成；检查逐层承托、撤手后的稳定性及物体实际接触。"
+            if scene.task.kind == "stack"
+            else "Objects lifted but the task failed. Inspect transport, placement and release."
+            if lifted
+            else "No object lifted 30 mm. Distinguish missed contact, pushing and a failed grasp."
+        ),
+        "next_question": "Locate the first discrepancy with matched images and contact identities; "
+        "tracking error alone is not a cause.",
+        "limits": "Trace descriptions do not alter task predicates or certify physical truth.",
+    }
+    from arise.simulation.components import task_components
+
+    try:
+        components = task_components(scene_path, rollout)
+    except (ValueError, KeyError, OSError) as error:
+        components = {"available": False, "reason": str(error)}
     return {
         "episode": scene.case,
         "scope": "offline diagnostics; evaluator truth must not enter policy observations",
@@ -208,6 +310,24 @@ def diagnose(
         "task_outcome": report["task_outcome"],
         "objects": objects,
         "contact_peaks": contact_summary(trace, limit),
+        "contact_evidence_scope": {
+            "subjects": list(map(str, trace["contact_object_names"])),
+            "filters": list(map(str, trace["contact_filter_names"])),
+            "cooking_valid": report.get("collision_cooking", {}).get("valid"),
+            "boundaries_valid": report.get("asset_collision_boundaries", {}).get("valid"),
+            "task_instances_missing_from_shape_audit": sorted(
+                set(report.get("task_collision_instances", {}))
+                - set(report.get("collision_cooking", {}).get("instances", {}))
+            ),
+            "interpretation": "Positive separation is not penetration. Depth bands are "
+            "diagnostic durations, not acceptance limits. Check shape equality, temporal "
+            "persistence, contact images and thin-object scale together.",
+            "limits": "Only recorded subject/filter pairs are observed; absent contacts "
+            "do not prove absence of tunneling, self collision or visual interpenetration. "
+            "Collision-model verification is distinct from contact quality and task success. "
+            "The first contact cessation is not a drop or a completed grasp release; "
+            "inspect per-actor finger contacts, support, pose and subsequent motion together.",
+        },
         "largest_target_tracking_errors": [
             {
                 "channel": str(channels[j]),
@@ -218,5 +338,8 @@ def diagnose(
         ],
         "measured_joint_rmse_rad": report["joint_rmse_rad"],
         "gripper_rmse_normalized": report.get("gripper_rmse_normalized", "not recorded"),
+        "execution_io": execution_io(scene, trace),
         "interpretation": "Diagnostic thresholds never change frozen task predicates.",
+        "qualitative": qualitative,
+        "task_components": components,
     }

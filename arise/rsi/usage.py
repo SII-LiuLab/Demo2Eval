@@ -44,6 +44,7 @@ class UsageProgress:
         self.sessions, self.session, self.previous = sessions, session, previous
         self.path, self.offset, self.buffer = None, 0, b""
         self.lower, self.reported = {}, {}
+        self.discarding, self.skipped_records = False, 0
 
     def poll(self):
         if self.path is None:
@@ -72,9 +73,27 @@ class UsageProgress:
             source.seek(self.offset)
             chunk = source.read(8 * 2**20)
             self.offset = source.tell()
-        self.buffer += chunk
-        while b"\n" in self.buffer:
-            line, self.buffer = self.buffer.split(b"\n", 1)
+        data = self.buffer + chunk
+        self.buffer = b""
+        position, limit = 0, 65536
+        while position < len(data):
+            end = data.find(b"\n", position)
+            if end == -1:
+                if not self.discarding:
+                    if len(data) - position <= limit:
+                        self.buffer = data[position:]
+                    else:
+                        self.discarding = True
+                        self.skipped_records += 1
+                break
+            if self.discarding or end - position > limit:
+                if not self.discarding:
+                    self.skipped_records += 1
+                self.discarding = False
+                position = end + 1
+                continue
+            line = data[position:end]
+            position = end + 1
             try:
                 event = json.loads(line)
             except (ValueError, UnicodeError):
@@ -93,8 +112,9 @@ class UsageProgress:
             self.lower = {
                 k: max(self.lower.get(k, 0), counters[k] - self.previous.get(k, 0)) for k in KEYS
             }
-        if len(self.buffer) > 8 * 2**20:
-            raise ValueError("CLI usage transcript line exceeds the bounded protocol")
+        # Vision/session-content records can contain tens of MiB of image data.
+        # They are not usage counters. Skip them incrementally, retain the source
+        # transcript, and keep billing unknown until an actual counter arrives.
         return self.lower
 
 

@@ -11,6 +11,7 @@ import numpy as np
 import yaml
 
 from arise.domain.contracts import SceneSpec, read_contract
+from arise.runtime.provenance import digest
 from arise.simulation.assets import write_all
 from arise.simulation.registration import register
 from arise.simulation.state import initial_errors
@@ -65,6 +66,7 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
             "policy evaluation cannot consume a replay-servo scene; select the plant/policy profile"
         )
     runtime = Path(os.environ.get("ARISE_RUNTIME_ROOT", output.parent / "runtime"))
+    os.environ["ARISE_RUNTIME_ROOT"] = str(runtime.resolve())
     os.environ["ARISE_SCENE"] = str(source)
     sys.path.insert(0, str(runtime / "XPolicyLab"))
     sys.path.insert(0, str(runtime))
@@ -355,20 +357,19 @@ def inspect(environment, output):
     from arise.simulation.capture import render_settings
     from arise.simulation.links import body_paths
     from arise.simulation.links import execution as link_execution
+    from arise.simulation.registration import construction_defaults_report
 
     observation = environment.observation()[0]
     reset_errors = initial_errors(environment)
     from arise.simulation.audit import (
         asset_collision_boundaries,
-        collision_cooking_settings,
         rigid_body_dynamics,
         rigid_ccd_settings,
         solver_settings,
+        verify_collision_cooking,
     )
 
-    cooking = collision_cooking_settings(environment)
-    if not cooking["valid"]:
-        raise ValueError(f"native cooking did not preserve the precision collision mesh: {cooking}")
+    cooking = verify_collision_cooking(environment, output)
     rigid_ccd = rigid_ccd_settings(environment)
     solver_readback = solver_settings(environment.stage, environment.spec.solver)
     if not rigid_ccd["valid"] or not solver_readback["valid"]:
@@ -540,6 +541,9 @@ def inspect(environment, output):
     output.write_text(
         yaml.safe_dump(
             {
+                "episode": environment.spec.case,
+                "scene_sha256": digest(Path(os.environ["ARISE_SCENE"])),
+                "construction_joint_defaults": construction_defaults_report(),
                 "robots": robots,
                 "collision_cooking": cooking,
                 "rigid_body_ccd": rigid_ccd,

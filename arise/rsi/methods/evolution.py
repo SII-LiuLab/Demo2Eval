@@ -122,7 +122,14 @@ class MethodDevelopment:
             if self.suite.pipeline_validator is not None:
                 if case.reference is None:
                     problems.append({"case": case.name, "reason": "missing pipeline reference"})
-                continue  # Reference semantics belong to the reviewed downstream validator.
+                elif "arise.rsi.methods.native_geometry" in self.suite.pipeline_validator.argv:
+                    from .native_geometry import reference_preflight
+
+                    try:
+                        reference_preflight(case.reference)
+                    except (ValueError, OSError) as error:
+                        problems.append({"case": case.name, "reason": str(error)})
+                continue  # Other reference semantics belong to their downstream validator.
             reference = yaml.safe_load(case.reference.read_text()) if case.reference else None
             result = EVALUATORS[self.suite.benchmark](reference, {})
             if not result["known"]:
@@ -133,19 +140,52 @@ class MethodDevelopment:
         """A crashing or uninterpretable parent cannot define a useful improvement target."""
 
         def measure(case):
-            run, verification = self._case_execution(identity, case)
+            native = self.suite.pipeline_validator is not None
+            run, verification = self._case_execution(identity, case, verify=not native)
+            if native:
+                from .pipeline import preparation_report
+
+                report = preparation_report(self, identity, case, run)
+                known = report is not None
+                if (
+                    known
+                    and self._definition(identity).get("output_contract")
+                    == "arise-prepared-geometry-1"
+                ):
+                    from .geometry import prepared_scene
+
+                    try:
+                        prepared_scene(
+                            yaml.safe_load(report.read_text())["output"],
+                            report.parent / "artifacts",
+                        )
+                    except (ValueError, OSError, KeyError, TypeError):
+                        known = False
+                result = {
+                    "known": known,
+                    "score": None,
+                    "preparation_only": True,
+                    "scope": "CPU archived-output preflight only. Parent/candidate native "
+                    "quality is compared together after a proposal; no native pass inferred.",
+                }
+            else:
+                result = self._measure(identity, run, case, verification)
             return {
                 "case": case.name,
                 "run": run,
                 "verification": verification,
-                "result": self._measure(identity, run, case, verification),
+                "result": result,
             }
 
         rows = self._case_batches(measure)
         return {
             "suite": self.identity,
             "baseline": identity,
-            "ready": all(r["result"]["known"] and r["result"]["score"] is not None for r in rows),
+            "ready": all(
+                r["result"]["known"]
+                and (r["result"].get("preparation_only") or r["result"]["score"] is not None)
+                for r in rows
+            ),
             "cases": rows,
         }
 
@@ -160,7 +200,7 @@ class MethodDevelopment:
                 measured[case.name] = result
         return [measured[c.name] for c in self.suite.cases]
 
-    def _case_execution(self, identity, case, label="baseline"):
+    def _case_execution(self, identity, case, label="baseline", *, verify=True):
         """Reuse attested preparation and verification across host interruptions."""
         from .pipeline import preparation_report
 
@@ -191,7 +231,7 @@ class MethodDevelopment:
             run = self._execute(identity, case, output)["id"]
             verification = None
             self._save_case(identity, case, run, verification)
-        if self.suite.pipeline_validator:
+        if self.suite.pipeline_validator and verify:
             if (
                 verification is None
                 or not self._measure(identity, run, case, verification)["known"]
@@ -287,21 +327,48 @@ class MethodDevelopment:
     def learned_experience(self) -> list[dict]:
         from arise.rsi.review import review_experience
 
+        fitting_sources = {
+            case.source_identity for case in self.suite.cases if case.split == "regression"
+        }
         with Store(self.ledger) as saved:
             rows = saved.db.execute(
                 "SELECT detail FROM events WHERE kind='method_experience' ORDER BY id"
             ).fetchall()
+            admitted = []
+            for record in rows:
+                row = json.loads(record[0])
+                sources = row.get("fitting_sources")
+                if sources is None and row.get("fitting_observations"):
+                    sources = []
+                    for observation in row["fitting_observations"]:
+                        run = observation.get("runs", {}).get("A0")
+                        definition = saved.db.execute(
+                            "SELECT definition FROM runs WHERE id=?", (run,)
+                        ).fetchone()
+                        source = json.loads(definition[0]).get("parameters", {}).get(
+                            "source_identity"
+                        ) if definition else None
+                        if source is None:
+                            checks = saved.db.execute(
+                                "SELECT definition FROM runs WHERE parent=? "
+                                "AND capability='method-pipeline-validator'", (run,)
+                            ).fetchall()
+                            identities = {
+                                json.loads(check[0]).get("parameters", {}).get("source_identity")
+                                for check in checks
+                            } - {None}
+                            source = next(iter(identities)) if len(identities) == 1 else None
+                        if source is None:
+                            sources = []
+                            break
+                        sources.append(source)
+                if row.get("suite") == self.identity or (
+                    sources and set(sources) <= fitting_sources
+                ):
+                    admitted.append(row["experience"])
         return experience.merge_entries(
             [],
-            [
-                row["experience"]
-                for record in rows
-                if (row := json.loads(record[0])).get("suite") == self.identity
-            ]
-            + review_experience(
-                self.root,
-                {case.source_identity for case in self.suite.cases if case.split == "regression"},
-            ),
+            admitted + review_experience(self.root, fitting_sources),
         )
 
     def experience_context(self, query: str, experiment: str, *, parent: str | None = None) -> str:
@@ -389,6 +456,10 @@ class MethodDevelopment:
                     "method_experience",
                     {
                         "suite": self.identity,
+                        "fitting_sources": sorted({
+                            case.source_identity for case in self.suite.cases
+                            if case.split == "regression"
+                        }),
                         "experience": entry,
                         "archive": definition["archive"],
                         "archive_sha256": definition["archive_sha"],
@@ -509,6 +580,14 @@ class MethodDevelopment:
             ):
                 raise ValueError("baseline evidence belongs to another frozen comparison")
             for case, row in zip(self.suite.cases, baseline_evidence["cases"], strict=True):
+                if self.suite.pipeline_validator and row["result"].get("preparation_only"):
+                    from .pipeline import preparation_report
+
+                    if preparation_report(self, baseline, case, row["run"]) is None:
+                        raise ValueError("baseline preparation no longer has archived outputs")
+                    # Reuse the archived CPU preparation; _case_execution still runs the
+                    # native A0 check beside A1 after the proposal exists.
+                    continue
                 # Recheck actual archived jobs and output hashes, not the supplied cached score.
                 measured = self._measure(baseline, row["run"], case, row.get("verification"))
                 if not measured["known"] or measured["score"] is None:
@@ -759,7 +838,24 @@ class MethodDevelopment:
             ).fetchone()
         if existing:
             return {"name": existing["name"], "version": identity}
-        measured = self.baseline_preflight(identity)
+        if self.suite.pipeline_validator is not None:
+            from .pipeline import preparation_report
+
+            cases = []
+            for case in self.suite.cases:
+                run, _ = self._case_execution(identity, case, verify=False)
+                valid = preparation_report(self, identity, case, run) is not None
+                cases.append({"case": case.name, "run": run, "output_contract_valid": valid})
+            measured = {
+                "suite": self.identity,
+                "baseline": identity,
+                "ready": all(c["output_contract_valid"] for c in cases),
+                "cases": cases,
+                "scope": "Archive callability/output contract only. Native fitness is "
+                "measured later in the matched parent/candidate comparison.",
+            }
+        else:
+            measured = self.baseline_preflight(identity)
         if not measured["ready"]:
             raise ValueError("initial method has no known benchmark output on every case")
         with Store(self.ledger) as store, store.db:
@@ -900,10 +996,11 @@ class InheritedMethod:
             )
         self._retrieved_entries = ()
 
-    def context_for(self, query: str, experiment: str, *, max_entries=6) -> str:
+    def context_for(self, query: str, experiment: str, *, max_entries=6, conditions=None) -> str:
         self._guard()
         selected = experience.retrieve(
-            self.definition.get("experience", ()), query, max_entries=max_entries
+            self.definition.get("experience", ()), query, max_entries=max_entries,
+            conditions=conditions,
         )
         self._retrieved_entries = tuple(experience.entry_key(entry) for entry in selected)
         with Store(self.root / "ledger.sqlite") as saved:

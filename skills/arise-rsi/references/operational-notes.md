@@ -7,6 +7,14 @@ effort limits, gravity compensation, control source and collider representation.
 back natively. Small-body stability can change even when images and poses are identical;
 strengthening numerical fidelity is distinct from changing the task's stability predicate.
 
+Keep R, identified C and policy P separate. R initially binds the admitted baseline;
+an explicit source-supported `replay_response` may revise its arm response without
+changing C/P. `control.fit target_profile=replay` fits that effective R prior on declared
+non-contact fit/check windows. Preserve hardware ceilings, delays, commands and resets;
+validate the resulting R revision and retain working actor/contact prefixes. A lower
+full-trajectory residual does not establish a successful grasp or cover a later approach.
+Use named actor contacts and matched event images to locate that later discrepancy.
+
 Use Experiment.propose(..., run_id=...) for executed-source provenance and
 --robot-from-run RUN_ID for exact robot dependencies. Keep every native report in its own
 directory: runtime preparation beside a report is mutable. A scene match alone cannot

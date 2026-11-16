@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from pathlib import Path
 
-from arise.rsi.agent import stage_review_images
+from arise.rsi.agent import recoverable_transport, stage_review_images
 from arise.runtime.process import control_lock
 from arise.runtime.provenance import digest
 from arise.runtime.store import Store
@@ -16,6 +17,34 @@ from .evolution import (
     InheritedMethod,
     MethodDevelopment,
 )
+
+
+def append_fitting_evidence(root, experiment, packet):
+    """Append a versioned fitting delta without rewriting the definition or clock."""
+    from arise.rsi.expert import resource_versions
+
+    value = json.loads(packet.read_text())
+    files = {str(packet): digest(packet), **value.get("files", {}), **resource_versions(value)}
+    if any(not Path(p).is_file() or digest(Path(p)) != sha for p, sha in files.items()):
+        raise ValueError("development followup evidence changed before admission")
+    identity = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    with Store(root / "ledger.sqlite") as store:
+        if not store.db.execute(
+            "SELECT id FROM events WHERE entity=? AND kind='development_fitting_update' "
+            "AND json_extract(detail,'$.identity')=?",
+            (experiment, identity),
+        ).fetchone():
+            store.event(
+                experiment,
+                "development_fitting_update",
+                {
+                    "identity": identity,
+                    "packet": str(packet),
+                    "files": files,
+                    "scope": "New fitting evidence only; suite, pending proposal, history "
+                    "and original deadline unchanged",
+                },
+            )
 
 
 class DevelopmentLoop:
@@ -350,11 +379,51 @@ class DevelopmentLoop:
                 )
             },
         }
+        with Store(dev.ledger) as store:
+            updates = [
+                json.loads(r[0])
+                for r in store.db.execute(
+                    "SELECT detail FROM events WHERE entity=? "
+                    "AND kind='development_fitting_update' ORDER BY id",
+                    (experiment,),
+                )
+            ]
+        for update in updates:
+            protected.update(update["files"])
+        if any(not Path(p).is_file() or digest(Path(p)) != sha for p, sha in protected.items()):
+            raise ValueError("frozen development inputs changed")
+        from arise.rsi.expert import resource_versions
         from arise.runtime.layout import guidance_files
 
+        for manifest in config.fitting_manifests:
+            protected[str(manifest)] = digest(manifest)
+            protected.update(
+                resource_versions(
+                    {"resource_manifest": {"path": str(manifest), "sha256": digest(manifest)}}
+                )
+            )
         protected.update(
             {str(p): digest(p) for p in guidance_files(Path(__file__).resolve().parents[3])}
         )
+        from arise.domain.control_alignment import ControlFitArguments
+        from arise.rsi.methods.geometry import PreparedScene
+
+        contracts = directory / "host-contracts.json"
+        encoded = json.dumps(
+            {
+                "version": "controlled-preparation-1",
+                "prepared_output": PreparedScene.model_json_schema(),
+                "source_response_arguments": ControlFitArguments.model_json_schema(),
+                "execution": "Host binds source/reset and executes the same controlled tools "
+                "during comparison and later use. CPU programs never launch native jobs.",
+            },
+            sort_keys=True,
+            indent=2,
+        )
+        if contracts.exists() and contracts.read_text() != encoded:
+            raise ValueError("frozen host method contract changed; retain the original definition")
+        contracts.write_text(encoded)
+        protected[str(contracts)] = digest(contracts)
         definition = {
             "config": config.model_dump(mode="json"),
             "suite": dev.identity,
@@ -482,10 +551,16 @@ class DevelopmentLoop:
                 "Do not read host references, scoring or comparison directories. "
                 "Only the host executes comparisons and publishes. "
                 f"Baseline archive identity: {baseline}. {baseline_context}. "
+                f"Read the exact host preparation/tool contracts at {contracts}. "
                 "The baseline source files are permitted read-only method context: "
                 + json.dumps([str(p) for p in baseline_files])
                 + "\nExplicitly permitted fitting inputs: "
                 + json.dumps([str(p) for p in config.fitting_inputs])
+                + "\nVersioned fitting updates (original inputs and budget remain unchanged): "
+                + json.dumps([{"identity": u["identity"], "packet": u["packet"]} for u in updates])
+                + "\nExplicit fitting resource manifests (their path/hash entries are also "
+                "permitted read-only inputs, verified by the host): "
+                + json.dumps([str(p) for p in config.fitting_manifests])
                 + "\nOnly explicitly attached review images are authorized for remote visual "
                 "viewing. Other image paths are for local CPU programs only: do not open them "
                 "with viewers or image tools, attach/upload them, or encode their pixels into "
@@ -542,7 +617,7 @@ class DevelopmentLoop:
                 if time.time() >= deadline:
                     return self._budget_checkpoint(experiment, request, directory, history)
                 if not response["completed"] and not (
-                    response.get("error") in {"timed_out", "transport_stalled", "CLI_exit_stalled"}
+                    recoverable_transport(response.get("error"))
                     and request.is_file()
                     and request.stat().st_size <= 65536
                 ):
@@ -658,10 +733,27 @@ class DevelopmentLoop:
                         comparison,
                     )
                 if not self.evaluated({"comparison": comparison}):
+                    technical = directory / ".development" / "technical-interruption.json"
+                    visible = self.feedback([{"comparison": comparison}])[0]["comparison"]
+                    receipt = {
+                        "version": "method-comparison-interruption-1",
+                        "candidate": candidate,
+                        "parent_method": baseline,
+                        "suite": dev.identity,
+                        "fitting_cases": visible["fitting_cases"],
+                        "independent_validation_known": visible["independent_validation_known"],
+                        "scope": "Host comparison interrupted; retain this archived proposal. "
+                        "Recover the failed host step before requesting another developer. "
+                        "Independent source details remain host-owned.",
+                    }
+                    technical.write_text(json.dumps(receipt, indent=2))
                     return {
                         "state": "interrupted",
+                        "failure_kind": "infrastructure",
+                        "phase": "comparison",
                         "reason": "comparison infrastructure/evidence unknown",
                         "candidate": candidate,
+                        "technical_failure": {"path": str(technical), "sha256": digest(technical)},
                         **self.counts(history),
                     }
                 if comparison["accepted"]:

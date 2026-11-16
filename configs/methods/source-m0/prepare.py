@@ -15,8 +15,11 @@ def prepare(data):
     scene_output, state_output = root / "scene.yaml", root / "initial-state.yaml"
     shutil.copyfile(source, scene_output)
     shutil.copyfile(state, state_output)
+    from .diagnostics import inspect_scene
+
+    diagnostics = inspect_scene(scene_output)
     return {
         "scene": str(scene_output),
         "initial_state": str(state_output),
-        "diagnostics": {"scope": "M0 source-preserving parent; no autonomous improvement claimed"},
+        "diagnostics": diagnostics,
     }

@@ -9,6 +9,7 @@ import yaml
 from pydantic import AliasChoices, Field, field_validator, model_validator
 
 from arise.domain.contracts import Contract
+from arise.domain.evaluation import MAX_REVIEW_IMAGES
 
 from .pipeline import PipelineValidator
 from .validation import EVALUATORS
@@ -19,6 +20,7 @@ class Experience(Contract):
     key: str | None = None
     status: Literal["active", "retired"] = "active"
     applicability: tuple[str, ...] = ()
+    conditions: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     context: str = Field(min_length=8)
     procedure: str = Field(min_length=8)
     evidence: tuple[str, ...] = Field(min_length=1)
@@ -146,16 +148,18 @@ class DevelopConfig(Contract):
     baseline_release: MethodPin | None = None
     prompt: Path
     fitting_inputs: tuple[Path, ...] = ()
-    review_images: tuple[Path, ...] = Field(default=(), max_length=10)
+    fitting_manifests: tuple[Path, ...] = ()
+    review_images: tuple[Path, ...] = Field(default=(), max_length=MAX_REVIEW_IMAGES)
     max_attempts: int = Field(
         default=6,
         ge=1,
         le=32,
         validation_alias=AliasChoices("max_attempts", "max_generations"),
     )
-    wall_seconds: float = Field(default=2880, gt=0, allow_inf_nan=False)
+    wall_seconds: float = Field(default=43200, gt=0, allow_inf_nan=False)
     rejected_route_behavior: Literal["stop", "change-hypothesis"] = "stop"
     deadline_unix_s: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    resume_from: str | None = None
 
     @model_validator(mode="after")
     def one_parent(self):
@@ -169,7 +173,7 @@ def load_develop_config(path: Path) -> DevelopConfig:
     for key in ("suite", "baseline", "prompt"):
         if data.get(key) is not None:
             data[key] = (path.resolve().parent / data[key]).resolve()
-    for key in ("fitting_inputs", "review_images"):
+    for key in ("fitting_inputs", "fitting_manifests", "review_images"):
         data[key] = [(path.resolve().parent / p).resolve() for p in data.get(key, [])]
     return DevelopConfig.model_validate(data)
 

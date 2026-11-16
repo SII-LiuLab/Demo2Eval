@@ -41,12 +41,48 @@ def episode_instances(scene: SceneSpec, context: tuple[str, ...] = ()) -> set[st
         required.add(scene.task.container)
     if not required <= {i.name for i in scene.instances}:
         raise ValueError("episode context references an unknown instance")
-    return required
+    # Internal parts are derived from their assembly, never localized independently.
+    return required - {j.child for j in scene.joints}
+
+
+def reset_mechanism_poses(scene: SceneSpec) -> SceneSpec:
+    """Derive spring rest poses at legal reset; this never runs during execution."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+
+    from arise.domain.contracts import Pose
+
+    poses = {i.name: i.pose for i in scene.instances}
+    pending = list(scene.joints)
+    children = {j.child for j in pending}
+    resolved = set(poses) - children
+    while pending:
+        ready = [j for j in pending if j.parent in resolved]
+        if not ready:
+            raise ValueError("intrinsic assembly contains a cycle or an absent parent")
+        for joint in ready:
+            parent, local = poses[joint.parent], joint.parent_frame
+            rotation = Rotation.from_quat(parent.quaternion_xyzw)
+            poses[joint.child] = Pose(
+                position_m=tuple(np.asarray(parent.position_m) + rotation.apply(local.position_m)),
+                quaternion_xyzw=tuple(
+                    (rotation * Rotation.from_quat(local.quaternion_xyzw)).as_quat()
+                ),
+            )
+            resolved.add(joint.child)
+            pending.remove(joint)
+    return scene.model_copy(
+        update={
+            "instances": tuple(
+                i.model_copy(update={"pose": poses[i.name]}) for i in scene.instances
+            )
+        }
+    )
 
 
 def station_signature(scene: SceneSpec, context: tuple[str, ...] = ()) -> str:
     """Bind pose inference to shared geometry/calibration, excluding appearance and resets."""
-    transient = episode_instances(scene, context)
+    transient = episode_instances(scene, context) | {j.child for j in scene.joints}
     assets = []
     for asset in scene.assets:
         value = asset.model_dump(
@@ -84,7 +120,29 @@ def station_signature(scene: SceneSpec, context: tuple[str, ...] = ()) -> str:
         "sensors": [s.model_dump(mode="json", exclude={"provenance"}) for s in scene.sensors],
         "episode_instances": sorted(transient),
     }
+    if scene.joints:
+        value["intrinsic_mechanisms"] = [j.model_dump(mode="json") for j in scene.joints]
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def snapshot_episode_state(scene: SceneSpec, reference: EpisodeState, source: str) -> EpisodeState:
+    """Bind the exact requested legal reset; never substitute a stale template layout."""
+    if reference.episode != scene.case or reference.world_frame != scene.world_frame:
+        raise ValueError("native reset snapshot belongs to another episode or world frame")
+    names = episode_instances(scene, reference.context_instances)
+    state = reference.model_copy(update={
+        "object_poses": {i.name: i.pose for i in scene.instances if i.name in names},
+        "station_sha256": station_signature(scene, reference.context_instances),
+        "provenance": Claim(
+            kind="derived", source=source,
+            note="Exact pre-execution candidate reset. Original robot reset, observation "
+            "reference and context retained; no new localization or native-quality claim.",
+        ),
+    })
+    initialized = apply_episode_state(scene, state)
+    if initialized.robots != scene.robots or initialized.instances != scene.instances:
+        raise ValueError("candidate reset differs from the original measured robot initialization")
+    return state
 
 
 def apply_episode_state(scene: SceneSpec, state: EpisodeState) -> SceneSpec:
@@ -106,6 +164,8 @@ def apply_episode_state(scene: SceneSpec, state: EpisodeState) -> SceneSpec:
         )
     if not state.object_poses.keys() <= {i.name for i in scene.instances}:
         raise ValueError("episode initialization contains unknown object identities")
+    if state.object_poses.keys() & {j.child for j in scene.joints}:
+        raise ValueError("intrinsic child poses must be derived from their assembly reset")
     robots = []
     for robot in scene.robots:
         values = state.robots[robot.name]
@@ -121,7 +181,7 @@ def apply_episode_state(scene: SceneSpec, state: EpisodeState) -> SceneSpec:
                 }
             )
         )
-    return SceneSpec.model_validate(
+    result = SceneSpec.model_validate(
         scene.model_copy(
             update={
                 "case": state.episode,
@@ -135,3 +195,4 @@ def apply_episode_state(scene: SceneSpec, state: EpisodeState) -> SceneSpec:
             }
         ).model_dump()
     )
+    return reset_mechanism_poses(result)

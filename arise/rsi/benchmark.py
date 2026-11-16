@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,7 @@ from arise.rsi.frozen import FrozenCase
 from arise.rsi.protocol import BenchmarkNeedsInput
 from arise.rsi.records import candidate_fingerprint
 from arise.runtime.provenance import digest
+from arise.runtime.store import Store
 
 
 def visual_failures(visual: dict, policy: dict, limits: dict | None = None) -> list[str]:
@@ -177,6 +179,8 @@ class NativeBenchmark:
 
     def agent_brief(self) -> dict:
         """Selected fitting task, rather than an unscoped repository browsing exercise."""
+        from arise.rsi.evaluation import execution_references
+
         return {
             "group": self.config.group,
             "baseline_scene": str(self.config.scene),
@@ -202,7 +206,7 @@ class NativeBenchmark:
                 if key in self.frozen.batch["groups"][self.config.group]["fit"]
             },
             "robot_asset": str(self.config.robot_asset),
-            "replay_source": self.config.replay_source,
+            "execution_references": execution_references(self.config),
             "gripper_source": self.config.gripper_source,
             "feedback_focus": self.stage,
             "quality_policy": "targets are feedback; choose assessment target_stage "
@@ -278,6 +282,46 @@ class NativeBenchmark:
 
     def guard(self, candidate: SceneSpec):
         baseline = self.template
+        if candidate.replay_response is not None:
+            from arise.domain.contracts import (
+                ExecutionProfiles,
+                apply_execution_profile,
+                bind_replay_profile,
+            )
+
+            response = candidate.replay_response
+            if not response.basis.source.strip() or len(response.basis.note) < 8:
+                raise ValueError("an R revision needs an explicit source-response basis")
+            reference = baseline
+            if getattr(self.config, "execution_profiles", None):
+                profile = next(
+                    p
+                    for p in read_contract(
+                        self.config.execution_profiles, ExecutionProfiles
+                    ).profiles
+                    if p.name == "replay"
+                )
+                reference = apply_execution_profile(
+                    baseline, bind_replay_profile(baseline, profile)
+                )
+            groups = {(r.name, g.name): g for r in reference.robots for g in r.actuators}
+            permissions = self._actuator_permissions()
+            for robot, proposed in response.drives.items():
+                for name, drive in proposed.items():
+                    if (robot, name) not in groups:
+                        raise ValueError("R revision cannot change the robot or actuator inventory")
+                    original = groups[(robot, name)]
+                    if drive.command_delay_s != original.command_delay_s:
+                        raise ValueError("R revision cannot alter the admitted command delay")
+                    for field in ("stiffness", "damping"):
+                        bounds = getattr(permissions.get((robot, name)), field, None)
+                        value = getattr(drive, field)
+                        if (
+                            bounds is None
+                            and value != getattr(original, field)
+                            or (bounds is not None and not bounds[0] <= value <= bounds[1])
+                        ):
+                            raise ValueError("R revision exceeds source-response admission bounds")
         if candidate.execution_profile != baseline.execution_profile:
             raise ValueError("scene candidates preserve the declared plant execution role")
         if candidate.case != baseline.case or candidate.task != baseline.task:
@@ -428,6 +472,7 @@ class NativeBenchmark:
             raise ValueError(
                 "candidate scene must exactly apply its declared episode initial state"
             )
+        self.prepared_initial_state = Path(initial_state or admitted_path)
         self.frozen.assert_frozen()
 
     def __call__(self, source: Path, directory: Path, *, initial_state: Path | None = None) -> dict:
@@ -537,6 +582,20 @@ class NativeBenchmark:
             raise BenchmarkNeedsInput("source initialization failed for " + identity)
         return read_contract(Path(result["candidate_scene"]), SceneSpec)
 
+    def finalize_best(self, source: Path, directory: Path, *, initial_state: Path | None = None):
+        """Full fitting capture through the shared verifier."""
+        from arise.rsi.finalization import finalize_fitting
+
+        return finalize_fitting(
+            self,
+            source,
+            directory,
+            initial_state=initial_state,
+            candidate_identity=candidate_fingerprint(source),
+            completion_check=completion_failures,
+            visual_check=visual_failures,
+        )
+
     def finish(self, source: Path, directory: Path, *, initial_state: Path | None = None) -> dict:
         self.prepare(source, initial_state=initial_state)
         self.frozen.assert_frozen()
@@ -547,7 +606,8 @@ class NativeBenchmark:
             return {
                 "complete": False,
                 "workflow_complete": True,
-                "research_complete": True,
+                "research_complete": False,
+                "attempt_closed": True,
                 "scene": str(source),
                 "scene_sha256": digest(source),
                 "quality_deficits": "see retained feedback; unmeasured quantities remain unknown",
@@ -584,7 +644,9 @@ class NativeBenchmark:
         phase = {"calibration": "inspect", "physics": "physics", "appearance": "appearance"}[
             self.focus
         ]
-        result = self.frozen.evaluate.phase(candidate, episode, directory, phase, frames=24)
+        result = self.frozen.evaluate.phase(
+            candidate, episode, directory, phase, frames=None if phase == "physics" else 24
+        )
         feedback = {
             "run": result["run"],
             "native": result.get("report", {}),
@@ -594,6 +656,59 @@ class NativeBenchmark:
         }
         if result["valid"] and phase != "inspect":
             feedback["physical"] = result["report"]
+            runner = getattr(self.frozen, "runner", None)
+            assessment_root = runner.root / "assessments" if runner else None
+            if assessment_root and directory.is_relative_to(assessment_root) and all(
+                (directory / name).is_file() for name in ("scene.yaml", "replay.yaml", "replay.npz")
+            ):
+                from arise.rsi.native_memory import physics_identity, remember
+
+                key = physics_identity(candidate, self.frozen.evaluate, self.frozen.identity)
+                owner = directory.relative_to(assessment_root).parts[0]
+                remember(
+                    self.frozen.runner.root,
+                    owner,
+                    key,
+                    {
+                        "valid": True,
+                        "state": "completed",
+                        "run": result["run"],
+                        "report_path": str(directory / "replay.yaml"),
+                        "captured_scene": str(directory / "scene.yaml"),
+                        "proposal_scene": str(source),
+                        "proposal_initial_state": str(getattr(self, "prepared_initial_state", "")),
+                        "directory": str(directory),
+                        "diagnostics": {"task_outcome": result["report"].get("task_outcome")},
+                    },
+                )
+            from arise.simulation.diagnostics import execution_io
+
+            try:
+                with np.load(directory / "replay.npz", allow_pickle=False) as trace:
+                    feedback["execution_io"] = execution_io(candidate, trace)
+            except (ValueError, OSError, KeyError) as error:
+                # A diagnostic-format problem cannot erase a completed native verdict.
+                feedback["execution_io"] = {"available": False, "reason": str(error)}
+            from arise.simulation.diagnostics import diagnose
+
+            try:
+                feedback["diagnosis"] = diagnose(directory / "scene.yaml", directory)
+            except (ValueError, OSError, KeyError) as error:
+                feedback["diagnosis"] = {"available": False, "reason": str(error)}
+            if phase == "physics" and (directory / "frames.npz").is_file():
+                from arise.rendering.metrics import score_rollout
+
+                try:
+                    feedback["visual"] = score_rollout(
+                        episode,
+                        directory,
+                        directory / "visual-rgb-sampled.yaml",
+                        diagnostic=True,
+                        reference_views=tuple(s.name for s in candidate.sensors),
+                        bindings=self.config.recording_bindings.get(candidate.case),
+                    )
+                except (ValueError, OSError, KeyError) as error:
+                    feedback["visual_sampling"] = {"available": False, "reason": str(error)}
         components = {}
         frames = directory / "inspect.npz"
         if result["valid"] and phase == "inspect" and frames.is_file():
@@ -657,6 +772,16 @@ class NativeBenchmark:
             "candidate": identity,
             "scope": "diagnostic feedback; execution completion does not mean quality success",
         }
+        if result["valid"] and getattr(self, "review_cameras", ()):
+            from arise.rendering.media import paired_review
+
+            try:
+                bundle = self.frozen.evaluate.recording(episode, candidate.case)
+                visual = paired_review(bundle, directory, self.review_cameras, directory / "review")
+                feedback["visual_evidence"] = visual
+                measured["review_images"] = visual.get("images", [])
+            except (ValueError, OSError, KeyError) as error:
+                feedback["visual_evidence"] = {"available": False, "reason": str(error)}
         self.last = measured
         return measured
 
@@ -683,35 +808,125 @@ class NativeBenchmark:
             for name in identities
             if name not in self.config.initial_states
             and name not in self.config.initialization_recipes
+            and name not in getattr(self.config, "unavailable_initializations", {})
             and self.config.initializer == "arise.rsi.evaluation:recorded_initial_state"
         ]
         if missing:
             raise BenchmarkNeedsInput(
                 "final-test initial state evidence required: " + ", ".join(missing)
             )
+        binding = {
+            "candidate": candidate_fingerprint(source),
+            "source_sha256": digest(source),
+            "split": split,
+            "episodes": list(identities),
+            "directory": str(directory.resolve()),
+        }
+        # Keep each source result in the existing ledger. An unavailable reset must
+        # not discard preceding measurements or prevent unrelated sources running.
+        with Store(self.frozen.ledger) as store:
+            saved = store.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind='independent_source_result' "
+                "ORDER BY id",
+                (self.frozen.identity,),
+            ).fetchall()
+        for row in saved:
+            item = json.loads(row[0])
+            if item["binding"] != binding:
+                continue
+            if item["report"].get("evaluation_completed") is not True:
+                continue
+            for path, expected in item["artifacts"].items():
+                if not Path(path).is_file() or digest(Path(path)) != expected:
+                    raise ValueError("independent source evidence changed or disappeared: " + path)
+            reports[item["episode"]] = item["report"]
         for name in identities:
-            if name in self.config.initialization_recipes:
-                scene = self._source_initialization(
-                    candidate, name, directory / "initialization" / name
-                )
-            elif name in self.config.initial_states:
-                state = read_contract(self.config.initial_states[name], EpisodeState)
-                scene = apply_episode_state(candidate, state)
-            else:
-                scene = self.frozen.initializer(candidate, self.episodes[name], self.config.models)
-            if scene.case != name:
-                raise ValueError("final-test initializer returned another episode")
+            if name in reports:
+                continue
             self.frozen.assert_frozen()
-            reports[name] = self.frozen.evaluate(scene, self.episodes[name], directory / name)
+            stage = "initialization"
+            try:
+                if name in getattr(self.config, "unavailable_initializations", {}):
+                    raise BenchmarkNeedsInput(self.config.unavailable_initializations[name])
+                if name in self.config.initialization_recipes:
+                    scene = self._source_initialization(
+                        candidate, name, directory / "initialization" / name
+                    )
+                elif name in self.config.initial_states:
+                    state = read_contract(self.config.initial_states[name], EpisodeState)
+                    scene = apply_episode_state(candidate, state)
+                else:
+                    scene = self.frozen.initializer(
+                        candidate, self.episodes[name], self.config.models
+                    )
+            except (ValueError, RuntimeError, OSError) as error:
+                report = dict(
+                    valid=False,
+                    evaluation_completed=False,
+                    task_success=None,
+                    error=str(error),
+                    error_type=type(error).__name__,
+                    stage=stage,
+                )
+            else:
+                if scene.case != name:
+                    raise ValueError("final-test initializer returned another episode")
+                self.frozen.assert_frozen()
+                try:
+                    report = self.frozen.evaluate(scene, self.episodes[name], directory / name)
+                except (ValueError, RuntimeError, OSError) as error:
+                    report = dict(
+                        valid=False,
+                        evaluation_completed=False,
+                        task_success=None,
+                        error=str(error),
+                        error_type=type(error).__name__,
+                        stage="evaluation",
+                    )
+            # Integrity failures stay fatal even if discovered inside an initializer.
+            self.frozen.assert_frozen()
+            artifacts = {}
+            with Store(self.frozen.ledger) as store:
+                for run in (
+                    report.get("run"),
+                    report.get("projection_run"),
+                    report.get("visual", {}).get("run"),
+                ):
+                    if not run:
+                        continue
+                    row = store.db.execute(
+                        "SELECT state,result FROM runs WHERE id=?", (run,)
+                    ).fetchone()
+                    if row is not None and row["state"] == "completed":
+                        artifacts.update(json.loads(row["result"])["outputs"])
+                store.event(
+                    self.frozen.identity,
+                    "independent_source_result",
+                    {
+                        "binding": binding,
+                        "episode": name,
+                        "report": report,
+                        "artifacts": artifacts,
+                        "directory": str(directory),
+                        "scope": "Host checkpoint only; unavailable evaluation is unknown, "
+                        "not a task outcome. Original clocks and costs are unchanged.",
+                    },
+                )
+            reports[name] = report
         failed = {
             name: completion_failures(report, self.frozen.policy, self.physical_limits(candidate))
+            + ([report["error"]] if report.get("error") else [])
             for name, report in reports.items()
         }
         return {
             "complete": not any(failed.values()),
             "final_test": split == "test",
             "split": split,
-            "known": True,
+            "known": all(r.get("evaluation_completed") is True for r in reports.values()),
+            "attempted_sources": len(reports),
+            "unmeasured_sources": [
+                name for name, r in reports.items() if r.get("evaluation_completed") is not True
+            ],
             "scene_sha256": digest(source),
             "failures": failed,
             "reports": reports,

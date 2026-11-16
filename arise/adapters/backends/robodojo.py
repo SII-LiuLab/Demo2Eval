@@ -331,8 +331,11 @@ def refresh_admitted_layout(scene: SceneSpec, runtime: Path) -> dict:
             if kind != expected_kind or record["category"] != update["category"]:
                 raise ValueError("admitted actor kind/category changed; compile a new bundle")
             physical = dict(record.get("physics", {}))
-            for optional in ("compliant_contact_stiffness", "compliant_contact_damping",
-                             "friction_combine_mode"):
+            for optional in (
+                "compliant_contact_stiffness",
+                "compliant_contact_damping",
+                "friction_combine_mode",
+            ):
                 physical.pop(optional, None)
             physical.update(update["physics"])
             record.update(
@@ -366,12 +369,25 @@ def _solver_physx_options(solver) -> dict:
 
 
 def compile_bundle(
-    scene: SceneSpec, scene_path: Path, runtime: Path, robot_asset: Path,
-    *, observation_hz: float = 25, camera_hz: float = 25, render_interval: int = 10,
+    scene: SceneSpec,
+    scene_path: Path,
+    runtime: Path,
+    robot_asset: Path,
+    *,
+    observation_hz: float = 25,
+    camera_hz: float = 25,
+    render_interval: int = 10,
     quantized_control: bool = False,
+    initial_joint_tolerance_rad: float = 1e-6,
 ):
+    import math
     import xml.etree.ElementTree as ET
 
+    if (
+        not math.isfinite(initial_joint_tolerance_rad)
+        or not 0 <= initial_joint_tolerance_rad <= 0.02
+    ):
+        raise ValueError("initial joint tolerance must be finite and within 0.02 rad")
     if not scene.task.name.isidentifier():
         raise ValueError(
             "native task name must be a Python/USD identifier; keep source text separately"
@@ -385,7 +401,11 @@ def compile_bundle(
             if name not in joints or joints[name].find("limit") is None:
                 raise ValueError(f"native URDF lacks declared joint/limit: {robot.name}/{name}")
             limits = joints[name].find("limit").attrib
-            if not float(limits["lower"]) - 1e-6 <= q <= float(limits["upper"]) + 1e-6:
+            if not (
+                float(limits["lower"]) - initial_joint_tolerance_rad
+                <= q
+                <= float(limits["upper"]) + initial_joint_tolerance_rad
+            ):
                 raise ValueError(
                     f"{robot.name}/{name}: measured initialization {q:.8g} rad outside nominal "
                     f"URDF [{limits['lower']}, {limits['upper']}]. Preserve raw feedback; "
@@ -490,6 +510,18 @@ def compile_bundle(
         "arise_scene": str(scene_path.resolve()),
     }
     (configs / "arise.yml").write_text(yaml.safe_dump(yml, sort_keys=False))
+    (configs / "initialization-admission.json").write_text(
+        json.dumps(
+            {
+                "tolerance_rad": initial_joint_tolerance_rad,
+                "raw_initialization_changed": False,
+                "native_joint_limits_changed": False,
+                "urdf_sha256": digest(urdf),
+                "scope": "Nominal-limit admission only; native reset readback is authoritative",
+            },
+            indent=2,
+        )
+    )
     (configs / "robot/_robot_info.json").write_text(
         json.dumps(
             {

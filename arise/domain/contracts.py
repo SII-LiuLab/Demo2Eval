@@ -114,6 +114,7 @@ class ActuatorSpec(Contract):
     effort_limit: Finite = Field(gt=0)
     velocity_limit: Finite = Field(gt=0)
     command_delay_s: Finite = Field(default=0, ge=0, le=0.5)
+    armature: Finite | None = Field(default=None, ge=0)
     # Isaac 5+ joint friction is an effort: N m for revolute joints, N for slides.
     # None retains the imported joint's existing mechanics.
     static_friction_effort: Finite | None = Field(default=None, ge=0)
@@ -537,7 +538,7 @@ class AssetSpec(Contract):
 
 
 class ExternalMotion(Contract):
-    driver: Literal["linear_velocity", "angular_velocity"]
+    driver: Literal["linear_velocity", "angular_velocity", "surface_velocity"]
     velocity: Vec3
     start_s: Finite = Field(default=0, ge=0)
     end_s: Finite | None = Field(default=None, gt=0)
@@ -557,9 +558,31 @@ class InstanceSpec(Contract):
     motion: ExternalMotion | None = None
 
 
+class PrismaticJointSpec(Contract):
+    """Declared internal mechanism; never a robot-to-task attachment."""
+
+    name: str = Field(pattern=r"^[a-zA-Z0-9_]+$")
+    parent: str
+    child: str
+    parent_frame: Pose
+    axis: Literal["X", "Y", "Z"] = "Z"
+    locked: bool = False
+    limits_m: tuple[Finite, Finite]
+    stiffness: Finite = Field(gt=0)
+    damping: Finite = Field(ge=0)
+    max_force_n: Finite = Field(gt=0)
+    provenance: Claim
+
+    @model_validator(mode="after")
+    def ordered_limits(self):
+        if not self.limits_m[0] < self.limits_m[1] or self.parent == self.child:
+            raise ValueError("mechanism needs distinct bodies and ordered slide limits")
+        return self
+
+
 class TaskSpec(Contract):
     name: str
-    kind: Literal["stack", "contain", "extract", "nest", "diagnostic"]
+    kind: Literal["stack", "contain", "extract", "nest", "diagnostic", "pickup", "press"]
     objects: tuple[str, ...]
     container: str | None = None
     stable_s: Finite = Field(default=0.5, gt=0)
@@ -574,8 +597,22 @@ class TaskSpec(Contract):
         "model-admission-1",
         "nested-bowls-1",
         "extraction-1",
+        "moving-pickup-1",
+        "moving-pickup-2",
+        "rotating-press-1",
+        "rotating-press-2",
+        "released-stack-1",
     ] = "geometry-1"
     boundary_tolerance_m: Finite | None = Field(default=None, ge=0)
+    active_robot: str | None = None
+    lift_height_m: Finite = Field(default=0.04, gt=0)
+    minimum_motion_m: Finite = Field(default=0.01, gt=0)
+    minimum_rotation_rad: Finite = Field(default=0.05, gt=0)
+    contact_force_min_n: Finite = Field(default=0.1, gt=0)
+    target_point_m: Vec3 = (0, 0, 0)
+    target_radius_m: Finite = Field(default=0.035, gt=0)
+    press_travel_m: Finite = Field(default=0.002, gt=0)
+    press_joints: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def containment_target(self):
@@ -587,6 +624,18 @@ class TaskSpec(Contract):
             return self
         if self.predicate_version == "model-admission-1":
             raise ValueError("a diagnostic protocol cannot certify a reconstructed task")
+        if (self.kind == "pickup") != self.predicate_version.startswith("moving-pickup-"):
+            raise ValueError("pickup requires its explicit frozen protocol")
+        if (self.kind == "press") != self.predicate_version.startswith("rotating-press-"):
+            raise ValueError("press requires its explicit frozen protocol")
+        if (self.predicate_version == "rotating-press-2") != bool(self.press_joints):
+            raise ValueError("physical press protocol requires declared actuation joints")
+        if self.kind in {"pickup", "press"} and (
+            len(self.objects) != 1 or self.active_robot is None
+        ):
+            raise ValueError("dynamic task requires one target and an explicit acting robot")
+        if self.predicate_version == "released-stack-1" and self.kind != "stack":
+            raise ValueError("released-stack protocol requires a stack task")
         if (self.kind == "nest") != (self.predicate_version == "nested-bowls-1"):
             raise ValueError("nested bowls require their explicit frozen task protocol")
         if (self.kind == "extract") != (self.predicate_version == "extraction-1"):
@@ -718,6 +767,20 @@ class RenderSpec(Contract):
         return value
 
 
+class ReplayDrive(Contract):
+    stiffness: Finite = Field(gt=0)
+    damping: Finite = Field(ge=0)
+    command_delay_s: Finite = Field(default=0, ge=0, le=0.5)
+
+
+class ReplayResponse(Contract):
+    """An explicit source-supported R revision; C and policy drives stay separate."""
+
+    version: Literal["replay-response-1"] = "replay-response-1"
+    drives: dict[str, dict[str, ReplayDrive]] = Field(min_length=1)
+    basis: Claim
+
+
 class SceneSpec(Contract):
     version: str
     case: str
@@ -731,6 +794,15 @@ class SceneSpec(Contract):
     solver: PhysxSolverSpec = PhysxSolverSpec()
     render: RenderSpec | None = None
     execution_profile: Literal["plant", "replay", "policy"] = "plant"
+    replay_response: ReplayResponse | None = None
+    joints: tuple[PrismaticJointSpec, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def serialize_scene(self, handler):
+        value = handler(self)
+        if self.replay_response is None:
+            value.pop("replay_response", None)
+        return value
 
     @property
     def semantic_classes(self) -> tuple[str, ...]:
@@ -738,6 +810,12 @@ class SceneSpec(Contract):
 
     @model_validator(mode="after")
     def references(self):
+        if self.replay_response:
+            groups = {r.name: {g.name for g in r.actuators} for r in self.robots}
+            if set(self.replay_response.drives) - set(groups) or any(
+                set(value) - groups[name] for name, value in self.replay_response.drives.items()
+            ):
+                raise ValueError("R revision references unknown robots or actuator groups")
         if len({r.name for r in self.robots}) != len(self.robots) or len(
             {s.name for s in self.sensors}
         ) != len(self.sensors):
@@ -757,11 +835,36 @@ class SceneSpec(Contract):
         if self.task.container and self.task.container not in names:
             raise ValueError("task references an unknown container")
         definitions = {a.name: a for a in self.assets}
+        if len({j.name for j in self.joints}) != len(self.joints):
+            raise ValueError("mechanism joint names must be unique")
+        child_names = [j.child for j in self.joints]
+        if len(set(child_names)) != len(child_names):
+            raise ValueError("a mechanism child has one declared parent")
+        instance_map = {i.name: i for i in self.instances}
+        for joint in self.joints:
+            if not {joint.parent, joint.child} <= names:
+                raise ValueError("mechanisms bind declared scene bodies, never robot links")
+            if not definitions[instance_map[joint.child].asset].dynamic:
+                raise ValueError("a sliding child must be a dynamic physical body")
+        parents = {j.child: j.parent for j in self.joints}
+        for child in parents:
+            visited = set()
+            while child in parents:
+                if child in visited:
+                    raise ValueError("intrinsic mechanisms must form an acyclic assembly")
+                visited.add(child)
+                child = parents[child]
+        by_joint = {j.name: j for j in self.joints}
+        for name in self.task.press_joints:
+            if name not in by_joint or by_joint[name].parent not in self.task.objects:
+                raise ValueError("press actuation must belong to its declared task body")
+        if self.task.active_robot and self.task.active_robot not in {r.name for r in self.robots}:
+            raise ValueError("task acting robot is absent from scene")
         for instance in self.instances:
             driven = definitions[instance.asset].kinematic
             if driven != (instance.motion is not None):
                 raise ValueError("kinematic surfaces and declared external drivers must agree")
-            if driven and instance.name in self.task.objects:
+            if driven and instance.name in self.task.objects and self.task.kind != "press":
                 raise ValueError("manipulated task objects must move through contact physics")
         background = self.render.neural_background if self.render else None
         if background:
@@ -803,20 +906,15 @@ class SceneSpec(Contract):
         return self
 
 
-class ReplayDrive(Contract):
-    stiffness: Finite = Field(gt=0)
-    damping: Finite = Field(ge=0)
-
-
 class ExecutionProfile(Contract):
-    name: Literal["replay", "policy"]
+    name: Literal["replay", "plant", "policy"]
     replay_source: Literal["wire", "state", "state-trajectory", "action"] | None = None
     drives: dict[str, dict[str, ReplayDrive]] = Field(default_factory=dict)
     provenance: Claim
 
     @model_validator(mode="after")
     def isolate_replay(self):
-        if self.name == "policy" and (self.replay_source is not None or self.drives):
+        if self.name in {"plant", "policy"} and (self.replay_source is not None or self.drives):
             raise ValueError("policy uses the declared plant; replay servo overrides are forbidden")
         if self.name == "replay" and self.replay_source is None:
             raise ValueError("replay must distinguish commands from measured-state diagnostics")
@@ -829,14 +927,54 @@ class ExecutionProfiles(Contract):
 
     @model_validator(mode="after")
     def complete_names(self):
-        if sorted(p.name for p in self.profiles) != ["policy", "replay"]:
-            raise ValueError("declare exactly one replay and one policy execution profile")
+        if sorted(p.name for p in self.profiles) not in (
+            ["policy", "replay"],
+            ["plant", "policy", "replay"],
+        ):
+            raise ValueError("declare replay/policy and optionally a distinct plant profile")
         return self
+
+
+def bind_replay_profile(baseline: SceneSpec, profile: ExecutionProfile) -> ExecutionProfile:
+    """Materialize missing R drives from an admitted baseline, never the mutable C proposal."""
+    if profile.name != "replay":
+        return profile
+    drives = {
+        robot.name: {
+            group.name: profile.drives[robot.name][group.name]
+            if group.name in profile.drives.get(robot.name, {})
+            else ReplayDrive(
+                stiffness=group.stiffness,
+                damping=group.damping,
+                command_delay_s=group.command_delay_s,
+            )
+            for group in robot.actuators
+        }
+        for robot in baseline.robots
+    }
+    if set(profile.drives) - set(drives) or any(
+        set(groups) - set(drives[name]) for name, groups in profile.drives.items()
+    ):
+        raise ValueError("replay profile references unknown baseline robots or actuator groups")
+    return profile.model_copy(update={"drives": drives})
 
 
 def apply_execution_profile(scene: SceneSpec, profile: ExecutionProfile) -> SceneSpec:
     if scene.execution_profile == "replay":
         raise ValueError("select profiles from the shared plant, never a derived replay scene")
+    if profile.name == "replay" and scene.replay_response:
+        profile = profile.model_copy(
+            update={
+                "drives": {
+                    name: {
+                        **profile.drives.get(name, {}),
+                        **scene.replay_response.drives.get(name, {}),
+                    }
+                    for name in set(profile.drives) | set(scene.replay_response.drives)
+                },
+                "provenance": scene.replay_response.basis,
+            }
+        )
     if set(profile.drives) - {r.name for r in scene.robots}:
         raise ValueError("execution profile references unknown robots")
     robots = []

@@ -10,6 +10,7 @@ from typing import Literal
 
 from arise.domain.contracts import Contract, read_contract
 from arise.rsi.methods.config import MethodPin
+from arise.runtime.provenance import digest
 from arise.runtime.store import Store
 
 
@@ -23,6 +24,9 @@ class SceneCheck(Contract):
     baseline: MethodPin
     target_stage: Literal["complete", "research-progress"] = "complete"
     baseline_archive_sha: str
+    images: tuple[Path, ...] = ()
+    baseline_from_study: bool = False
+    resume_search_from: str | None = None
 
 
 def scene_experiment(check: SceneCheck, definition: dict, identity: str) -> str:
@@ -31,6 +35,30 @@ def scene_experiment(check: SceneCheck, definition: dict, identity: str) -> str:
     # A suite adoption is a comparison alias for the same published archive.
     canonical = definition.get("adopted_release", {}).get("version", identity)
     return f"{check.experiment_prefix}-trial-{canonical[:10]}-{check.group}"
+
+
+def completed_study_baseline(check: SceneCheck, experiment: str) -> bool:
+    """Reuse a completed baseline by reference instead of reopening its frozen scope."""
+    if not check.baseline_from_study:
+        return False
+    with Store(check.workbench / "ledger.sqlite") as store:
+        row = store.db.execute(
+            "SELECT detail FROM events WHERE entity=? AND kind='scene_final_evaluation' "
+            "ORDER BY id DESC LIMIT 1",
+            (experiment,),
+        ).fetchone()
+        if row is None:
+            return False
+        evaluation = json.loads(row[0])
+        job = store.db.execute(
+            "SELECT state,result FROM runs WHERE id=?", (evaluation.get("run"),)
+        ).fetchone()
+        if job is None or job["state"] != "completed":
+            return False
+        for path, sha in json.loads(job["result"]).get("outputs", {}).items():
+            if not Path(path).is_file() or digest(Path(path)) != sha:
+                raise ValueError("completed study baseline evidence changed")
+    return True
 
 
 def summarize_session(
@@ -96,7 +124,7 @@ def summarize_session(
     hard = final.get("hard_constraints", best.get("hard_constraints", {}) if best else {})
     reward = final.get("reward", best.get("reward", {}) if best else {})
     measured = final.get("metrics", best.get("metrics", {}) if best else {})
-    if target_stage == "research-progress" and best:
+    if target_stage == "research-progress" and best and not final:
         hard = best.get("hard_constraints", {})
         measured = best.get("metrics", {})
     valid_trials = [r for r in rows if r.get("reconstruction_valid")]
@@ -175,17 +203,25 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
         if definition.get("adopted_release")
         else None
     )
-    run_scene(
-        workbench=check.workbench,
-        harness=check.harness,
-        group=check.group,
-        experiment=experiment,
-        agent_config=check.agent,
-        policy_path=check.policy,
-        method=check.baseline if baseline else adopted or pin,
-        final_test=False,
-        evaluation_suite=None if baseline or adopted else selected["suite"],
-    )
+    if not (baseline and completed_study_baseline(check, experiment)):
+        run_scene(
+            workbench=check.workbench,
+            harness=check.harness,
+            group=check.group,
+            experiment=experiment,
+            **(
+                {"resume_search_from": check.resume_search_from}
+                if baseline and check.resume_search_from
+                else {}
+            ),
+            agent_config=check.agent,
+            policy_path=check.policy,
+            method=check.baseline if baseline else adopted or pin,
+            final_test=False,
+            evaluation_suite=None if baseline or adopted else selected["suite"],
+            images=check.images,
+            learn_experience=None if baseline and check.baseline_from_study else False,
+        )
     from arise.rsi.config import ResearchPolicy
 
     policy = read_contract(check.policy, ResearchPolicy)

@@ -41,6 +41,32 @@ def scene_visual_diagnostics(scene):
                 "scope": "glTF Y-up to shared Z-up readback; mismatch may be scale, axes or "
                 "intentional overhang; feedback only",
             }
+            if asset.shape == "mesh" and asset.visual_source:
+                from scipy.spatial import cKDTree
+
+                from arise.reconstruction.geometry import read_stl
+
+                reference = read_stl(asset.visual_source)
+                pieces = [part for _name, part in visual.pieces()]
+                transported = trimesh.util.concatenate(pieces)
+
+                def witnesses(vertices, faces):
+                    # All vertices and face centroids, not only axis-aligned bounds.
+                    return np.concatenate((vertices, vertices[faces].mean(1)))
+
+                expected = witnesses(reference.vertices, reference.faces)
+                actual = witnesses(transported.vertices, transported.faces)
+                forward = cKDTree(actual).query(expected)[0]
+                backward = cKDTree(expected).query(actual)[0]
+                rows[asset.name]["surface_transport"] = {
+                    "scope": "All vertex/triangle-centroid witnesses after standard glTF "
+                    "transport. Different tessellation/detail can differ intentionally; "
+                    "this is an axis/offset diagnostic, not physical acceptance.",
+                    "reference_to_visual_max_m": float(forward.max()),
+                    "visual_to_reference_max_m": float(backward.max()),
+                    "reference_to_visual_p95_m": float(np.percentile(forward, 95)),
+                    "visual_to_reference_p95_m": float(np.percentile(backward, 95)),
+                }
         except (ValueError, OSError) as error:
             rows[asset.name] = {"error": str(error), "dimensions_consistent": None}
     return rows

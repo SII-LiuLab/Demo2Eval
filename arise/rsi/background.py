@@ -11,6 +11,28 @@ from arise.runtime.jobs import JobSpec
 RESOURCE = "recipe_3dgut_fit"
 
 
+def static_support_mask(polygons, width: int, height: int):
+    """Accept annotated source regions and legacy coordinate-only polygons."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    image = Image.new("1", (width, height), 0)
+    for region in polygons:
+        points = region.get("polygon_xy", ()) if isinstance(region, dict) else region
+        points = np.asarray(points, dtype=float)
+        if points.size == 0:
+            continue
+        if points.ndim != 2 or points.shape[1] != 2 or len(points) < 3:
+            raise ValueError("static support needs at least three image coordinate pairs")
+        if not np.isfinite(points).all():
+            raise ValueError("static support coordinates must be finite")
+        # Polygon vertices may lie on the image boundary (unlike pixel centres).
+        if (points < 0).any() or (points[:, 0] > width).any() or (points[:, 1] > height).any():
+            raise ValueError("static support coordinates lie outside their source image")
+        ImageDraw.Draw(image).polygon([tuple(point) for point in points], fill=1)
+    return np.asarray(image, dtype=bool)
+
+
 def generation_inputs(environment: Path) -> tuple[Path, ...]:
     """Freeze the admitted loader/source recipe; weights belong to the tool registry."""
     settings = json.loads(environment.read_text())

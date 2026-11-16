@@ -164,6 +164,15 @@ def apply_contact_properties(material_prim, physics):
         native.CreateCompliantContactAccelerationSpringAttr(False)
 
 
+def collision_parts(asset: AssetSpec, parts: list[Mesh]) -> list[Mesh]:
+    """Keep convex solids exact before the backend reduces oversized native hulls."""
+    if asset.collision != "convex_parts":
+        return parts
+    from arise.reconstruction.geometry import bounded_convex_parts
+
+    return [part for source in parts for part in bounded_convex_parts(source)]
+
+
 def write_asset(asset: AssetSpec, path: Path):
     from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdShade
 
@@ -195,6 +204,7 @@ def write_asset(asset: AssetSpec, path: Path):
         damping = asset.physics.contact_damping_n_s_m
         root.GetPrim().SetCustomDataByKey("arise:compliantContact", Gf.Vec2d(stiffness, damping))
     visual, collisions = geometry(asset)
+    collisions = collision_parts(asset, collisions)
 
     def mesh(name, part):
         result = UsdGeom.Mesh.Define(stage, f"/Asset/{name}")
@@ -286,16 +296,21 @@ def write_asset(asset: AssetSpec, path: Path):
             collider.AddTranslateOp().Set(Gf.Vec3d(*part.vertices.mean(0)))
             collider.AddScaleOp().Set(Gf.Vec3f(*np.ptp(part.vertices, axis=0)))
         else:
-            scale = asset.collision_cooking.coordinate_scale if asset.collision_cooking else 1
+            scale = (
+                asset.collision_cooking.coordinate_scale
+                if asset.collision_cooking
+                else 1000 if asset.collision == "convex_parts" else 1
+            )
             # Convex cooking has absolute local tolerances. Condition its input while
             # preserving the exact metric solid through an inverse local transform.
+            # Use millimetre local coordinates by default; explicit recipes stay exact.
             collider = mesh(f"collision_{i}", Mesh(part.vertices * scale, part.faces))
             if scale != 1:
                 collider.AddScaleOp().Set(Gf.Vec3f(*([1 / scale] * 3)))
             UsdPhysics.MeshCollisionAPI.Apply(collider.GetPrim()).CreateApproximationAttr(
                 "none" if asset.collision == "triangle_mesh" else "convexHull"
             )
-            if asset.collision_cooking:
+            if asset.collision == "convex_parts":
                 from pxr import PhysxSchema
 
                 # The native fallback limit is below several explicit source hulls.

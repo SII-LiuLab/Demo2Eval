@@ -11,6 +11,8 @@ from pydantic import Field, StrictBool, model_validator
 
 from arise.domain.contracts import Contract, Finite
 
+MAX_REVIEW_IMAGES = 24
+
 
 class ResourcePin(Contract):
     path: Path
@@ -115,6 +117,25 @@ class EvaluationTrial(Contract):
         return self
 
 
+class ReviewToolStep(Contract):
+    name: str = Field(min_length=1)
+    arguments_json: str = Field(min_length=2, max_length=16000)
+    expected_observation: str = Field(min_length=8, max_length=2000)
+
+
+class ReviewIntervention(Contract):
+    """A lead engineer's executable handoff, separate from a success judgment."""
+
+    route: Literal["scene", "method", "host", "appearance", "source"]
+    objective: str = Field(min_length=8, max_length=2500)
+    preserve: tuple[str, ...] = Field(min_length=1, max_length=8)
+    next_test: str = Field(min_length=8, max_length=2000)
+    capability: str | None
+    proposal: str | None
+    tool_plan: tuple[ReviewToolStep, ...] = Field(default=(), max_length=4)
+    falsifier: str | None = Field(default=None, max_length=2000)
+
+
 class AgentReview(Contract):
     version: Literal["agent-review-1"] = "agent-review-1"
     verdict: Literal["improved", "regressed", "mixed", "insufficient-evidence"]
@@ -129,12 +150,16 @@ class AgentReview(Contract):
     component: str = Field(default="cross-layer", min_length=3, max_length=120)
     applicability: tuple[str, ...] = Field(default=(), max_length=8)
     unknowns: tuple[str, ...] = Field(default=(), max_length=12)
+    assessment: str | None = Field(default=None, max_length=3000)
+    repair_plan: tuple[str, ...] = Field(default=(), max_length=8)
+    verification: str | None = Field(default=None, max_length=2000)
+    intervention: ReviewIntervention | None = None
     # An agent's judgment never supplies native physical or SR equivalence evidence.
 
 
 class ReviewPolicy(Contract):
-    max_calls: int = Field(default=2, ge=0, le=3)
-    timeout_s: float = Field(default=60, gt=0, le=180, allow_inf_nan=False)
+    max_calls: int = Field(default=2, ge=0, le=16)
+    timeout_s: float = Field(default=7200, gt=0, le=7200, allow_inf_nan=False)
 
 
 class FeedbackRequest(Contract):

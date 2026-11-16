@@ -11,6 +11,7 @@ from pydantic import Field, StrictBool, model_validator
 from arise.adapters.datasets import read_episode
 from arise.adapters.geometry.materials import MaterialEdit
 from arise.domain.contracts import Contract, Finite, SceneSpec, Vec3, read_contract, write_contract
+from arise.domain.control_alignment import ControlFitArguments
 from arise.rsi.methods.geometry import PREPARED_CONTRACT
 from arise.runtime.artifacts import referenced_files
 from arise.runtime.capabilities import Registry
@@ -24,6 +25,23 @@ class ToolCall(Contract):
 
 class MethodArguments(Contract):
     evidence: Path
+
+
+class RepairArguments(Contract):
+    capability: str = Field(default="scene.procedure", min_length=1)
+    problem: str = Field(min_length=20, max_length=6000)
+    reproduction: Path | None = None
+
+
+class CapabilityArguments(Contract):
+    capability: str
+    evidence: Path | None = Field(
+        default=None,
+        description="Owned fitting input document. Prepared capabilities may add newly "
+        "measured context/files through it; explicit scene/reset stay host-bound.",
+    )
+    source: Path | None = None
+    initial_state: Path | None = None
 
 
 class BackgroundFitArguments(Contract):
@@ -68,10 +86,6 @@ class LibraryArguments(Contract):
     limit: int = Field(default=10, ge=1, le=20)
 
 
-class ControlFitArguments(Contract):
-    pass
-
-
 class CompleteArguments(Contract):
     source: Path
     support: Path
@@ -107,6 +121,17 @@ class RecordingArguments(Contract):
     bindings: Path | None = None
     preview: bool = False
     cameras: tuple[str, ...] = ()
+    times_s: tuple[Finite, ...] = Field(
+        default=(),
+        max_length=12,
+        description="Requested times from earliest RGB sample of this fitting demo. "
+        "Nearest actual source frame/time is recorded for each view; empty selects frame zero.",
+    )
+    include_trajectory: StrictBool = Field(
+        default=False,
+        description="Export this fitting demo's original measured joints/opening and clocks "
+        "as an owned NPZ for reconstruction diagnostics; never policy observations.",
+    )
 
 
 class SceneArguments(Contract):
@@ -114,7 +139,15 @@ class SceneArguments(Contract):
 
 
 class NativeArguments(SceneArguments):
-    frames: int = Field(default=24, ge=2, le=240)
+    initial_state: Path | None = None
+    frames: int | None = Field(
+        default=24,
+        ge=2,
+        le=240,
+        description="Sampled images per view; null requests the complete source-clock "
+        "video capture for native.render. Neither mode changes physics or task criteria.",
+    )
+    capture_contacts: StrictBool = False
 
 
 class CameraFitArguments(SceneArguments):
@@ -127,7 +160,24 @@ class GeometryMethodArguments(SceneArguments):
 
 
 class PhysicsArguments(SceneArguments):
+    initial_state: Path | None = None
     until_s: Finite | None = Field(default=None, gt=0)
+    capture_contacts: StrictBool = False
+    repeat: StrictBool = False
+    reuse_only: StrictBool = Field(
+        default=False,
+        description="Return saved matching physics only; "
+        "never launch a simulator to repair transport or missing previews.",
+    )
+    basis: str = ""
+
+    @model_validator(mode="after")
+    def repeat_reason(self):
+        if self.repeat and self.reuse_only:
+            raise ValueError("reuse-only requests cannot also request a native repeat")
+        if self.repeat and len(self.basis.strip()) < 8:
+            raise ValueError("a deliberate native repeat needs an explicit verification basis")
+        return self
 
 
 class DiagnosisArguments(Contract):
@@ -174,6 +224,8 @@ class SurfacePatchArguments(Contract):
 
 
 ARGUMENTS = {
+    "capability.repair": RepairArguments,
+    "capability.invoke": CapabilityArguments,
     "asset.library": LibraryArguments,
     "asset.blender": BlenderArguments,
     "model.infer": LocalModelArguments,
@@ -204,11 +256,17 @@ ARGUMENTS = {
     "replay.diagnose": DiagnosisArguments,
     "native.inspect": NativeArguments,
     "native.physics": PhysicsArguments,
+    "native.response": PhysicsArguments,
     "native.render": NativeArguments,
     "appearance.audit": SceneArguments,
 }
 
 DESCRIPTIONS = {
+    "capability.repair": "Ask the admitted developer to repair a reusable capability now. "
+    "The same scene conversation waits for version comparison/publication, then continues. "
+    "Give a concrete failure and input/output need; never change raw data or evaluation.",
+    "capability.invoke": "Execute an exact published capability admitted by the host. "
+    "Use source/initial_state for prepared geometry, or evidence for a diagnostic package.",
     "background.refine": "Owned JSON request; operation select/prepare/compose/partition/coverage. "
     "Select clear unoccluded temporal views, prepare masked plates for provider.generate, restore "
     "observed pixels using a verified completion receipt, exclude full covariance support, "
@@ -217,14 +275,18 @@ DESCRIPTIONS = {
     "asset.library": "Search the registered local AffordCraft index or resolve one candidate "
     "into owned storage. Borrowed libraries remain read-only; no implicit asset downloads.",
     "asset.blender": "Run an owned, bounded CPU Blender geometry/material program. It receives "
-    "--output asset.glb after --. Use CPU geometry/material edits; scale is unverified.",
+    "--output asset.glb after --. Declared inputs are hashed read-only files, not injected "
+    "command-line flags; use their explicit owned paths. Complete exports synchronously; no GUI "
+    "shutdown or background workers. Use CPU geometry/material edits; scale is unverified.",
     "model.infer": "Run a registered local DA3/VGGT-Omega geometry prior, SAM 3D Objects "
     "masked mesh/texture prior, or optional Hunyuan fallback "
     "on owned fitting images. Lazy isolated inference, at most eight selected views, no downloads.",
     "provider.generate": "Invoke a configured file-based generation/retrieval provider. "
     "No desktop task identity or implicit uploads; unavailable providers need an alternative.",
-    "control.fit": "Fit bounded bilateral drives/friction/gravity response from the frozen "
-    "source-only recipe. One optimizer invocation, separate validation; no policy SR objective.",
+    "control.fit": "Fit source response with separate non-contact fit/check windows. "
+    "target_profile=plant revises C; replay explicitly revises R from its effective prior "
+    "while preserving C, clocks and effort/velocity ceilings. No task-label or "
+    "policy SR objective.",
     "background.observations": "Stage only admitted fitting RGB/K/E/IDs into owned NPZ packets "
     "grouped by resolution, using the frozen background recipe; no weights or held RGB.",
     "background.prepare": "Exclude explicit SAM mask prompts from canonical fitting pixels; "
@@ -252,7 +314,9 @@ DESCRIPTIONS = {
     "asset.edit_material": "Patch one exact GLB material into a new GLB; CPU only; no acceptance.",
     "asset.compare": "Diagnose per-part asset differences without alignment; CPU only.",
     "asset.prepare": "Uniformly align/scale an owned GLB into a new versioned GLB; CPU only.",
-    "recording.inspect": "Inspect fitting identities, clocks, units, gaps and numeric ranges.",
+    "recording.inspect": "Inspect this fitting demo's identities/clocks/units. Select manipulation "
+    "times for actual source contact sheets; optionally export original measured trajectories "
+    "and per-channel clocks as an owned fitting NPZ. No other source or policy access.",
     "scene.validate": "Check a candidate's contract and referenced resources without simulation.",
     "initialization.fit": "Fit all declared episode objects/assemblies against frozen frame-zero "
     "source masks using the host's recipe_initialization. Preserve camera, shape and task; "
@@ -269,9 +333,14 @@ DESCRIPTIONS = {
     "replay.diagnose": "Summarize an owned rollout DIRECTORY containing replay.yaml, replay.npz "
     "and its captured scene.yaml; tracking and contacts, no extra simulation.",
     "native.inspect": "Inspect loaded Isaac properties and candidate initial images.",
-    "native.physics": "Run fitting dynamics without images; optional until_s is a short "
-    "diagnostic that cannot satisfy full replay acceptance.",
-    "native.render": "Run full fitting dynamics and sample all declared views for diagnosis.",
+    "native.physics": "Run the pinned R command-replay profile with sparse matched images. "
+    "until_s is a short diagnostic that cannot satisfy full replay acceptance.",
+    "native.response": "Replay recorded commands through the unmodified plant profile with "
+    "sparse images, for response identification. No firm replay gains and no learned policy; "
+    "not policy success-rate evidence. Optional until_s is a partial diagnostic.",
+    "native.render": "Run full fitting dynamics in all declared views. frames=null saves "
+    "complete source-clock videos; an integer selects diagnostic frames. Initial-state "
+    "snapshots bind the actual candidate, not the old template layout.",
     "appearance.audit": "Audit a local appearance-audit-1 manifest: identity, complete capture "
     "inventory and per-view/task-phase source-region errors. CPU diagnosis only; no fitting.",
 }
@@ -286,6 +355,8 @@ class HostTools:
         self.registry, self.runner, self.benchmark = registry, runner, benchmark
         self.method = method
         self.review_cameras = tuple(review_cameras)
+        self.repair_handler = None
+        self.capabilities = {}
 
     def camera_fit_admission(self) -> dict:
         """Expose supported source cameras before a model spends a turn requesting a fit."""
@@ -316,37 +387,56 @@ class HostTools:
         allowed = set(getattr(self.benchmark, "permitted_tools", ARGUMENTS))
         if self.method is not None:
             allowed.add("method.invoke")
+        if self.repair_handler is not None:
+            allowed.add("capability.repair")
+        if self.capabilities:
+            allowed.add("capability.invoke")
         camera_admission = self.camera_fit_admission()
 
+        def configured(tool):
+            if tool is None:
+                return False
+            description = tool.describe()
+            return bool(
+                description.enabled
+                and not description.configuration_error
+                and description.executable.is_file()
+                and all(p.is_file() for p in description.resources)
+                and all(p.is_dir() for p in description.libraries)
+                and all(p.exists() for p in description.native_libraries)
+            )
+
         def available(name):
+            if name == "capability.repair":
+                return self.repair_handler is not None
+            if name == "capability.invoke":
+                return bool(self.capabilities)
             if name == "asset.library":
                 tool = self.registry.capabilities.get("affordcraft")
-                return bool(
-                    tool
-                    and not tool.describe().configuration_error
-                    and len(tool.describe().resources) == 2
-                    and all(p.is_file() for p in tool.describe().resources)
-                )
+                return bool(configured(tool) and len(tool.describe().resources) == 2)
             if name == "asset.blender":
                 tool = self.registry.capabilities.get("blender")
-                return bool(tool and tool.describe().executable.is_file())
+                return configured(tool)
             if name == "model.infer":
                 return any(
-                    t.describe().executable.is_file() and not t.describe().configuration_error
+                    configured(t)
                     for key, t in self.registry.capabilities.items()
                     if key in LOCAL_MODELS
                 )
             if name == "provider.generate":
                 return any(
                     t.describe().protocol in {"request-bridge-1", "codex-imagegen-1"}
-                    and t.describe().configuration_error is None
-                    and t.describe().executable.is_file()
+                    and configured(t)
                     for t in self.registry.capabilities.values()
                 )
             if name == "control.fit":
                 return bool(
-                    getattr(getattr(self.benchmark, "config", None), "resources", {}).get(
-                        "recipe_control_alignment"
+                    self.benchmark
+                    and (
+                        getattr(self.benchmark.config, "actuator_search", ())
+                        or getattr(self.benchmark.config, "resources", {}).get(
+                            "recipe_control_alignment"
+                        )
                     )
                 )
             if name == "geometry.apply_method":
@@ -411,12 +501,15 @@ class HostTools:
                         "providers": {
                             key: {
                                 "version": t.describe().version,
+                                "enabled": t.describe().enabled,
                                 "configured": not t.describe().configuration_error,
                                 "executable_exists": t.describe().executable.is_file(),
                                 "resources_present": all(
                                     p.is_file() for p in t.describe().resources
                                 ),
                                 "inference_verified": False,
+                                "readiness_scope": "Configured local dependencies; module probe "
+                                "and actual inference are checked at execution",
                             }
                             for key, t in self.registry.capabilities.items()
                             if (name == "model.infer" and key in LOCAL_MODELS)
@@ -431,6 +524,25 @@ class HostTools:
                     else {}
                 ),
                 **({"source_admission": camera_admission} if name == "calibration.fit" else {}),
+                **(
+                    {"capabilities": list(getattr(self.repair_handler, "names", ()))}
+                    if name == "capability.repair"
+                    else {}
+                ),
+                **(
+                    {
+                        "capabilities": {
+                            k: {
+                                "method": m.pin.model_dump(),
+                                "input_contract": m.definition.get("input_contract"),
+                                "output_contract": m.definition.get("output_contract"),
+                            }
+                            for k, m in self.capabilities.items()
+                        }
+                    }
+                    if name == "capability.invoke"
+                    else {}
+                ),
                 **(
                     {
                         key: self.method.definition[key]
@@ -452,7 +564,12 @@ class HostTools:
         if call.name not in ARGUMENTS:
             raise ValueError("unregistered high-level tool: " + call.name)
         if call.name not in getattr(self.benchmark, "permitted_tools", ARGUMENTS) and not (
-            call.name == "method.invoke" and self.method is not None
+            call.name == "method.invoke"
+            and self.method is not None
+            or call.name == "capability.repair"
+            and self.repair_handler is not None
+            or call.name == "capability.invoke"
+            and self.capabilities
         ):
             raise ValueError("tool is outside this case's admitted operations: " + call.name)
         args = ARGUMENTS[call.name].model_validate(call.arguments)
@@ -469,6 +586,57 @@ class HostTools:
             raise ValueError("tool outputs must stay inside the owned proposal workspace")
         if any(isinstance(p, Path) and not p.is_absolute() for p in vars(args).values()):
             raise ValueError("high-level tool paths must be absolute")
+
+        if call.name == "capability.repair":
+            if self.repair_handler is None:
+                raise ValueError("no capability developer is admitted for this case")
+            if args.reproduction is not None:
+                import yaml
+
+                if (
+                    not inside(args.reproduction)
+                    or not args.reproduction.is_file()
+                    or args.reproduction.stat().st_size > 65536
+                ):
+                    raise ValueError("repair reproduction needs a bounded owned document")
+                return self.repair_handler(
+                    args.capability,
+                    args.problem,
+                    workspace,
+                    output,
+                    reproduction=yaml.safe_load(args.reproduction.read_text()),
+                )
+            return self.repair_handler(args.capability, args.problem, workspace, output)
+
+        if call.name == "capability.invoke":
+            import copy
+
+            method = self.capabilities.get(args.capability)
+            if method is None:
+                raise ValueError("capability has no host-admitted published pin")
+            if method.definition.get("output_contract") == PREPARED_CONTRACT:
+                if args.source is None or not inside(args.source):
+                    raise ValueError("prepared capability needs an owned scene")
+                if args.initial_state is not None and not inside(args.initial_state):
+                    raise ValueError("prepared capability needs an owned initial state")
+                from arise.rsi.methods.geometry import execute_published
+
+                host = copy.copy(self)
+                host.method = method
+                return execute_published(host, args, workspace, output)
+            if args.evidence is None or not inside(args.evidence) or not args.evidence.is_file():
+                raise ValueError("diagnostic capability needs an owned input document")
+            output.mkdir(parents=True, exist_ok=False)
+            extra = tuple(getattr(self.benchmark.config, "resources", {}).values())
+            result = method.invoke(
+                args.evidence, output / "report.yaml", workspace.name, extra_inputs=extra
+            )
+            return {
+                **result,
+                "method": method.pin.model_dump(),
+                "report_path": str(output / "report.yaml"),
+                "scope": "Published capability execution; reconstruction gain is separate",
+            }
 
         if call.name in {"background.observations", "background.prepare", "perception.segment"}:
             from arise.rsi.background import prepare_tool
@@ -491,6 +659,8 @@ class HostTools:
             return infer(self, args, workspace, output)
 
         if call.name == "asset.blender":
+            from arise.adapters.geometry import blender
+
             if not inside(args.script) or args.script.suffix != ".py" or not args.script.is_file():
                 raise ValueError("Blender needs an owned candidate-specific CPU asset program")
             if args.script.stat().st_size > 65536 or any(
@@ -508,18 +678,26 @@ class HostTools:
                     version=tool.version,
                     argv=(
                         str(tool.executable),
+                        "--factory-startup",
                         "--background",
                         "-noaudio",
                         "--threads",
                         "4",
-                        "--factory-startup",
+                        "--python-exit-code",
+                        "1",
                         "--python",
-                        str(args.script),
+                        blender.__file__,
                         "--",
+                        str(args.script),
                         "--output",
                         str(asset),
                     ),
-                    inputs=(args.script, *args.inputs, *self.registry.inputs),
+                    inputs=(
+                        Path(blender.__file__),
+                        args.script,
+                        *args.inputs,
+                        *self.registry.inputs,
+                    ),
                     outputs=(asset,),
                     timeout_s=180,
                     memory_gib=8,
@@ -595,8 +773,39 @@ class HostTools:
 
         if call.name == "control.fit":
             self.benchmark.frozen.assert_frozen()
-            recipe = self.benchmark.config.resources["recipe_control_alignment"]
-            return self.benchmark.frozen.evaluate.control_fit(recipe, output)
+            if args.source is not None:
+                if not inside(args.source):
+                    raise ValueError("source-response candidate must belong to this owner")
+                from arise.rsi.control_recipe import prepare
+
+                recipe = prepare(self.benchmark, args, output.with_name(output.name + "-source"))
+            else:
+                recipe = self.benchmark.config.resources["recipe_control_alignment"]
+            result = self.benchmark.frozen.evaluate.control_fit(recipe, output)
+            if args.target_profile == "replay" and result.get("state") == "completed":
+                from arise.rsi.control_recipe import replay_candidate
+
+                original = recipe.parent / "original-scene.yaml"
+                derived = replay_candidate(original, result, output)
+                from arise.runtime.provenance import digest
+                from arise.runtime.store import Store
+
+                with Store(self.runner.root / "ledger.sqlite") as store:
+                    store.event(
+                        workspace.name,
+                        "replay_response_proposed",
+                        {
+                            "run": result["run"],
+                            "original": str(original),
+                            "original_sha256": digest(original),
+                            "proposal": derived["candidate_scene"],
+                            "proposal_sha256": digest(Path(derived["candidate_scene"])),
+                            "adopted": derived["replay_revision_adopted"],
+                            "scope": "Source-response R proposal; original C remains unchanged",
+                        },
+                    )
+                return derived
+            return result
 
         if call.name == "perception.complete":
             from arise.rsi.completion import complete
@@ -800,15 +1009,21 @@ class HostTools:
                 args.rollout / "scene.yaml" if isinstance(args, DiagnosisArguments) else args.source
             )
             baseline = getattr(getattr(self.benchmark, "config", None), "scene", None)
-            if not inside(source) and source.resolve() != baseline:
-                raise ValueError("tools accept the selected baseline or an owned scene candidate")
+            diagnostic = isinstance(args, DiagnosisArguments)
+            if diagnostic:
+                from arise.rsi.native_memory import admitted_capture
+
+                admitted_capture(self.runner.root, workspace.name, args.rollout, self.benchmark)
+            if not diagnostic and not inside(source) and source.resolve() != baseline:
+                raise ValueError(
+                    "tools accept the selected baseline or an owned scene candidate; "
+                    "copy an admitted parent scene/reset into the current proposal workspace"
+                )
             scene = read_contract(source, SceneSpec)
-            if self.benchmark is not None:
+            if self.benchmark is not None and not diagnostic:
                 self.benchmark.guard(scene)
             inputs = (source,)
             if isinstance(args, DiagnosisArguments):
-                if not inside(args.rollout):
-                    raise ValueError("diagnostics may inspect only owned tool results")
                 inputs += (args.rollout / "replay.yaml", args.rollout / "replay.npz")
             else:
                 inputs += referenced_files(scene)
@@ -819,6 +1034,58 @@ class HostTools:
                     admitted.update(self.benchmark.frozen.background_fit_inputs)
                 if any(not inside(p) and p.resolve() not in admitted for p in inputs[1:]):
                     raise ValueError("candidate references an asset outside its admitted resources")
+        physics_key = None
+        if (
+            call.name in {"native.physics", "native.render"}
+            and self.benchmark is not None
+            and hasattr(self.benchmark.frozen.evaluate, "_replay_configuration")
+        ):
+            from arise.rsi.native_memory import physics_identity, reuse
+
+            physics_key = physics_identity(
+                scene, self.benchmark.frozen.evaluate, self.benchmark.frozen.identity
+            )
+            saved = (
+                reuse(
+                    self.runner.root,
+                    workspace.name,
+                    physics_key,
+                    contacts=args.capture_contacts,
+                    until_s=args.until_s,
+                )
+                if call.name == "native.physics" and not args.repeat
+                else None
+            )
+            if saved is not None:
+                return saved
+            if call.name == "native.physics" and not args.repeat and args.capture_contacts:
+                saved = reuse(
+                    self.runner.root,
+                    workspace.name,
+                    physics_key,
+                    contacts=False,
+                    until_s=args.until_s,
+                )
+                if saved is not None:
+                    return {
+                        **saved,
+                        "missing_observations": ["native_contact_points"],
+                        "next_action": "Reuse the saved full replay and pair-force/link traces. "
+                        "Contact points were not captured. Request repeat=true with a specific "
+                        "discriminating observation only when those points are necessary.",
+                        "scope": "Existing physical result retained; requested contact-point "
+                        "data are unknown, and no simulation was launched",
+                    }
+            if call.name == "native.physics" and args.reuse_only:
+                return {
+                    "state": "unavailable",
+                    "failure_kind": "observation_transport",
+                    "execution_started": False,
+                    "next_action": "No matching registered capture was found. Use "
+                    "replay.diagnose on this owner's completed assessment directory, or "
+                    "name a new physical hypothesis/missing native observation explicitly.",
+                    "scope": "Reuse-only request honored; no simulation was launched",
+                }
         output.mkdir(parents=True, exist_ok=False)
         if call.name == "geometry.apply_method":
             from arise.rsi.methods.geometry import execute_published
@@ -874,9 +1141,25 @@ class HostTools:
         if call.name.startswith("native."):
             if self.benchmark is None or not hasattr(self.benchmark.frozen.evaluate, "phase"):
                 raise ValueError("this case has no admitted native phase adapter")
+            state_path = getattr(args, "initial_state", None)
+            if state_path is not None:
+                self.benchmark.prepare(args.source, initial_state=state_path)
+            else:
+                state_path = getattr(self.benchmark.config, "initial_states", {}).get(scene.case)
+            snapshot_state = None
+            if state_path:
+                from arise.domain.protocol import EpisodeState
+                from arise.reconstruction.state import snapshot_episode_state
+
+                state = snapshot_episode_state(
+                    scene, read_contract(state_path, EpisodeState), str(args.source)
+                )
+                snapshot_state = output / "proposal-initial-state.yaml"
+                write_contract(snapshot_state, state)
             phase = {
                 "native.inspect": "inspect",
                 "native.physics": "physics",
+                "native.response": "physics",
                 "native.render": "appearance",
             }[call.name]
             result = self.benchmark.frozen.evaluate.phase(
@@ -886,6 +1169,8 @@ class HostTools:
                 phase,
                 frames=getattr(args, "frames", None),
                 diagnostic_until_s=getattr(args, "until_s", None),
+                **({"execution_profile": "plant"} if call.name == "native.response" else {}),
+                **({"capture_contacts": True} if args.capture_contacts else {}),
             )
             if result.get("valid"):
                 full = result.pop("report")
@@ -893,6 +1178,40 @@ class HostTools:
                     output / ("inspect.yaml" if phase == "inspect" else "replay.yaml")
                 )
                 result["captured_scene"] = str(output / "scene.yaml")
+                write_contract(output / "proposal-scene.yaml", scene)
+                result["proposal_scene"] = str(output / "proposal-scene.yaml")
+                if snapshot_state:
+                    result["proposal_initial_state"] = str(snapshot_state)
+                    self.latest_proposal = {
+                        "scene": result["proposal_scene"],
+                        "initial_state": str(snapshot_state),
+                        "native_feedback": result["report_path"],
+                        "run": result.get("run"),
+                        "review_images": result.get("review_images", []),
+                    }
+                from arise.runtime.provenance import digest
+                from arise.runtime.store import Store
+
+                input_sha = digest(args.source)
+                with Store(self.runner.root / "ledger.sqlite") as store:
+                    constructed = store.db.execute(
+                        "SELECT detail FROM events WHERE entity=? AND kind='method_constructed' "
+                        "AND json_extract(detail,'$.scene_sha256')=? ORDER BY id DESC LIMIT 1",
+                        (workspace.name, input_sha),
+                    ).fetchone()
+                result["measurement_identity"] = {
+                    "episode": scene.case,
+                    "input_scene_sha256": input_sha,
+                    "effective_scene_sha256": digest(output / "scene.yaml"),
+                    "execution_profile": full.get("execution_profile"),
+                    "diagnostic_until_s": full.get("diagnostic_until_s"),
+                    "method_pin": self.method.pin.model_dump() if self.method else None,
+                    "available_capabilities": {
+                        k: v.pin.model_dump() for k, v in self.capabilities.items()
+                    },
+                    "constructed_by": json.loads(constructed[0]) if constructed else None,
+                    "scope": "Bound to this capture; available programs do not prove application",
+                }
                 result["diagnostics"] = {
                     name: full[name]
                     for name in (
@@ -934,20 +1253,49 @@ class HostTools:
                     result["diagnostics"]["camera_images"] = camera_image_diagnostics(
                         output / "inspect.npz", tuple(s.name for s in scene.sensors)
                     )
-                    if self.review_cameras:
-                        from arise.rendering.media import initial_review
-
-                        bundle = self.benchmark.frozen.evaluate.recording(
-                            self.benchmark.episodes[scene.case], scene.case
-                        )
-                        preview = output / "review.jpg"
-                        initial_review(bundle, output / "inspect.npz", self.review_cameras, preview)
-                        result["review_images"] = [str(preview)]
                 else:
                     from arise.simulation.diagnostics import diagnose
 
                     result["diagnostics"]["motion"] = diagnose(output / "scene.yaml", output)
-            return {**result, "scope": "fitting diagnostic tool; host stage acceptance is separate"}
+                if self.review_cameras:
+                    from subprocess import SubprocessError
+
+                    from arise.rendering.media import paired_review
+
+                    bundle = self.benchmark.frozen.evaluate.recording(
+                        self.benchmark.episodes[scene.case], scene.case
+                    )
+                    try:
+                        visual = paired_review(
+                            bundle, output, self.review_cameras, output / "review"
+                        )
+                    except (ValueError, OSError, RuntimeError, SubprocessError) as error:
+                        visual = {
+                            "available": False,
+                            "error": str(error)[:1000],
+                            "scope": "Completed native measurement retained. Repair the "
+                            "read-only media export; do not repeat physics for an image error.",
+                        }
+                        with Store(self.runner.root / "ledger.sqlite") as store:
+                            store.event(
+                                workspace.name,
+                                "native_review_export_failed",
+                                {
+                                    "run": result["run"],
+                                    **visual,
+                                },
+                            )
+                    result["visual_evidence"] = visual
+                    result["review_images"] = visual.get("images", [])
+            result = {
+                **result,
+                "scope": "fitting diagnostic tool; host stage acceptance is separate",
+            }
+            if physics_key is not None and result.get("valid"):
+                from arise.rsi.native_memory import remember
+
+                remember(self.runner.root, workspace.name, physics_key, result)
+            return result
         request = output / "request.yaml"
         write_contract(request, call)
         worker_args = ()
@@ -977,6 +1325,8 @@ class HostTools:
                 outputs += tuple(
                     output / f"preview-camera-{i:02d}.png" for i in range(len(args.cameras))
                 )
+        if isinstance(args, RecordingArguments) and args.include_trajectory:
+            outputs += (output / "source-trajectory.npz",)
         tool = self.registry.capabilities["python"]
         description = tool.describe()
         result = tool.run(

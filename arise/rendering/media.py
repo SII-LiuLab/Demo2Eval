@@ -16,7 +16,7 @@ from PIL import Image
 
 from arise.adapters.datasets import frames as recording_frames
 from arise.adapters.datasets import read_bindings, read_episode
-from arise.adapters.datasets.video import video_info
+from arise.adapters.datasets.video import video_frames, video_info
 from arise.domain.recording import HdfBindings
 from arise.runtime.provenance import digest
 
@@ -188,6 +188,209 @@ def initial_review(bundle, native_packet: Path, cameras: tuple[str, ...], output
             indent=2,
         )
     )
+
+
+def _review_video_frames(path, chosen, expected):
+    wanted, selected, count = set(map(int, chosen)), {}, 0
+    with video_frames(path) as frames:
+        for index, pixels in enumerate(frames):
+            if index in wanted:
+                selected[index] = pixels
+            count += 1
+    if count != expected or set(selected) != wanted:
+        raise ValueError("review video contradicts stored capture frame identities")
+    return selected
+
+
+def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path) -> dict:
+    """Bind fitting source/native pixels by original frame index, including failed replays."""
+    from PIL import ImageDraw, ImageOps
+
+    from arise.adapters.datasets import camera_times, frame
+
+    output.mkdir(parents=True, exist_ok=True)
+    source_root = bundle.root if bundle.root.is_dir() else bundle.root.parent
+    if output.resolve().is_relative_to(source_root.resolve()):
+        raise ValueError("fitting reviews must remain outside original recordings")
+    inspect_packet = rollout / "inspect.npz"
+    trace_path = rollout / "replay.npz"
+    buffers = rollout / "frames.npz"
+    videos = trace_path.exists() and all((rollout / f"{name}.mp4").is_file() for name in cameras)
+    if (not inspect_packet.exists()
+        and not (trace_path.exists() and buffers.exists()) and not videos):
+        return {"available": False, "reason": "no saved fitting RGB buffers or complete videos"}
+    images, views = [], []
+    with ExitStack() as stack:
+        packet = (
+            stack.enter_context(np.load(
+                inspect_packet if inspect_packet.exists() else buffers, allow_pickle=False
+            )) if inspect_packet.exists() or buffers.exists() else None
+        )
+        trace = (
+            stack.enter_context(np.load(trace_path, allow_pickle=False))
+            if not inspect_packet.exists()
+            else None
+        )
+        contact_times = []
+        if trace is not None and "contacts_force_xyz_N_depth_m_count" in trace:
+            from arise.simulation.diagnostics import contact_summary
+
+            for row in contact_summary(trace, limit=12):
+                stamp = row["penetration_time_s"]
+                if all(abs(stamp - old) > 0.05 for old in contact_times):
+                    contact_times.append(stamp)
+                if len(contact_times) == 3:
+                    break
+        for camera in cameras:
+            pixels = packet[camera][None] if trace is None else (
+                packet[f"rgb_{camera}"] if packet is not None else None
+            )
+            indices = np.array([0]) if trace is None else (
+                packet[f"indices_{camera}"] if packet is not None
+                else trace[f"capture_{camera}_indices"]
+            )
+            native_times = np.array([0.0]) if trace is None else trace[f"capture_{camera}_s"]
+            native_slots = np.arange(len(native_times))
+            if trace is not None and len(indices) != len(native_times):
+                captured = trace[f"capture_{camera}_indices"]
+                if len(captured) != len(native_times) or len(np.unique(captured)) != len(captured):
+                    raise ValueError("native capture clock identities disagree")
+                slots = {int(index): slot for slot, index in enumerate(captured)}
+                if not all(int(index) in slots for index in indices):
+                    raise ValueError("RGB preview samples lack attested capture identities")
+                native_slots = np.array([slots[int(index)] for index in indices])
+                native_times = native_times[native_slots]
+            if ((pixels is not None and len(pixels) != len(indices))
+                or len(indices) != len(native_times)):
+                raise ValueError("fitting RGB buffers and capture identities disagree")
+            if not len(indices):
+                continue
+            chosen = np.unique(np.linspace(0, len(indices) - 1, min(8, len(indices))).astype(int))
+            if contact_times:
+                chosen = np.unique([
+                    *np.linspace(0, len(indices) - 1, min(5, len(indices))).astype(int),
+                    *(int(np.argmin(abs(native_times - stamp))) for stamp in contact_times),
+                ])
+            if pixels is None:
+                pixels = _review_video_frames(rollout / f"{camera}.mp4", chosen, len(indices))
+            origin = (
+                int(trace["origin_unix_ns"])
+                if trace is not None and "origin_unix_ns" in trace
+                else 0
+            )
+            source_times = camera_times(bundle, camera, origin) if trace is not None else None
+            # Keep later phases visible without shrinking every tile into one wide strip.
+            for page, group in enumerate(np.array_split(chosen, (len(chosen) + 3) // 4)):
+                sheet = Image.new("RGB", (512 * len(group), 2 * (384 + 28)), "white")
+                painter = ImageDraw.Draw(sheet)
+                pairs = []
+                for column, j in enumerate(group):
+                    source_index = int(indices[j])
+                    pair = (frame(bundle, camera, source_index), pixels[j])
+                    for row, rgb in enumerate(pair):
+                        tile = ImageOps.contain(Image.fromarray(rgb), (512, 384))
+                        x, y = column * 512, row * (384 + 28)
+                        sheet.paste(tile, (x, y + 28))
+                        label = ("SOURCE" if row == 0 else "NATIVE") + (
+                            f" {camera} frame={source_index}"
+                        )
+                        if trace is not None:
+                            stamp = source_times[source_index] if row == 0 else native_times[j]
+                            label += f" t={stamp:.4f}s"
+                        painter.text((x + 6, y + 6), label, fill="black")
+                    pairs.append(
+                        {
+                            "source_frame": source_index,
+                            "native_capture_index": int(native_slots[j]),
+                            "source_s": float(source_times[source_index])
+                            if trace is not None
+                            else None,
+                            "native_s": float(native_times[j]),
+                        }
+                    )
+                suffix = "" if page == 0 else f"-{page + 1:02d}"
+                path = output / f"{camera}-source-native{suffix}.jpg"
+                sheet.save(path, quality=92)
+                images.append(str(path.resolve()))
+                views.append(
+                    {
+                        "camera": camera,
+                        "image": str(path.resolve()),
+                        "sha256": digest(path),
+                        "pairs": pairs,
+                    }
+                )
+        event_path = rollout / "event-frames.npz"
+        if trace is not None and event_path.is_file():
+            events = stack.enter_context(np.load(event_path, allow_pickle=False))
+            stamps = events["times_s"]
+            names = events["names"].astype(str)
+            event_limit = max(4, 2 * len(trace.get("robot_names", ())) + 2)
+            if len(stamps) != len(names) or len(stamps) > event_limit:
+                raise ValueError("native diagnostic event identities are invalid")
+            for camera in cameras:
+                pixels = events[f"rgb_{camera}"]
+                if len(pixels) != len(stamps):
+                    raise ValueError("event pixels and native timestamps disagree")
+                if not len(stamps):
+                    continue
+                source_times = camera_times(bundle, camera, origin)
+                sheet = Image.new("RGB", (512 * len(stamps), 824), "white")
+                painter, pairs = ImageDraw.Draw(sheet), []
+                for column, (stamp, label) in enumerate(zip(stamps, names, strict=True)):
+                    index = int(np.argmin(np.abs(source_times - stamp)))
+                    for row, rgb in enumerate((frame(bundle, camera, index), pixels[column])):
+                        x, y = column * 512, row * 412
+                        sheet.paste(ImageOps.contain(Image.fromarray(rgb), (512, 384)), (x, y + 28))
+                        actual = source_times[index] if row == 0 else stamp
+                        prefix = "SOURCE nearest" if row == 0 else "NATIVE event"
+                        painter.text(
+                            (x + 5, y + 5), f"{prefix} {label} t={actual:.4f}s", fill="black"
+                        )
+                    pairs.append(
+                        {
+                            "event": label,
+                            "source_frame": index,
+                            "source_s": float(source_times[index]),
+                            "native_s": float(stamp),
+                        }
+                    )
+                path = output / f"{camera}-physical-events.jpg"
+                sheet.save(path, quality=92)
+                images.append(str(path.resolve()))
+                views.append(
+                    {
+                        "camera": camera,
+                        "image": str(path.resolve()),
+                        "sha256": digest(path),
+                        "pairs": pairs,
+                        "scope": "Diagnostic event times, separate from CV scoring samples",
+                    }
+                )
+    manifest = {
+        "split": "fit",
+        "available": bool(images),
+        "episode": bundle.episode,
+        "scope": "Matched fitting source/current native RGB; no new simulation or score",
+        "rgb_capture": "initial-packet" if inspect_packet.exists() else
+        "saved-buffers" if buffers.exists() else "complete-video",
+        "contact_peak_times_s": contact_times,
+        "native_rgb_sha256": {
+            str(path.resolve()): digest(path) for path in (
+                (inspect_packet,) if inspect_packet.exists() else
+                (buffers,) if buffers.exists() else
+                tuple(rollout / f"{name}.mp4" for name in cameras)
+            )
+        },
+        "native_trace_sha256": digest(trace_path) if trace_path.exists() else None,
+        "layout": "Source upper row, native lower row; each row has a 28px header. "
+        "Display tiles fit 512x384; sheet coordinates are not raw-image coordinates.",
+        "images": images,
+        "views": views,
+    }
+    path = output / "visual-evidence.json"
+    path.write_text(json.dumps(manifest, indent=2) + "\n")
+    return {**manifest, "manifest": str(path.resolve()), "manifest_sha256": digest(path)}
 
 
 def export_comparison(
@@ -375,7 +578,8 @@ def export_comparison(
     return result
 
 
-def export_preview(manifest: Path, output: Path):
+def export_preview(manifest: Path, output: Path, *, diagnostic: bool = False):
+    """Reuse captured RGB; explicit diagnosis permits an honestly labelled failed rollout."""
     a = SimpleNamespace(manifest=manifest, output=output)
     m = json.loads(manifest.read_text())
     for path, version in m["sources"].items():
@@ -391,14 +595,16 @@ def export_preview(manifest: Path, output: Path):
     data = np.load(frames_path)
     views = m["views"]
     if not (
-        report["task_outcome"]["success"]
+        (diagnostic or report["task_outcome"]["success"] is True)
         and report["pose_injections_after_reset"] == 0
         and report["diagnostic_until_s"] is None
         and abs(report["source_duration_s"] - report["duration_s"]) < 1e-7
         and report["solver_settings"]["valid"]
         and all(v["valid"] for v in report["actuator_drive_types"].values())
     ):
-        raise ValueError("Plain video requires verified successful complete physical dynamics")
+        raise ValueError(
+            "Preview requires audited complete dynamics; failed outcomes need diagnostic=True"
+        )
     if (
         report["capture_mode"] != "diagnostic_keyframes"
         or not views
@@ -535,7 +741,9 @@ def export_preview(manifest: Path, output: Path):
             "native_camera_resolution": [w, h],
             "camera_positions": dict(zip(views, positions, strict=True)),
         },
-        "task_success": True,
+        "task_success": report["task_outcome"].get("success"),
+        "diagnostic": diagnostic,
+        "policy_observation_certified": False,
         "pose_injections_after_reset": 0,
         "contact_penetration_max_m": report["contact_penetration_max_m"],
         "physical_steps": report["physical_steps"],
@@ -552,8 +760,9 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("manifest", type=Path)
     p.add_argument("output", type=Path)
+    p.add_argument("--diagnostic", action="store_true", help="Retain failed task outcomes honestly")
     a = p.parse_args()
-    export_preview(a.manifest, a.output)
+    export_preview(a.manifest, a.output, diagnostic=a.diagnostic)
 
 
 if __name__ == "__main__":

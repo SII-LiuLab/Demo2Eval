@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ARISE · 重建与进化</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#main" aria-label="ARISE 实验报告"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 25 16 5l12 20M9 19h14M16 5v20"/></svg><b>ARISE</b><span>重建与进化</span></a>
+  <div class="connection"><span class="signal" id="signal"></span><span id="connection" role="status">正在读取实验记录</span></div>
+</header>
+<main id="main">
+  <div class="opening"><div><h1 id="phase">每一步，都有证据。</h1><p id="identity" class="code"></p></div><div class="state-line"><span class="badge" id="status">读取中</span><time id="updated"></time></div></div>
+  <nav id="reportTabs" class="report-tabs" aria-label="选择实验记录"></nav>
+  <nav id="stages" aria-label="实验整体阶段"></nav>
+  <div id="attention" role="status" hidden></div>
+  <div class="workspace">
+    <aside><div class="section-title"><h2 id="sceneListTitle">五个场景</h2><span id="sceneCount" class="muted"></span></div><div id="scenes"></div>
+      <div class="account"><h3>时间与用量</h3><dl id="usage"></dl><p class="note">未结算调用保留未知部分。工具等待与报告刷新不算研究进展。</p></div>
+    </aside>
+    <article>
+      <div class="scene-heading"><div><h2 id="sceneTitle">等待场景入场</h2><p id="sceneMeta" class="muted"></p></div><span id="methodMark" class="version"></span></div>
+      <div class="health-overview"><div><strong id="healthHeadline">正在核实运行状态</strong><p id="healthExplanation"></p></div><span id="replayBadge" class="badge"></span></div>
+      <dl id="taskBrief" class="task-brief" aria-label="当前任务事实与下一实验"></dl>
+      <section class="loop-section" aria-labelledby="loopTitle">
+        <div class="section-title"><h3 id="loopTitle">正在怎样推进</h3><span id="flowStatus" class="badge"></span></div>
+        <div class="loop-diagram"><ol id="loop" aria-label="场景构建的实际循环"></ol><div class="return-path"><svg viewBox="0 0 800 26" preserveAspectRatio="none" aria-hidden="true"><path d="M780 0v10q0 10-10 10H150q-10 0-10-10V0m-5 6 5-6 5 6"/></svg><span>保留有效部分，带着反馈继续构建</span></div><div id="loopBranches" class="loop-branches"></div><p id="expertLive" class="expert-live" hidden></p></div>
+        <p id="flowReason" class="flow-reason"></p><div id="flowFacts" class="fact-line"></div>
+        <p class="note">这些是已经观察到的环节，不是必须依次通过的门槛。流程继续、完整重放、任务成功和方法收益分别判断。</p>
+      </section>
+      <section class="measurements" aria-labelledby="measurementTitle">
+        <div class="section-title"><div><h3 id="measurementTitle">重建质量，逐次看见</h3><p class="muted">点击一个测量点，查看它的版本、判断和画面。</p></div><label class="check"><input type="checkbox" id="follow" checked>跟随最新测量</label></div>
+        <div class="selection-line"><label>当前查看 <select id="candidate" aria-label="选择候选与测量记录"></select></label><span id="latestCandidate" class="muted"></span></div>
+        <div class="filters"><label>历程<select id="runSelect" aria-label="选择场景会话"></select></label><label>采样范围<select id="scope" aria-label="选择可比较的采样范围"></select></label><label>视图<select id="view" aria-label="选择相机视图"><option value="all">保守汇总</option></select></label><label>指标<select id="metric"><option value="ssim">SSIM ↑</option><option value="psnr">PSNR ↑</option><option value="lpips">LPIPS ↓</option></select></label></div>
+        <p class="note version-help">S：候选 · M：完整方法 · T：组件 · A：评估 · N：原生试验。预热轮次独立记录；未知值保持缺失。</p><dl id="metricReadout" class="metric-readout"></dl><div id="chart"></div><div id="legend"></div><p id="chartScope" class="note"></p>
+      </section>
+      <section class="evidence" aria-labelledby="evidenceTitle">
+        <div class="section-title"><h3 id="evidenceTitle">这次测量说明了什么</h3><span id="selectedMark" class="muted"></span></div>
+        <div id="measurementVerdict" class="fact-line"></div><p id="ownerText" class="assessment"></p><dl id="intent" class="intent"></dl><p id="diagnosis" class="muted"></p>
+        <div class="section-title media-heading"><h4>对应的已保存画面</h4><span id="imageScope" class="muted"></span></div><div id="images"></div><div id="videos"></div>
+        <details><summary>测量记录与证据身份</summary><pre id="session"></pre></details>
+      </section>
+      <section class="expert"><div class="section-title"><h3>专家如何改变下一步</h3><span class="muted">建议、探测与实测收益分别留痕</span></div><div id="reviews"></div></section>
+      <details class="history"><summary>全部候选与测量记录 <span id="historyCount"></span></summary><div class="table-scroll"><table><thead><tr><th>记录</th><th>时间</th><th>方法</th><th>SSIM</th><th>PSNR</th><th>完整重放</th><th>任务结果</th></tr></thead><tbody id="history"></tbody></table></div></details>
+    </article>
+  </div>
+  <section class="operations"><div><div class="section-title"><h2>宿主正在执行</h2><span id="jobCount" class="muted"></span></div><div id="jobs"></div></div><div><h2>方法如何沉淀</h2><div id="methods"></div><p class="note">M 标注方法，T 标注可复用工具。发布、实际执行和下游收益不能互相替代。</p></div></section>
+<footer><div><h3>实验仍由独立宿主管理</h3><p id="health"></p><details id="pauseHistory" hidden><summary>查看暂停时的历史中断</summary><p id="pauseHistoryText"></p></details><code id="controlPath"></code></div><p class="note">只读页面，每 5 秒更新。同一源指纹与相同测量协议才连线；没有测量的值保持缺失。保留场景回归与干净重建分别报告。</p></footer>
+</main>
+<div id="tip" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>

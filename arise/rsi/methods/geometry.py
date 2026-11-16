@@ -10,18 +10,14 @@ import yaml
 from pydantic import Field, model_validator
 
 from arise.domain.contracts import Contract, SceneSpec, read_contract, write_contract
+from arise.domain.control_alignment import ControlFitArguments
 from arise.runtime.artifacts import referenced_files
+from arise.runtime.process import PauseRequested
 from arise.runtime.provenance import digest
 from arise.runtime.store import Store
 
 INPUT_CONTRACT = "arise-geometric-plan-1"
 PREPARED_CONTRACT = "arise-prepared-geometry-1"
-
-
-class PreparedScene(Contract):
-    scene: Path
-    initial_state: Path
-    diagnostics: dict = Field(default_factory=dict)
 
 
 def prepared_scene(value, artifact_root):
@@ -40,19 +36,42 @@ def prepared_scene(value, artifact_root):
         "candidate_scene": str(proposal.scene),
         "initial_state": str(proposal.initial_state),
         "diagnostics": proposal.diagnostics,
+        **(
+            {
+                "operations": [
+                    step.model_dump(mode="json", exclude_none=True) for step in proposal.operations
+                ]
+            }
+            if proposal.operations
+            else {}
+        ),
         "scope": "archived geometric proposal; independent native assessment remains required",
     }
 
 
 class GeometryStep(Contract):
-    operation: Literal["calibrate", "initialize"]
+    operation: Literal["calibrate", "initialize", "control_fit"]
     camera: str | None = None
+    response: dict | None = None
 
     @model_validator(mode="after")
     def camera_role(self):
         if (self.operation == "calibrate") != (self.camera is not None):
             raise ValueError("only camera calibration steps name a camera")
+        if self.operation == "control_fit":
+            if self.response is None or "source" in self.response:
+                raise ValueError("response steps need arguments with a host-bound source")
+            ControlFitArguments.model_validate({**self.response, "source": "/host/bound-scene"})
+        elif self.response is not None:
+            raise ValueError("only control fitting steps accept response arguments")
         return self
+
+
+class PreparedScene(Contract):
+    scene: Path
+    initial_state: Path
+    diagnostics: dict = Field(default_factory=dict)
+    operations: tuple[GeometryStep, ...] = Field(default=(), max_length=8)
 
 
 class GeometryPlan(Contract):
@@ -163,15 +182,16 @@ class _ComposedRecovery:
                 raise RuntimeError(
                     "composed invocation still pending; recover it through Runner first"
                 )
-        if len(attempts) >= 2:
+        if sum(self.executed(a) is not False for a in attempts) >= 2:
             raise RuntimeError("composed attempt limit exhausted; retain prior evidence")
+        suffix = f"-attempt-{len(attempts) + 1:02d}"
         directory = (
             base
             if not attempts
             else (
-                base / (key + "-attempt-02")
+                base / (key + suffix)
                 if key in {"planner", "refiner"}
-                else base.with_name(base.name + "-attempt-02")
+                else base.with_name(base.name + suffix)
             )
         )
         occupied = any(
@@ -185,6 +205,27 @@ class _ComposedRecovery:
         attempts.append({"directory": str(directory)})
         self.save()  # Claim before execution so an interrupted/failed retry gets fresh paths.
         return directory, None
+
+    def executed(self, attempt):
+        """Unstarted/pause records stay paid history, not an evaluated native attempt."""
+        if attempt.get("result", {}).get("execution_started") is False:
+            return False
+        folder = Path(attempt["directory"])
+        with Store(self.runner.root / "ledger.sqlite") as store:
+            rows = store.db.execute(
+                "SELECT definition,started,state FROM runs WHERE instr(definition,?)>0",
+                (str(folder),),
+            ).fetchall()
+        matching = [
+            r
+            for r in rows
+            if any(Path(p).is_relative_to(folder) for p in json.loads(r["definition"])["outputs"])
+        ]
+        if matching:
+            return any(
+                r["started"] is not None or r["state"] in {"queued", "running"} for r in matching
+            )
+        return None
 
     def finish(self, key, result, paths, *, completed=True):
         receipt = dict(result=result, files=_versions(paths))
@@ -210,12 +251,39 @@ def execute_plan(execute, plan, source, initial_state, workspace, output, *, rec
         if step.operation == "calibrate":
             name = "calibration.fit"
             arguments.update(camera=step.camera, initial_state=str(state) if state else None)
+        elif step.operation == "control_fit":
+            name = "control.fit"
+            arguments.update(step.response)
         directory = output / f"step-{index:02d}"
         result = None
         if recovery:
             directory, result = recovery.attempt(f"step-{index:02d}", directory)
         if result is None:
-            result = execute(name, arguments, workspace, directory)
+            try:
+                result = execute(name, arguments, workspace, directory)
+            except PauseRequested:
+                if recovery:
+                    known = recovery.executed(recovery.record["attempts"][f"step-{index:02d}"][-1])
+                    recovery.finish(
+                        f"step-{index:02d}",
+                        {
+                            "state": "paused",
+                            "execution_started": False if known is not True else True,
+                        },
+                        [],
+                        completed=False,
+                    )
+                raise
+            if step.operation == "control_fit":
+                supported = result.get("report", {}).get("recommendation") == "candidate"
+                result = {
+                    **result,
+                    "valid": result.get("state") == "completed"
+                    and bool(result.get("candidate_scene")),
+                    "initial_state": str(state) if state else None,
+                    "candidate_scene": result.get("candidate_scene") if supported else str(current),
+                    "response_adopted": supported,
+                }
             if recovery:
                 paths = list(directory.rglob("*")) if directory.exists() else []
                 paths = [path for path in paths if path.is_file()]
@@ -230,6 +298,8 @@ def execute_plan(execute, plan, source, initial_state, workspace, output, *, rec
             "run": result.get("run"),
             "error": result.get("error"),
         }
+        if step.operation == "control_fit":
+            row["response_adopted"] = result.get("response_adopted")
         if step.operation == "calibrate":
             row["camera_views"] = result.get("report", {}).get("views", {})
         else:
@@ -266,6 +336,40 @@ def execute_plan(execute, plan, source, initial_state, workspace, output, *, rec
     return result
 
 
+def execute_prepared(host, value, artifact_root, workspace, output):
+    """Use the same admitted tool composition for native comparison and later use."""
+    result = prepared_scene(value, artifact_root)
+    source, state = Path(result["candidate_scene"]), Path(result["initial_state"])
+    host.benchmark.prepare(source, initial_state=state)
+    if not result.get("operations"):
+        return result
+    output.mkdir(parents=True, exist_ok=True)
+    plan = GeometryPlan(steps=result["operations"])
+    recovery = _ComposedRecovery(
+        output,
+        {
+            "operations": plan.model_dump(mode="json"),
+            "inputs": _versions([*_world_files(result), Path(__file__)]),
+            "benchmark": getattr(host.benchmark.frozen, "identity", None),
+        },
+        host.runner,
+    )
+    result = execute_plan(
+        host.operation,
+        plan,
+        source,
+        state,
+        workspace,
+        output,
+        recovery=recovery,
+    )
+    if result["valid"]:
+        host.benchmark.prepare(
+            Path(result["candidate_scene"]), initial_state=Path(result["initial_state"])
+        )
+    return result
+
+
 def execute_published(host, args, workspace, output):
     if not available(host):
         raise ValueError(
@@ -276,6 +380,47 @@ def execute_published(host, args, workspace, output):
     prepared = host.method.definition.get("output_contract") == PREPARED_CONTRACT
     # Metadata-reading plans need the same explicit source closure as prepared geometry.
     data = yaml.safe_load(path.read_text())
+    context_inputs = ()
+    context = getattr(args, "evidence", None)
+    if context is not None:
+        context = context.resolve()
+        if (
+            not context.is_relative_to(workspace.resolve())
+            or not context.is_file()
+            or context.stat().st_size > 65536
+        ):
+            raise ValueError("runtime method evidence needs a bounded owned fitting document")
+        extra = yaml.safe_load(context.read_text())
+        if not isinstance(extra, dict) or {"scene", "initial_state"} & extra.keys():
+            raise ValueError("runtime fitting context cannot replace the explicit scene/reset")
+        from arise.rsi.input_admission import fitting_read_access
+
+        roots, admitted = fitting_read_access(
+            getattr(getattr(host, "runner", None), "root", None), workspace, host.benchmark.config
+        )
+        admitted.add(path.resolve())
+        selected = {context}
+
+        def pin(value):
+            if isinstance(value, dict):
+                for item in value.values():
+                    pin(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    pin(item)
+            elif isinstance(value, str) and Path(value).is_absolute():
+                item = Path(value).resolve()
+                if not item.is_file() or not (
+                    any(item.is_relative_to(root) for root in roots) or item in admitted
+                ):
+                    raise ValueError("runtime fitting files must be owned or already admitted")
+                selected.add(item)
+
+        pin(extra)
+        if len(selected) > 128:
+            raise ValueError("select at most 128 runtime fitting files")
+        data = {**data, **extra}
+        context_inputs = tuple(sorted(selected))
     composing = bool(host.method.definition.get("plan_entrypoint"))
 
     def request_inputs(request, source, state):
@@ -292,6 +437,7 @@ def execute_published(host, args, workspace, output):
             request.write_text(text)
         return (
             *getattr(host.benchmark.config, "method_inputs", ()),
+            *context_inputs,
             source,
             *((state,) if state is not None else ()),
             *referenced_files(read_contract(source, SceneSpec)),
@@ -310,6 +456,7 @@ def execute_published(host, args, workspace, output):
         )
         inputs = (
             path,
+            *context_inputs,
             *getattr(host.benchmark.config, "method_inputs", ()),
             source,
             *((state,) if state is not None else ()),
@@ -400,14 +547,38 @@ def execute_published(host, args, workspace, output):
         return {"valid": False, "method_run": run, **composition, "scope": "method proposal failed"}
     value = yaml.safe_load(report.read_text())["output"]
     if prepared:
-        result = prepared_scene(value, refine_output / "artifacts")
+        result = execute_prepared(
+            host, value, refine_output / "artifacts", workspace, refine_output / "operations"
+        )
+        if getattr(host, "runner", None) is not None:
+            selected = Path(result["candidate_scene"]) if result.get("candidate_scene") else None
+            with Store(host.runner.root / "ledger.sqlite") as store:
+                store.event(
+                    workspace.name,
+                    "method_constructed",
+                    {
+                        **host.method.pin.model_dump(),
+                        "run": run["id"],
+                        "state": "completed" if result["valid"] else "failed",
+                        "scene": str(selected) if selected else None,
+                        "scene_sha256": digest(selected) if selected else None,
+                        "native_runs": [r["run"] for r in result.get("steps", []) if r.get("run")],
+                        "scope": "Controlled construction; native quality unmeasured",
+                    },
+                )
+        if not result["valid"]:
+            if recovery:
+                recovery.finish("refiner", run, _worker_files(request, report), completed=False)
+            return {
+                **result,
+                **composition,
+                "method_run": run["id"],
+                "method": host.method.pin.model_dump(mode="json"),
+            }
         if recovery and not saved:
             recovery.finish(
                 "refiner", run, [*_worker_files(request, report), *_world_files(result)]
             )
-        host.benchmark.prepare(
-            Path(result["candidate_scene"]), initial_state=Path(result["initial_state"])
-        )
         return {
             **result,
             **composition,

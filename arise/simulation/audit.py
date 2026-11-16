@@ -18,20 +18,22 @@ def rigid_body_dynamics(environment) -> dict:
         name = obj.instance_config["label"]
         asset = assets[instances[name]]
         mass = float(obj.get_mass())
-        inertia = np.asarray(
-            obj._rigid_prim_view._physics_view.get_inertias()[0].tolist()
-        ).reshape(3, 3)
+        inertia = np.asarray(obj._rigid_prim_view._physics_view.get_inertias()[0].tolist()).reshape(
+            3, 3
+        )
         eigenvalues = np.linalg.eigvalsh(inertia)
         valid = bool(
-            np.isfinite(mass) and abs(mass - asset.physics.mass_kg) < 1e-6
-            and np.isfinite(inertia).all() and (eigenvalues > 0).all()
+            np.isfinite(mass)
+            and abs(mass - asset.physics.mass_kg) < 1e-6
+            and np.isfinite(inertia).all()
+            and (eigenvalues > 0).all()
         )
         expected = None
         if asset.shape == "box" and asset.collision == "primitive":
             dimensions = np.asarray(asset.dimensions_m)
             expected = asset.physics.mass_kg * (np.sum(dimensions**2) - dimensions**2) / 12
             valid &= bool(
-                np.allclose(np.sort(eigenvalues), np.sort(expected), rtol=.02, atol=1e-10)
+                np.allclose(np.sort(eigenvalues), np.sort(expected), rtol=0.02, atol=1e-10)
             )
         bodies[name] = {
             "expected_mass_kg": asset.physics.mass_kg,
@@ -50,11 +52,17 @@ def rigid_body_dynamics(environment) -> dict:
                 properties = properties.cpu().numpy()
             stiffness = -np.asarray(properties)[..., 2]
             springs = stiffness > 0
-            active = bool(np.isfinite(stiffness).all() and (stiffness >= 0).all()
-                          and springs.any() and np.allclose(
-                              stiffness[springs], asset.physics.contact_stiffness_n_m,
-                              rtol=5e-7, atol=0,
-                          ))
+            active = bool(
+                np.isfinite(stiffness).all()
+                and (stiffness >= 0).all()
+                and springs.any()
+                and np.allclose(
+                    stiffness[springs],
+                    asset.physics.contact_stiffness_n_m,
+                    rtol=5e-7,
+                    atol=0,
+                )
+            )
             bodies[name]["compliant_contact"] = {
                 "expected_stiffness_n_m": asset.physics.contact_stiffness_n_m,
                 "loaded_stiffness_n_m": stiffness.tolist(),
@@ -118,11 +126,12 @@ def _analytic_box(prim, actor, dimensions_m, unit):
 
 
 def collision_cooking_settings(environment) -> dict:
-    """Attest precision exteriors and analytic box solids against actual native cooking."""
+    """Compare declared convex parts and analytic boxes with loaded native solids."""
     configured = {
         a.name: a
         for a in environment.spec.assets
         if a.collision_cooking
+        or (a.collision == "convex_parts" and a.shape != "curtain")
         or (
             a.shape == "box"
             and a.collision in {"primitive", "convex_parts"}
@@ -131,8 +140,9 @@ def collision_cooking_settings(environment) -> dict:
         )
     }
     scope = (
-        "Native cooked shape equality for declared precision meshes and analytic box solids; "
-        "other unconfigured approximations are not attested."
+        "Native hull equality for declared convex collision parts and analytic boxes. "
+        "This checks the requested collision model, not visual/source geometry truth, "
+        "absence of penetration or unconfigured triangle-mesh approximations."
     )
     if not configured:
         return {"scope": scope, "instances": {}, "valid": True}
@@ -163,7 +173,8 @@ def collision_cooking_settings(environment) -> dict:
             if prim.IsA(UsdGeom.Cube):
                 parts.append(
                     _analytic_box(
-                        prim, actor,
+                        prim,
+                        actor,
                         configured[assets[name]].collision_dimensions_m
                         or configured[assets[name]].dimensions_m,
                         unit,
@@ -224,7 +235,8 @@ def collision_cooking_settings(environment) -> dict:
             "requested": configured[assets[name]].collision_cooking.model_dump(mode="json")
             if configured[assets[name]].collision_cooking
             else {
-                "shape": "box",
+                "shape": configured[assets[name]].shape,
+                "collision": configured[assets[name]].collision,
                 "dimensions_m": list(
                     configured[assets[name]].collision_dimensions_m
                     or configured[assets[name]].dimensions_m
@@ -239,6 +251,30 @@ def collision_cooking_settings(environment) -> dict:
         "instances": results,
         "valid": set(results) == expected and all(r["valid"] for r in results.values()),
     }
+
+
+def verify_collision_cooking(environment, output):
+    """Retain the complete failure before returning a bounded actionable exception."""
+    import json
+
+    result = collision_cooking_settings(environment)
+    path = output.parent / "collision-audit.json"
+    path.write_text(json.dumps(result, indent=2))
+    if not result["valid"]:
+        failed = [
+            {
+                "instance": name,
+                "part": part["path"].rsplit("/", 1)[-1],
+                "surface_error_m": part.get("convex_surface_error_m"),
+                "status": part.get("status"),
+            }
+            for name, row in result["instances"].items()
+            for part in row["parts"] if not part["valid"]
+        ]
+        raise ValueError(
+            f"native collision solids differ; failed parts={failed[:6]}; full audit: {path}"
+        )
+    return result
 
 
 def camera_clipping_settings(environment) -> dict:
@@ -309,9 +345,11 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
             UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is not False
         )
 
-    expected_assets = {
-        f"{scene.task.name}_{asset.name}": asset for asset in scene.assets
-    } if scene is not None else {}
+    expected_assets = (
+        {f"{scene.task.name}_{asset.name}": asset for asset in scene.assets}
+        if scene is not None
+        else {}
+    )
     roots = {}
     for root in stage.Traverse():
         if root.GetCustomDataByKey("arise:collisionModel") != "authored-child-meshes-1":
@@ -319,7 +357,8 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
         visual, declared, unexpected, materials = [], [], [], {}
         asset = expected_assets.get(root.GetParent().GetName())
         expected = (
-            asset.contact_coefficients if asset is not None
+            asset.contact_coefficients
+            if asset is not None
             else root.GetCustomDataByKey("arise:contactCoefficients")
         )
         for prim in Usd.PrimRange(root):
@@ -364,12 +403,19 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
 
                         native = PhysxSchema.PhysxCollisionAPI(prim)
                         loaded = [
-                            native.GetContactOffsetAttr().Get(), native.GetRestOffsetAttr().Get(),
+                            native.GetContactOffsetAttr().Get(),
+                            native.GetRestOffsetAttr().Get(),
                         ]
                         row["contact_offsets_m"] = {"requested": [offset, 0], "loaded": loaded}
-                        row["valid"] &= bool(None not in loaded and np.allclose(
-                            loaded, [offset, 0], rtol=5e-7, atol=0,
-                        ))
+                        row["valid"] &= bool(
+                            None not in loaded
+                            and np.allclose(
+                                loaded,
+                                [offset, 0],
+                                rtol=5e-7,
+                                atol=0,
+                            )
+                        )
                     requested = root.GetCustomDataByKey("arise:compliantContact")
                     if requested is not None:
                         from pxr import PhysxSchema
@@ -377,10 +423,14 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
                         compliant = (
                             PhysxSchema.PhysxMaterialAPI(material.GetPrim()) if material else None
                         )
-                        loaded = [
-                            compliant.GetCompliantContactStiffnessAttr().Get(),
-                            compliant.GetCompliantContactDampingAttr().Get(),
-                        ] if compliant else [None, None]
+                        loaded = (
+                            [
+                                compliant.GetCompliantContactStiffnessAttr().Get(),
+                                compliant.GetCompliantContactDampingAttr().Get(),
+                            ]
+                            if compliant
+                            else [None, None]
+                        )
                         force_spring = bool(compliant) and (
                             compliant.GetCompliantContactAccelerationSpringAttr().Get() is False
                         )
@@ -390,9 +440,16 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
                             "loaded_stiffness_damping_SI": loaded,
                             "force_spring": force_spring,
                         }
-                        row["valid"] &= bool(force_spring and None not in loaded and np.allclose(
-                            loaded, requested, rtol=5e-7, atol=0,
-                        ))
+                        row["valid"] &= bool(
+                            force_spring
+                            and None not in loaded
+                            and np.allclose(
+                                loaded,
+                                requested,
+                                rtol=5e-7,
+                                atol=0,
+                            )
+                        )
         roots[str(root.GetPath())] = {
             "visuals": visual,
             "declared_active_colliders": declared,
@@ -406,11 +463,15 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
         if scene is not None:
             requested = {
                 key: getattr(asset.physics, key) if asset and asset.physics else None
-                for key in ("friction_combine_mode", "contact_offset_m",
-                            "max_depenetration_velocity_m_s")
+                for key in (
+                    "friction_combine_mode",
+                    "contact_offset_m",
+                    "max_depenetration_velocity_m_s",
+                )
             }
             authored = {
-                key: root.GetCustomDataByKey(metadata) for key, metadata in (
+                key: root.GetCustomDataByKey(metadata)
+                for key, metadata in (
                     ("friction_combine_mode", "arise:frictionCombineMode"),
                     ("contact_offset_m", "arise:contactOffsetM"),
                     ("max_depenetration_velocity_m_s", "arise:maxDepenetrationVelocityMps"),
@@ -424,7 +485,9 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
             authored["compliant_contact"] = list(law) if law is not None else None
             matches = bool(asset is not None and requested == authored)
             roots[str(root.GetPath())]["scene_contact_contract"] = {
-                "requested": requested, "authored": authored, "valid": matches,
+                "requested": requested,
+                "authored": authored,
+                "valid": matches,
                 "scope": "Independent scene request; recompile stale or disabled asset options.",
             }
             roots[str(root.GetPath())]["valid"] &= matches
@@ -434,7 +497,8 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
 
             loaded = PhysxSchema.PhysxRigidBodyAPI(root).GetMaxDepenetrationVelocityAttr().Get()
             roots[str(root.GetPath())]["max_depenetration_velocity_m_s"] = {
-                "requested": speed, "loaded": loaded,
+                "requested": speed,
+                "loaded": loaded,
                 "scope": "Loaded USD setting; separate native motion verification required.",
             }
             roots[str(root.GetPath())]["valid"] &= bool(
@@ -491,7 +555,8 @@ def solver_settings(stage, solver) -> dict:
         "requested": solver.model_dump(mode="json"),
         "verified_fields": expected,
         "physics_scenes": loaded,
-        "valid": bool(loaded) and all(
+        "valid": bool(loaded)
+        and all(
             {key: values[key] for key in exact} == exact
             and (
                 distance is None
@@ -499,8 +564,10 @@ def solver_settings(stage, solver) -> dict:
                     isinstance(values["friction_correlation_distance_m"], (int, float))
                     and not isinstance(values["friction_correlation_distance_m"], bool)
                     and np.isclose(
-                        values["friction_correlation_distance_m"], distance,
-                        rtol=5e-7, atol=0,
+                        values["friction_correlation_distance_m"],
+                        distance,
+                        rtol=5e-7,
+                        atol=0,
                     )
                 )
             )
@@ -550,7 +617,10 @@ class PhysicsAudit:
         if stage := getattr(environment, "stage", None):
             from pxr import Tf, Usd, UsdPhysics
 
-            objects = environment.scene_manager._rigid_and_dynamic_objects[0].values()
+            objects = [
+                *environment.scene_manager._rigid_and_dynamic_objects[0].values(),
+                *getattr(environment.scene_manager, "_geometry_objects", [{}])[0].values(),
+            ]
             roots = tuple(obj._prim_path.rstrip("/") for obj in objects)
 
             def graph():
@@ -568,6 +638,11 @@ class PhysicsAudit:
                 }
 
             initial = graph()
+            intrinsic = {
+                path: tuple(row["bodies"])
+                for path, row in getattr(environment, "mechanism_readback", {}).items()
+                if row["valid"]
+            }
             forbidden = set()
             changed = set()
 
@@ -581,6 +656,7 @@ class PhysicsAudit:
                 forbidden.update(
                     path
                     for path, bodies in current.items()
+                    if intrinsic.get(path) != bodies
                     if any(
                         body == root or body.startswith(root + "/")
                         for body in bodies
@@ -591,6 +667,7 @@ class PhysicsAudit:
                     "valid": not changed and not forbidden,
                     "changed_joints": sorted(changed),
                     "forbidden_object_joints": sorted(forbidden),
+                    "declared_intrinsic_joints": sorted(intrinsic),
                     "scope": "USD joint body relationships at reset and observed stage changes; "
                     "object state writes are audited separately",
                 }

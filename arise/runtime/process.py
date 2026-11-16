@@ -13,6 +13,10 @@ import time
 from pathlib import Path
 
 
+class PauseRequested(KeyboardInterrupt):
+    """A deliberate pause propagates past scientific and transport retries."""
+
+
 def isolated_environment(source: dict[str, str]) -> dict[str, str]:
     """Keep host policy/network settings; drop a desktop task's identity and API keys."""
     context = {

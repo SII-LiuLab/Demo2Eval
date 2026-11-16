@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from pathlib import Path
 
 from arise.domain.protocol import (
@@ -41,16 +39,6 @@ def audit_episode_access(batch: Path, group: str, access: Path | None):
 
 def episode_fingerprint(bundle) -> str:
     """Content identity independent of episode labels and machine paths."""
-    from arise.runtime.provenance import digest
+    from arise.adapters.datasets import content_fingerprint
 
-    rows = sorted(
-        (
-            s.kind,
-            s.name,
-            digest(s.resource),
-            s.dataset_key,
-            digest(s.timestamps) if s.timestamps else None,
-        )
-        for s in bundle.streams
-    )
-    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    return content_fingerprint(bundle)

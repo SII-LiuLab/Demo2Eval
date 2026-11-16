@@ -14,6 +14,7 @@ from arise.adapters.datasets import (
 )
 from arise.adapters.datasets import (
     command_timeline,
+    content_fingerprint,
     measured_states,
     presentation_rate,
     read_episode,
@@ -26,9 +27,9 @@ from arise.simulation.audit import (
     PhysicsAudit,
     asset_collision_boundaries,
     camera_clipping_settings,
-    collision_cooking_settings,
     rigid_ccd_settings,
     solver_settings,
+    verify_collision_cooking,
 )
 from arise.simulation.capture import capture_rgb
 from arise.simulation.predicates import trajectory_rmse
@@ -74,6 +75,15 @@ class VideoWriter:
         self.proc.stdin.close()
         if self.proc.wait() != 0:
             raise RuntimeError("video encoder failed")
+
+
+def keyframe_indices(times: np.ndarray, count: int, until_s: float | None = None) -> set[int]:
+    """Sample source frame identities within the executed window, including its endpoints."""
+    available = np.arange(len(times)) if until_s is None else np.flatnonzero(times <= until_s)
+    if not len(available):
+        return set()
+    selected = np.linspace(0, len(available) - 1, min(count, len(available))).astype(int)
+    return set(map(int, available[selected]))
 
 
 def run(
@@ -153,10 +163,14 @@ def run(
     captured_indices = {name: [] for name in cameras}
     camera_poses = {name: [] for name in cameras}
     keyframe_images = {name: [] for name in cameras}
+    keyframe_ids = {name: [] for name in cameras}
+    sparse_indices = {
+        name: keyframe_indices(camera_times[name], 24, diagnostic_until_s) for name in cameras
+    }
     selected = (
         {
-            name: set(np.linspace(0, stream.samples - 1, frames_per_camera).astype(int))
-            for name, stream in cameras.items()
+            name: keyframe_indices(camera_times[name], frames_per_camera, diagnostic_until_s)
+            for name in cameras
         }
         if frames_per_camera is not None
         else None
@@ -196,11 +210,7 @@ def run(
     if spec.assets and not boundaries["valid"]:
         bad = [name for name, row in boundaries["assets"].items() if not row["valid"]]
         raise ValueError(f"loaded collision/material boundary differs from the scene: {bad}")
-    collision_cooking = collision_cooking_settings(environment)
-    if not collision_cooking["valid"]:
-        raise ValueError(
-            f"native cooking did not preserve the precision collision mesh: {collision_cooking}"
-        )
+    collision_cooking = verify_collision_cooking(environment, output)
     solver_readback = solver_settings(environment.stage, spec.solver)
     if not solver_readback["valid"]:
         raise ValueError(f"native solver differs from its declared protocol: {solver_readback}")
@@ -215,6 +225,12 @@ def run(
     from arise.simulation.contacts import ContactRecorder, configured_subjects
 
     contacts = ContactRecorder(environment, configured_subjects())
+    from arise.simulation.interaction import InteractionRecorder
+
+    link_recorder = InteractionRecorder(environment)
+    interaction_inventory = link_recorder.inventory(output.parent / "interaction-colliders.json")
+    capture_contacts = os.environ.get("ARISE_CAPTURE_CONTACT_POINTS") == "1"
+    normal_points, friction_points = [], []
     classes = spec.semantic_classes
     semantic_indices = {
         n: set(np.linspace(0, s.samples - 1, 32).astype(int))
@@ -228,6 +244,29 @@ def run(
     outcome = {"success": False, "reason": "recording_end"}
     initial_hold = {r.name: np.r_[r.initial_joint_rad, r.initial_gripper] for r in spec.robots}
     capture_profile = {"batches": 0, "camera_frames_read": 0, "rgb_wall_s": 0.0, "wall_s": 0.0}
+    event_images = {n: [] for n in cameras}
+    event_times, event_names = [], []
+    event_seen = set()
+    robot_filters = {
+        robot.name: [
+            i for i, name in enumerate(contacts.filters) if name.startswith(robot.name + "/")
+        ]
+        for robot in spec.robots
+    }
+    task_subjects = [i for i, name in enumerate(contacts.names) if name in spec.task.objects]
+
+    def capture_event(name):
+        if not capture or name in event_seen:
+            return
+        before = environment.elapsed_s
+        pixels = capture_rgb(environment, tuple(cameras))
+        if environment.elapsed_s != before:
+            raise RuntimeError("event rendering advanced physical time")
+        for camera in cameras:
+            event_images[camera].append(pixels[camera][..., :3].copy())
+        event_times.append(before)
+        event_names.append(name)
+        event_seen.add(name)
 
     def capture_due():
         if not capture:
@@ -267,8 +306,9 @@ def run(
                 label_indices[name].append(index)
             if selected is None:
                 writers[name].write(frame)
-            if selected is not None or capture_buffers:
+            if selected is not None or capture_buffers or index in sparse_indices[name]:
                 keyframe_images[name].append(frame[..., :3].copy())
+                keyframe_ids[name].append(index)
             capture_times[name].append(environment.elapsed_s)
             captured_indices[name].append(index)
         capture_profile["wall_s"] += time.monotonic() - capture_started
@@ -317,6 +357,7 @@ def run(
                 )
             )
             trace_times.append(environment.elapsed_s)
+            link_recorder.read()
             joints.append(
                 np.concatenate(
                     [
@@ -337,6 +378,27 @@ def run(
             )
             gripper_targets.append([actions[r.name][-1] for r in spec.robots])
             contact_trace.append(contacts.read(spec.physics_dt_s))
+            for robot, columns in robot_filters.items():
+                interaction = contact_trace[-1][task_subjects][:, columns, :3]
+                robot_force = np.linalg.norm(interaction, axis=-1).sum()
+                contact_name = robot + ":first_task_contact"
+                if robot_force >= spec.task.contact_force_min_n:
+                    capture_event(contact_name)
+                elif contact_name in event_seen:
+                    capture_event(robot + ":first_task_contact_release")
+            if environment.evaluator.protocol.get("press_actuation", {}).get("activated"):
+                capture_event("physical_button_activation")
+            if outcome.get("success"):
+                capture_event("task_success")
+            if capture_contacts:
+                points = contacts.impulses(spec.physics_dt_s)
+                for key, destination in (("normal", normal_points), ("friction", friction_points)):
+                    if len(points[key]):
+                        destination.append(
+                            np.column_stack(
+                                (np.full(len(points[key]), environment.elapsed_s), points[key])
+                            )
+                        )
             bodies = environment.bodies((*spec.task.objects, *context_names))
             object_poses.append(
                 [np.r_[bodies[n].position, bodies[n].quaternion_xyzw] for n in spec.task.objects]
@@ -368,6 +430,16 @@ def run(
     if audit.binding_report.get("valid") is not True:
         raise RuntimeError(f"native object-binding audit failed: {audit.binding_report}")
     times = np.asarray(trace_times)
+    if capture_contacts:
+        np.savez_compressed(
+            output.parent / "contacts.npz",
+            normal_impulses=np.concatenate(normal_points) if normal_points else np.empty((0, 10)),
+            friction_impulses=np.concatenate(friction_points)
+            if friction_points
+            else np.empty((0, 9)),
+            subjects=np.asarray(contacts.names),
+            filters=np.asarray(contacts.filters),
+        )
     q = np.asarray(joints)
     expected = []
     for robot in spec.robots:
@@ -421,6 +493,7 @@ def run(
         normalized_grippers[reference_valid],
     )
     arrays = {
+        **link_recorder.arrays(),
         "time_s": times,
         "joint_rad": q,
         "joint_reference_valid": reference_valid,
@@ -431,6 +504,16 @@ def run(
         "gripper_limits_si": finger_limits,
         "gripper_joint_units": np.asarray(
             [[f.unit for f in d.fingers] for d in environment.embodiments]
+        ),
+        "gripper_joint_names": np.asarray(
+            [
+                [key.joint_names[int(j)] for j in native.gripper_joint_indices]
+                for key, native in zip(
+                    environment.robot_manager.robot_key,
+                    environment.robot_manager.robot_list,
+                    strict=True,
+                )
+            ]
         ),
         **(
             {"gripper_position_m": np.asarray(grippers), "gripper_limits_m": finger_limits}
@@ -461,6 +544,12 @@ def run(
         {f"capture_{name}_indices": np.asarray(i) for name, i in captured_indices.items()}
     )
     if capture:
+        np.savez_compressed(
+            output.parent / "event-frames.npz",
+            times_s=np.asarray(event_times),
+            names=np.asarray(event_names, dtype=str),
+            **{f"rgb_{n}": np.asarray(p) for n, p in event_images.items()},
+        )
         arrays.update(
             {
                 f"capture_pose_{name}_m_xyzw": np.asarray(value).reshape(-1, 7)
@@ -473,12 +562,11 @@ def run(
         raise RuntimeError("recording bytes changed during native replay")
     np.savez_compressed(output.with_suffix(".npz"), **arrays)
     if capture:
-        if selected is not None or capture_buffers:
-            keyframes = {}
-            for name in cameras:
-                keyframes[f"rgb_{name}"] = np.asarray(keyframe_images[name])
-                keyframes[f"indices_{name}"] = np.asarray(captured_indices[name])
-            np.savez_compressed(output.parent / "frames.npz", **keyframes)
+        keyframes = {}
+        for name in cameras:
+            keyframes[f"rgb_{name}"] = np.asarray(keyframe_images[name])
+            keyframes[f"indices_{name}"] = np.asarray(keyframe_ids[name])
+        np.savez_compressed(output.parent / "frames.npz", **keyframes)
         semantic = {"classes": np.asarray(classes), "instances": np.asarray(spec.task.objects)}
         for name in cameras:
             semantic[f"labels_{name}"] = np.asarray(labels[name])
@@ -492,11 +580,16 @@ def run(
         outcome["reason"] = "recording_end"
     if diagnostic_until_s is not None:
         outcome = {**outcome, "reason": "diagnostic_cutoff"}
+    from arise.simulation.registration import construction_defaults_report
+
     report = {
+        "interaction_inventory": interaction_inventory,
+        "construction_joint_defaults": construction_defaults_report(),
         "mode": source_label,
         "recording_adapter": evidence.adapter,
         "recording_bindings": str(bindings) if bindings else None,
         "source_sha256": source_hashes,
+        "source_fingerprint": content_fingerprint(evidence),
         "source_bytes_verified_after_run": True,
         "scope": "robot/recording model admission only; no reconstructed task"
         if spec.task.kind == "diagnostic"
@@ -548,6 +641,7 @@ def run(
         "scene_sha256": digest(Path(os.environ["ARISE_SCENE"])),
         "task": spec.task.name,
         "predicate_protocol": environment.evaluator.protocol,
+        "intrinsic_mechanisms": getattr(environment, "mechanism_readback", {}),
         "context_bodies_recorded": list(context_names),
         "render_profile": spec.render.model_dump(mode="json") if spec.render else None,
         **(
@@ -599,6 +693,10 @@ def run(
         "pose_injections_after_reset": len(audit.writes),
         "dense_rgb_semantic_buffers": capture_buffers,
         "capture_profile": {"version": "requested-cameras-1", **capture_profile},
+        "diagnostic_events": [
+            {"name": name, "native_s": stamp}
+            for name, stamp in zip(event_names, event_times, strict=True)
+        ],
         "video_timing": "codec presentation cadence; source and actual native capture clocks "
         "remain in replay.npz, without uniform resampling of source actions or observations",
         "runtime_s": elapsed,

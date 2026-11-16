@@ -154,6 +154,8 @@ class AriseTask(TaskEnv):
         # contacts can leave a valid-looking tensor full of zeros.
         carb.settings.get_settings().set_bool("/physics/disableContactProcessing", False)
         super()._post_setup_scene(sim)
+        self.mechanism_readback = {}
+        self._surface_velocity_declared = False
         from pxr import UsdLux
 
         light = UsdLux.DomeLight.Define(self.stage, "/World/AriseLight")
@@ -404,6 +406,19 @@ class AriseTask(TaskEnv):
                 )
 
     def sim_step(self, render=True):
+        if not getattr(self, "_surface_velocity_declared", False) and any(
+            i.motion and i.motion.driver == "surface_velocity" for i in self.spec.instances
+        ):
+            from arise.simulation.motion import declare_surface_velocities
+
+            declare_surface_velocities(self)
+            self._surface_velocity_declared = True
+        if self.spec.joints and not self.mechanism_readback:
+            from arise.simulation.mechanisms import create_mechanisms
+
+            # Geometry actors are spawned during reload_scene, after _post_setup_scene.
+            # Bind constraints before the first environment settling/episode step.
+            self.mechanism_readback = create_mechanisms(self)
         if self.episode_active:
             self.external_motion.step(self.elapsed_s + self.dt)
             self._apply_gripper_limits()
@@ -702,6 +717,10 @@ class AriseTask(TaskEnv):
         names = self.spec.task.objects + (
             (self.spec.task.container,) if self.spec.task.container else ()
         )
+        press_children = tuple(
+            j.child for j in self.spec.joints if j.name in self.spec.task.press_joints
+        )
+        names += press_children
         home = None
         if self.spec.task.kind == "nest":
             from scipy.spatial.transform import Rotation
@@ -715,8 +734,37 @@ class AriseTask(TaskEnv):
                 <= np.deg2rad(20)
                 for before, after in zip(self.home_tool_poses, current, strict=True)
             )
+        dynamic = {}
+        released = min(opening) >= 0.8
+        if self.spec.task.kind in {"pickup", "press"}:
+            from arise.simulation.contacts import ContactRecorder
+
+            if not hasattr(self, "task_contacts"):
+                self.task_contacts = ContactRecorder(self, self.spec.task.objects + press_children)
+            contacts = self.task_contacts.read(self.spec.physics_dt_s)
+            active = self.spec.task.active_robot
+            columns = [
+                i
+                for i, name in enumerate(self.task_contacts.filters)
+                if name.startswith(active + "/")
+            ]
+            index = next(i for i, robot in enumerate(self.spec.robots) if robot.name == active)
+            tool_pose = self._tool_poses()[index]
+            dynamic = {
+                "robot_contact_n": float(np.linalg.norm(contacts[0, columns, :3], axis=1).sum()),
+                "tool_position": tool_pose[:3],
+                "tool_quaternion_xyzw": tool_pose[3:7],
+            }
+            if self.spec.task.press_joints:
+                from arise.simulation.mechanisms import press_measurements
+
+                forces = np.linalg.norm(contacts[:, columns, :3], axis=-1).sum(-1)
+                dynamic["button_measurements"] = press_measurements(
+                    self.spec, self.bodies(names), forces, self.task_contacts.names
+                )
+            released = opening[index] >= 0.8
         return self.evaluator.step(
-            self.elapsed_s, self.bodies(names), min(opening) >= 0.8, robot_home=home
+            self.elapsed_s, self.bodies(names), released, robot_home=home, **dynamic
         )
 
     def _tool_poses(self):

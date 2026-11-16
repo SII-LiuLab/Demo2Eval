@@ -109,7 +109,15 @@ def compact_feedback(feedback: dict, path: Path) -> dict:
         }
         result["fitting_failure_count"] = sum(len(v) for v in failures.values())
         section("fitting_failures", failures)
-        for name in ("automatic_checks", "diagnosis", "successful_runs", "required_successes"):
+        for name in (
+            "automatic_checks",
+            "diagnosis",
+            "execution_io",
+            "visual_evidence",
+            "qualitative",
+            "successful_runs",
+            "required_successes",
+        ):
             if name in fit:
                 section(name, fit[name], 2048)
     recursion = fitting.get("recursion", {})
@@ -149,7 +157,7 @@ def compact_feedback(feedback: dict, path: Path) -> dict:
             },
             2048,
         )
-    for name in ("outputs", "log", "summary", "review_images", "repair_stack"):
+    for name in ("outputs", "log", "summary", "review_images", "repair_stack", "intervention"):
         if name in fitting:
             section(name, fitting[name], 2048)
     return result

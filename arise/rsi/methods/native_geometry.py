@@ -9,7 +9,7 @@ from pydantic import Field
 
 from arise.domain.contracts import Contract, SceneSpec, read_contract
 
-from .geometry import GeometryPlan, execute_plan, prepared_scene
+from .geometry import GeometryPlan, execute_plan, execute_prepared
 
 
 class GeometryCheck(Contract):
@@ -29,7 +29,7 @@ class GeometryCheck(Contract):
 
 
 class ComponentCheck(Contract):
-    """Frozen local first-image comparison; complete replay is a separate experiment."""
+    """Frozen initial and source-phase comparison, with complete contact behavior when declared."""
 
     version: Literal["native-source-component-1"] = "native-source-component-1"
     harness: Path
@@ -37,6 +37,35 @@ class ComponentCheck(Contract):
     workbench: Path
     images: dict[str, Path] = Field(min_length=1)
     component: Literal["scene", "calibration"] = "scene"
+    physics: bool = False
+    temporal_samples: int = Field(default=24, ge=4, le=48)
+
+
+def read_check(reference: Path) -> GeometryCheck | ComponentCheck:
+    """Use the same schema selection in cheap admission and native verification."""
+    declaration = yaml.safe_load(reference.read_text())
+    if not isinstance(declaration, dict):
+        raise ValueError("native method reference must be a mapping")
+    component = declaration.get("version") == "native-source-component-1" or (
+        declaration.get("version") is None and "images" in declaration
+    )
+    return (ComponentCheck if component else GeometryCheck).model_validate(declaration)
+
+
+def reference_preflight(reference: Path):
+    """Reject stale baseline reset bindings before spending a developer invocation."""
+    from arise.domain.protocol import EpisodeState
+    from arise.reconstruction.state import apply_episode_state
+    from arise.rsi.config import load_loop_config
+
+    check = read_check(reference)
+    config = load_loop_config(check.harness, check.group)
+    scene = read_contract(config.scene, SceneSpec)
+    path = config.initial_states.get(scene.case)
+    if path is not None:
+        initialized = apply_episode_state(scene, read_contract(path, EpisodeState))
+        if initialized.robots != scene.robots or initialized.instances != scene.instances:
+            raise ValueError("host method baseline does not apply its declared initial state")
 
 
 def image_components(images: dict, rendered) -> dict:
@@ -55,6 +84,8 @@ def verify_component(preparation: Path, reference: Path, evidence: Path, output:
     from arise.rsi.benchmark import NativeBenchmark
     from arise.rsi.config import load_loop_config
     from arise.rsi.methods.pipeline import PipelineReport
+    from arise.rsi.tools import HostTools
+    from arise.runtime.capabilities import Registry
     from arise.runtime.store import Store
 
     check = read_contract(reference, ComponentCheck)
@@ -63,7 +94,23 @@ def verify_component(preparation: Path, reference: Path, evidence: Path, output:
     if deadline := os.environ.get("ARISE_CAMPAIGN_DEADLINE_UNIX_S"):
         benchmark.frozen.runner.deadline_unix_s = float(deadline)
     value = yaml.safe_load(preparation.read_text())["output"]
-    prepared = prepared_scene(value, output.parent / "artifacts")
+    host = HostTools(Registry.load(config.tools), benchmark.frozen.runner, benchmark)
+    prepared = execute_prepared(
+        host, value, output.parent / "artifacts", output.parent, output.parent / "operations"
+    )
+    if not prepared["valid"]:
+        output.write_text(
+            json.dumps(
+                PipelineReport(
+                    known=False,
+                    accepted=False,
+                    score=None,
+                    scope="Admitted method operation failed; parent retained, no quality verdict",
+                    evidence={"operation_result": prepared},
+                ).model_dump(mode="json")
+            )
+        )
+        return
     scene = read_contract(Path(prepared["candidate_scene"]), SceneSpec)
     state = read_contract(Path(prepared["initial_state"]), EpisodeState)
     scene = apply_episode_state(scene, state)
@@ -94,16 +141,99 @@ def verify_component(preparation: Path, reference: Path, evidence: Path, output:
         with Store(check.workbench / "ledger.sqlite") as store:
             row = store.db.execute("SELECT result FROM runs WHERE id=?", (run["run"],)).fetchone()
         metrics["charged_wall_s"] = json.loads(row[0])["elapsed_s"] if row else None
+    if check.physics and run["valid"]:
+        replay = benchmark.frozen.evaluate.phase(
+            scene,
+            benchmark.episodes[scene.case],
+            output.parent / "component-physics",
+            "physics",
+            capture_contacts=True,
+            frames=check.temporal_samples,
+        )
+        hard["full_replay_measured"] = bool(
+            replay["valid"]
+            and replay.get("report", {}).get("duration_s", -1)
+            >= replay.get("report", {}).get("source_duration_s", float("inf"))
+        )
+        if replay["valid"]:
+            physics = replay["report"]
+            from arise.rsi.evidence import physical_constraints
+
+            constraints = physical_constraints(physics)
+            hard.update(constraints)
+            # A measured task failure is useful comparison evidence. Violated or
+            # missing physical integrity must never become a publishable gain.
+            run["valid"] = run["valid"] and all(
+                constraints.get(k) is True
+                for k in (
+                    "legal_control",
+                    "no_state_injection",
+                    "no_hidden_binding",
+                    "collision_verified",
+                    "full_replay",
+                )
+            )
+            response = np.asarray(physics.get("joint_rmse_rad", []), dtype=float)
+            response_known = bool(response.size and np.isfinite(response).all())
+            metrics["physics.joint_rmse_mean_rad"] = (
+                float(response.mean()) if response_known else None
+            )
+            metrics["physics.joint_rmse_max_rad"] = (
+                float(response.max()) if response_known else None
+            )
+            success = constraints["task_success"]
+            metrics["task_success"] = int(success) if success is not None else None
+            metrics["penetration_max_m"] = physics.get("contact_penetration_max_m")
+            metrics["physics_runtime_s"] = physics.get("runtime_s")
+            from arise.rendering.metrics import score_rollout
+
+            phases = score_rollout(
+                benchmark.episodes[scene.case],
+                output.parent / "component-physics",
+                output.parent / "component-source-phases.yaml",
+                diagnostic=True,
+                reference_views=tuple(check.images),
+                bindings=config.recording_bindings.get(scene.case),
+            )
+            phase_scores = [
+                v.get("ssim", {}).get("mean")
+                for view in phases["views"].values()
+                for v in view["phases"]
+            ]
+            metrics["temporal.ssim_worst"] = (
+                min(phase_scores)
+                if phase_scores and all(v is not None for v in phase_scores)
+                else None
+            )
+            hard["source_phases_measured"] = bool(
+                phases["all_declared_views_sampled"]
+                and len(phases["views"]) == len(scene.sensors)
+                and metrics["temporal.ssim_worst"] is not None
+            )
+            for camera, view in phases["views"].items():
+                for index, values in enumerate(view["phases"]):
+                    metrics[f"temporal.{camera}.phase_{index}.ssim"] = values["ssim"]["mean"]
+            run["valid"] = run["valid"] and hard["source_phases_measured"]
+        run["valid"] = run["valid"] and replay["valid"] and hard["full_replay_measured"]
     known = run["valid"] and bool(metrics) and hard.get("initial_state_verified") is True
     report = PipelineReport(
         known=known,
         accepted=known and hard.get("initial_state_verified") is True,
         score=metrics.get("visual.ssim_worst") if known else None,
-        scope="Native initial-image source agreement only; source-grounded M0 includes all "
-        "current engineering. No task/replay/policy/independent-geometry certification.",
+        scope=(
+            "Native initial-image agreement and complete declared-reference replay; "
+            if check.physics
+            else "Native initial-image source agreement only; "
+        )
+        + "source-grounded M0 includes all current engineering; "
+        "no policy or independent-geometry certification.",
         metrics=metrics,
         hard_constraints=hard,
-        evidence={"native_run": run["run"], "source_evidence": str(evidence)},
+        evidence={
+            "native_run": run["run"],
+            "source_evidence": str(evidence),
+            "operation_runs": prepared.get("steps", []),
+        },
     )
     output.write_text(json.dumps(report.model_dump(mode="json"), allow_nan=False))
 
@@ -119,7 +249,8 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
     import os
     from types import SimpleNamespace
 
-    if yaml.safe_load(reference.read_text()).get("version") == "native-source-component-1":
+    check = read_check(reference)
+    if isinstance(check, ComponentCheck):
         return verify_component(preparation, reference, evidence, output)
 
     from arise.rsi.benchmark import NativeBenchmark
@@ -130,7 +261,6 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
     from arise.runtime.capabilities import Registry
     from arise.runtime.jobs import Runner
 
-    check = read_contract(reference, GeometryCheck)
     config = load_loop_config(check.harness, check.group)
     if config.workflow:
         benchmark = StagedBenchmark(config, check.workbench)
@@ -157,9 +287,8 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
         check.proposal_kind == "either" and isinstance(value, dict) and "scene" in value
     )
     if scene_output:
-        result = prepared_scene(value, output.parent / "artifacts")
-        benchmark.prepare(
-            Path(result["candidate_scene"]), initial_state=Path(result["initial_state"])
+        result = execute_prepared(
+            host, value, output.parent / "artifacts", output.parent, workspace / "operations"
         )
     else:
         plan = GeometryPlan.model_validate(value)
@@ -265,7 +394,11 @@ def verify(preparation: Path, reference: Path, evidence: Path, output: Path):
                     benchmark.workflow.joint_rmse_max_rad,
                 )
                 facts["physical_protocol_verified"] = not failed_physics
-                metrics["task_success"] = int(constraints["task_success"] is True)
+                metrics["task_success"] = (
+                    int(constraints["task_success"])
+                    if constraints["task_success"] is not None
+                    else None
+                )
                 metrics["penetration_max_m"] = physical.get("contact_penetration_max_m")
                 metrics["physics_runtime_s"] = physical.get("runtime_s")
                 facts.update({k: v for k, v in constraints.items() if k != "geometry_verified"})

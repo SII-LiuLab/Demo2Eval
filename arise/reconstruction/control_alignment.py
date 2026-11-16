@@ -261,6 +261,7 @@ def trajectory_loss(
     delta: float,
     *,
     loss_clock="sample_mean",
+    objective_joints=(),
 ) -> dict:
     times, positions = np.asarray(times), np.asarray(positions)
     start, end = episode.window_s
@@ -298,6 +299,9 @@ def trajectory_loss(
         0.0,
     ][selected]
     groups, by_joint = [], {}
+    scored = set(objective_joints or source.names)
+    if not scored <= set(source.names):
+        raise ValueError("control objective references absent source channels")
     for j, name in enumerate(source.names):
         parts = []
         for phase in (-1, 0, 1):
@@ -321,14 +325,21 @@ def trajectory_loss(
                 part["duration_s"] = float(weights.sum())
             parts.append(part)
         if parts:
-            groups.append(float(np.mean([p["loss"] for p in parts])))
+            if name in scored:
+                groups.append(float(np.mean([p["loss"] for p in parts])))
             by_joint[name] = {
                 "phases": parts,
                 "rmse_rad": float(np.mean([p["rmse_rad"] for p in parts])),
             }
     if not groups:
         raise ValueError("source has no valid phase groups in the frozen window")
-    return {"loss": float(np.mean(groups)), "joints": by_joint}
+    if objective_joints and not set(objective_joints) <= set(by_joint):
+        raise ValueError("selected source channels have insufficient phase evidence")
+    return {
+        "loss": float(np.mean(groups)),
+        "joints": by_joint,
+        **({"objective_joints": list(objective_joints)} if objective_joints else {}),
+    }
 
 
 def fit_controls(base: SceneSpec, spec: ControlAlignment, evaluate, record=lambda *_: None):
@@ -354,6 +365,7 @@ def fit_controls(base: SceneSpec, spec: ControlAlignment, evaluate, record=lambd
                 spec.joint_scale_rad,
                 spec.huber_delta,
                 loss_clock=spec.loss_clock,
+                objective_joints=spec.objective_joints,
             )
             row = {
                 "episode": episode.name,
@@ -430,10 +442,25 @@ def fit_controls(base: SceneSpec, spec: ControlAlignment, evaluate, record=lambd
     validation = (
         parent_validation if best["unit"] == prior.tolist() else measure(best["unit"], checking)
     )
+    selected_checks = []
+    if spec.require_each_objective_improve:
+        if not spec.objective_joints:
+            raise ValueError("per-channel source improvement requires explicit objective channels")
+        selected_checks = [
+            {
+                "episode": new["episode"],
+                "joint": name,
+                "parent_rmse_rad": old["joints"][name]["rmse_rad"],
+                "candidate_rmse_rad": new["joints"][name]["rmse_rad"],
+            }
+            for old, new in zip(parent_validation["episodes"], validation["episodes"], strict=True)
+            for name in spec.objective_joints
+        ]
     recommendation = (
         "candidate"
         if best["objective"] < history[0]["objective"]
         and validation["loss"] <= parent_validation["loss"]
+        and all(r["candidate_rmse_rad"] < r["parent_rmse_rad"] for r in selected_checks)
         else "retain-parent"
     )
     values = parameter_values(spec, np.asarray(best["unit"]))
@@ -444,6 +471,7 @@ def fit_controls(base: SceneSpec, spec: ControlAlignment, evaluate, record=lambd
         "parent_validation": parent_validation,
         "candidate_validation": validation,
         "validation_scope": spec.validation_scope,
+        "selected_source_checks": selected_checks,
         "recommendation": recommendation,
         "elapsed_s": time.monotonic() - started,
         "scope": "source-response identification; replay success and strategy/SR agreement "

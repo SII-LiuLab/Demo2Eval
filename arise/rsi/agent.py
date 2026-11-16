@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import selectors
 import shutil
 import subprocess
@@ -15,9 +16,11 @@ from typing import Literal
 from pydantic import Field, field_validator
 
 from arise.domain.contracts import Contract
+from arise.domain.evaluation import MAX_REVIEW_IMAGES
 from arise.rsi.context import agent_snapshot
 from arise.rsi.usage import UsageLedger, UsageProgress, charged_usage
 from arise.runtime.process import (
+    PauseRequested,
     control_lock,
     isolated_environment,
     process_identity,
@@ -35,8 +38,8 @@ def stage_review_images(images: tuple[Path, ...], directory: Path) -> tuple[Path
     """Copy explicitly selected, authorized still images; never discover raw files implicitly."""
     from PIL import Image
 
-    if len(images) > 10:
-        raise ValueError("select at most ten review images per coding turn")
+    if len(images) > MAX_REVIEW_IMAGES:
+        raise ValueError(f"select at most {MAX_REVIEW_IMAGES} review images per coding turn")
     result = []
     for path in images:
         if (
@@ -68,13 +71,16 @@ class CodexConfig(Contract):
     executable: Path
     model: str = Field(default="gpt-6.1-sol", min_length=1, pattern=r"^[a-zA-Z0-9_.:/-]+$")
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "max"
-    timeout_s: float = Field(default=1800, gt=0)
-    max_turns: int = Field(default=8, ge=1, le=128)
+    timeout_s: float = Field(default=43200, gt=0)
+    max_turns: int = Field(default=128, ge=1, le=512)
     memory_gib: float = Field(default=24, gt=0)
     workspace: Path | None = None
     session_turns: int = Field(default=16, ge=1, le=128)
-    startup_timeout_s: float = Field(default=90, gt=0)
-    idle_timeout_s: float = Field(default=300, gt=0)
+    startup_timeout_s: float = Field(default=180, gt=0)
+    idle_timeout_s: float = Field(default=1800, gt=0)
+    network_timeout_s: float = Field(default=180, gt=0)
+    transport: Literal["auto", "sse"] = "auto"
+    transport_mib: int = Field(default=128, ge=8, le=512)
     usage_mode: Literal["per-turn", "cumulative"] = "cumulative"
     max_input_tokens: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
@@ -119,6 +125,16 @@ def command(
         "--json",
         "--skip-git-repo-check",
     ]
+    if config.transport == "sse":
+        # Built-in provider IDs cannot be overridden. Keep Codex's OpenAI auth/base
+        # URL selection while changing only the transport of this managed process.
+        argv += [
+            "--config",
+            'model_provider="arise-openai-sse"',
+            "--config",
+            'model_providers.arise-openai-sse={name="OpenAI",'
+            'requires_openai_auth=true,supports_websockets=false,wire_api="responses"}',
+        ]
     for path in images:
         argv += ["--image", str(path)]
     if schema is not None:
@@ -130,10 +146,11 @@ def command(
 
 
 class CodexSession:
-    def __init__(self, workbench: Path, config: CodexConfig):
+    def __init__(self, workbench: Path, config: CodexConfig, *, resume_from: str | None = None):
         self.root, self.config = workbench.resolve(), config
         self.ledger = self.root / "ledger.sqlite"
         self.accounting = UsageLedger(self.root, config)
+        self.resume_from = resume_from
 
     def probe(self, *, timeout_s: float = 30) -> dict:
         deadline = time.monotonic() + timeout_s
@@ -188,8 +205,40 @@ class CodexSession:
                 (experiment,),
             ).fetchall()
 
+    def _closed_checkpoint(self, experiment: str, receipt: dict) -> bool:
+        """A delivered host checkpoint can outlive an uncooperative CLI shutdown."""
+        if receipt.get("state") != "failed" or receipt.get("error") != "cancelled":
+            return False
+        directory = Path(receipt["directory"]).resolve()
+        response = directory / ".scene-channel/response.json"
+        if not directory.is_relative_to(self.root / "agents") or not response.is_file():
+            return False
+        with Store(self.ledger) as store:
+            row = store.db.execute(
+                "SELECT detail FROM events WHERE entity=? AND kind='scene_action_response' "
+                "ORDER BY id DESC LIMIT 1",
+                (experiment,),
+            ).fetchone()
+        if row is None or response.stat().st_size > 70000:
+            return False
+        event = json.loads(row["detail"])
+        if (
+            event.get("terminal") is not True
+            or event.get("response") != str(response)
+            or event.get("sha256") != digest(response)
+        ):
+            return False
+        reply = json.loads(response.read_text())
+        return (
+            reply.get("id") == event.get("request_id")
+            and reply.get("state") == "closed"
+            and reply.get("result") is not None
+        )
+
     def _recover(self, experiment: str, *, host_process_view: bool = False):
         rows = self._previous(experiment)
+        if self.resume_from == experiment:
+            raise ValueError("coding continuation must name a distinct parent experiment")
         if not rows:
             return
         previous = json.loads(rows[-1]["detail"])
@@ -248,6 +297,8 @@ class CodexSession:
         schema: Path | None = None,
     ) -> dict:
         """Nothing launches during discovery; callers explicitly authorize each session."""
+        if (self.root / "PAUSE").exists():
+            raise PauseRequested("experiment is deliberately paused")
         directory = directory.resolve()
         self._directory(directory)
         for target in (output, schema):
@@ -259,8 +310,8 @@ class CodexSession:
             raise ValueError("structured action schema is missing or exceeds 64 KiB")
         if len(prompt.encode()) > 65536:
             raise ValueError("coding prompt exceeds the bounded input protocol")
-        if len(images) > 10:
-            raise ValueError("a coding turn supports at most ten explicit review images")
+        if len(images) > MAX_REVIEW_IMAGES:
+            raise ValueError(f"a coding turn supports at most {MAX_REVIEW_IMAGES} review images")
         for path in images:
             if (
                 not path.is_absolute()
@@ -317,17 +368,67 @@ class CodexSession:
         if deadline_unix_s is not None and time.time() >= deadline_unix_s:
             raise ValueError("experiment wall-clock budget exhausted")
         rows = self._previous(experiment)
-        if len(rows) >= self.config.max_turns:
+        parent_rows = self._previous(self.resume_from) if self.resume_from else []
+        seen_parents = {experiment, self.resume_from}
+        ancestor = (
+            json.loads(parent_rows[-1]["detail"]).get("continued_from_experiment")
+            if parent_rows
+            else None
+        )
+        while ancestor:
+            if ancestor in seen_parents:
+                raise ValueError("coding continuation ancestry must not contain a cycle")
+            seen_parents.add(ancestor)
+            older = self._previous(ancestor)
+            if not older:
+                raise ValueError("coding continuation ancestor is missing")
+            parent_rows = [*older, *parent_rows]
+            ancestor = json.loads(older[-1]["detail"]).get("continued_from_experiment")
+        if self.resume_from and not parent_rows:
+            raise ValueError("explicit coding continuation has no parent session")
+        if len(rows) + len(parent_rows) >= self.config.max_turns:
             raise ValueError("agent turn budget exhausted")
+        parent = json.loads(parent_rows[-1]["detail"]) if parent_rows else None
+        if parent:
+            if (
+                parent.get("model") != self.config.model
+                or parent.get("effort") != self.config.effort
+            ):
+                raise ValueError("coding continuation cannot change model or effort")
+            settled = (
+                parent.get("state") == "completed" and parent.get("completed") is True
+            ) or self._closed_checkpoint(self.resume_from, parent)
+            if resolve_process(parent.get("worker")) is not None or (
+                not settled and resolve_process(parent.get("owner")) is not None
+            ):
+                raise ValueError("coding continuation parent is still active or unverified")
         previous = json.loads(rows[-1]["detail"]) if rows else None
         if previous and previous["directory"] != str(directory):
             raise ValueError("resume must use the same experiment workspace")
         workspace = str(self.config.workspace or directory)
         if previous and previous.get("workspace", previous["directory"]) != workspace:
             raise ValueError("resume must use the same CLI workspace scope")
-        session = previous.get("session") if previous else None
-        parent_session = None
-        history = [json.loads(row["detail"]) for row in rows]
+        session = previous.get("session") if previous else parent.get("session") if parent else None
+        parent_session = parent.get("session") if parent else None
+        all_rows = [*parent_rows, *rows]
+        history = [json.loads(row["detail"]) for row in all_rows]
+        counter_parent = previous or parent or {}
+        counter = counter_parent.get("usage_reported") or counter_parent.get("usage_counter_total")
+        accounting_only = (
+            self.config.max_input_tokens is None
+            and self.config.max_output_tokens is None
+            and not self.campaign_limits()
+        )
+        known_open_counter = bool(
+            session
+            and isinstance(counter, dict)
+            and all(
+                type(counter.get(k)) is int and counter[k] >= 0
+                for k in ("input_tokens", "output_tokens")
+            )
+            and self.config.max_input_tokens is None
+            and self.config.max_output_tokens is None
+        )
         for key, ceiling in (
             ("input_tokens", self.config.max_input_tokens),
             ("output_tokens", self.config.max_output_tokens),
@@ -338,10 +439,14 @@ class CodexSession:
             ):
                 raise ValueError(f"agent {key} budget exhausted; a new session does not reset it")
         if session and (
-            not isinstance(previous.get("usage"), dict)
+            (
+                not isinstance(counter_parent.get("usage"), dict)
+                and not known_open_counter
+                and not accounting_only
+            )
             or sum(row.get("session") == session for row in history) >= self.config.session_turns
             or any(
-                token in str(previous.get("error", "")).lower()
+                token in str(counter_parent.get("error", "")).lower()
                 for token in ("context window", "session not found", "context_length")
             )
         ):
@@ -352,12 +457,12 @@ class CodexSession:
                 "Previous session: "
                 + parent_session
                 + ". Last assistant summary: "
-                + "\n".join(previous.get("messages", ()))[-4000:]
+                + "\n".join(counter_parent.get("messages", ()))[-4000:]
             )
         previous_usage = next(
             (
                 saved.get("usage_reported", saved.get("usage_total", saved.get("usage")))
-                for row in reversed(rows)
+                for row in reversed(all_rows)
                 if (saved := json.loads(row["detail"])).get("session") == session
                 and isinstance(
                     saved.get("usage_reported", saved.get("usage_total", saved.get("usage"))), dict
@@ -365,6 +470,11 @@ class CodexSession:
             ),
             {},
         )
+        counter_only = bool(
+            session and known_open_counter and not isinstance(counter_parent.get("usage"), dict)
+        )
+        if counter_only:
+            previous_usage = dict(counter)
         snapshot = directory / f"ledger-{len(rows) + 1:03d}.snapshot.sqlite"
         temporary = directory / "ledger.snapshot.new.sqlite"
         temporary.unlink(missing_ok=True)
@@ -394,6 +504,8 @@ class CodexSession:
         if not runtime["chatgpt_login"]:
             raise ValueError("the requested saved ChatGPT login is unavailable")
         argv = command(self.config, session, images, output=output, schema=schema)
+        if self.resume_from:
+            argv[1:1] = ["--cd", workspace]
         env = child_environment(dict(os.environ))
         if time.monotonic() - started >= self.config.timeout_s or (
             deadline_unix_s is not None and time.time() >= deadline_unix_s
@@ -427,6 +539,7 @@ class CodexSession:
             "owner": process_identity(os.getpid()),
             "worker": None,
             "parent_session": parent_session,
+            "continued_from_experiment": self.resume_from,
             "usage_mode": self.config.usage_mode,
             "prompt_file": str(prompt_path),
         }
@@ -443,6 +556,7 @@ class CodexSession:
             "argv": argv,
             "resume_session": session,
             "parent_session": parent_session,
+            "continued_from_experiment": self.resume_from,
             "deadline_unix_s": deadline_unix_s,
             "usage_mode": self.config.usage_mode,
             "usage_reservation": result["usage_reservation"],
@@ -463,9 +577,10 @@ class CodexSession:
         activity_events = {"thread.started", "turn.started", "turn.completed", "turn.failed"}
         seen_events = set()
         usage_progress = None
+        network_started = None
 
         def consume(line):
-            nonlocal turn_completed, last_activity, event_started
+            nonlocal turn_completed, last_activity, event_started, network_started
             if result["error"] is not None:
                 return
             if time.monotonic() - started >= self.config.timeout_s:
@@ -495,6 +610,7 @@ class CodexSession:
                     return
                 seen_events.add(identity)
                 last_activity, event_started = time.monotonic(), True
+                network_started = None
             if kind == "item.completed":
                 item_type = event.get("item", {}).get("type", "unknown")
                 result["item_counts"][item_type] = result["item_counts"].get(item_type, 0) + 1
@@ -512,8 +628,15 @@ class CodexSession:
                         if any(v < previous_usage.get(k, 0) for k, v in total.items()):
                             raise ValueError("CLI cumulative usage counters regressed")
                         result["usage"] = {
-                            k: v - previous_usage.get(k, 0) for k, v in total.items()
+                            k: v - previous_usage.get(k, 0)
+                            for k, v in total.items()
+                            if not counter_only or k in previous_usage
                         }
+                        if counter_only:
+                            result["usage_basis"] = (
+                                "Reported counter delta from the explicit "
+                                "parent lower bound; unavailable cached breakdown is omitted."
+                            )
                     else:
                         result["usage"] = total
                     result["usage_total"] = {
@@ -534,6 +657,19 @@ class CodexSession:
                 if sum(len(m.encode()) for m in result["messages"]) + len(message.encode()) > 2**20:
                     raise ValueError("CLI assistant messages exceed the bounded result size")
                 result["messages"].append(message)
+                self._save(event_id, result)
+            elif kind == "error" and re.fullmatch(
+                r"Reconnecting\.\.\. (?:\d+/\d+ \(stream disconnected before completion: .+\)"
+                r"|waiting for network \(Connection failed: error sending request.*\))",
+                str(event.get("message", "")),
+            ):
+                # The CLI is still retrying. Preserve its notice without renewing
+                # startup/idle/wall leases or killing its ongoing session.
+                notices = result.setdefault("reconnect_notices", [])
+                if network_started is None:
+                    network_started = time.monotonic()
+                notices.append({"at": time.time(), "message": event["message"][:500]})
+                del notices[:-20]
                 self._save(event_id, result)
             elif kind in {"turn.failed", "error"}:
                 result["error"] = str(event.get("error", event.get("message", "CLI failure")))[:500]
@@ -556,6 +692,16 @@ class CodexSession:
                 selector.register(process.stdout, selectors.EVENT_READ, "out")
                 selector.register(process.stderr, selectors.EVENT_READ, "err")
                 while selector.get_map():
+                    if (
+                        network_started is not None
+                        and time.monotonic() - network_started >= self.config.network_timeout_s
+                        and not getattr(self, "managed_wait", lambda: False)()
+                    ):
+                        result["error"] = "transport_stalled: waiting for network"
+                        break
+                    if getattr(self, "managed_wait", lambda: False)():
+                        # A blocked host-tool command is transport liveness, not research progress.
+                        last_activity = time.monotonic()
                     if result["session"] is not None and self.config.usage_mode == "cumulative":
                         if usage_progress is None:
                             config_root = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
@@ -563,6 +709,11 @@ class CodexSession:
                                 config_root / "sessions", result["session"], previous_usage
                             )
                         lower = usage_progress.poll()
+                        if usage_progress.skipped_records != result.get(
+                            "usage_content_records_skipped", 0
+                        ):
+                            result["usage_content_records_skipped"] = usage_progress.skipped_records
+                            self._save(event_id, result)
                         if lower != result["usage_lower_bound"]:
                             result["usage_lower_bound"] = dict(lower)
                             result["usage_counter_total"] = dict(usage_progress.reported)
@@ -579,6 +730,7 @@ class CodexSession:
                         break
                     if (
                         event_started
+                        and not getattr(self, "managed_wait", lambda: False)()
                         and time.monotonic() - last_activity >= self.config.idle_timeout_s
                     ):
                         result["error"] = "transport_stalled"
@@ -592,13 +744,13 @@ class CodexSession:
                     if process_memory_gib(process.pid) > self.config.memory_gib:
                         result["error"] = "memory_limit"
                         break
-                    if (directory / "cancel").exists():
+                    if (directory / "cancel").exists() or (self.root / "PAUSE").exists():
                         result["error"] = "cancelled"
                         break
                     for key, _ in selector.select(timeout=0.2):
                         chunk = os.read(key.fileobj.fileno(), 65536)
                         transport_bytes += len(chunk)
-                        if transport_bytes > 8 * 2**20:
+                        if transport_bytes > self.config.transport_mib * 2**20:
                             raise ValueError("CLI transport exceeds the bounded turn size")
                         if not chunk:
                             selector.unregister(key.fileobj)
@@ -625,10 +777,17 @@ class CodexSession:
                     process.wait(timeout=max(0, min(10, remaining)))
                 except subprocess.TimeoutExpired:
                     result["error"] = "CLI_exit_stalled"
+                last_reconnect = (result.get("reconnect_notices") or [{}])[-1].get("message")
                 if result["error"] is None and process.returncode != 0:
-                    result["error"] = stderr_tail.decode(errors="replace")[-500:] or "CLI failed"
+                    result["error"] = (
+                        stderr_tail.decode(errors="replace")[-500:]
+                        or last_reconnect
+                        or "CLI failed"
+                    )
                 elif result["error"] is None and not turn_completed:
-                    result["error"] = "CLI exited without a completed turn"
+                    result["error"] = "CLI exited without a completed turn" + (
+                        ": " + last_reconnect if last_reconnect else ""
+                    )
         except BaseException as error:
             result["error"] = f"{type(error).__name__}: {error}"[:500]
             raise
@@ -655,8 +814,12 @@ class CodexSession:
             ):
                 result["usage"] = None
                 result["error"] = "terminal usage contradicts reported lower bound"
-            if any(not Path(p).is_file() or digest(Path(p)) != h for p, h in versions.items()):
+            changed = [
+                p for p, h in versions.items() if not Path(p).is_file() or digest(Path(p)) != h
+            ]
+            if changed:
                 result["error"] = "protected evaluator, evidence or task files changed"
+                result["guard_changes"] = changed
             result["elapsed_s"] = time.monotonic() - started
             result["ended_unix_s"] = time.time()
             if events_path.is_file():
@@ -678,3 +841,27 @@ class CodexSession:
         directory = Path(previous["directory"])
         self._directory(directory)
         (directory / "cancel").touch()
+
+
+def recoverable_transport(error) -> bool:
+    """Settled I/O failure, never a budget, integrity or permission exception."""
+    text = str(error or "").lower()
+    if any(word in text for word in ("budget", "usage is unknown", "permission", "protected")):
+        return False
+    return any(
+        word in text
+        for word in (
+            "connection reset",
+            "stream disconnected",
+            "tls handshake",
+            "temporarily unavailable",
+            "timed out",
+            "timed_out",
+            "waiting for network",
+            "transport_stalled",
+            "cli_exit_stalled",
+            "connection failed",
+            "workspace routing discovery failed",
+            "rate limit",
+        )
+    )

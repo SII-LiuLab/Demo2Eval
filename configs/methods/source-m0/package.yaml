@@ -2,10 +2,10 @@ name: source-preserving-scene
 version: m0
 root: .
 entrypoint: prepare.py:prepare
-files: [prepare.py, guidance.txt]
+files: [prepare.py, diagnostics.py, guidance.txt]
 context_files: [guidance.txt]
 basis: Current host engineering and source-grounded reconstruction define M0.
-scope: Preserve admitted scene and legal reset; compare component changes independently.
+scope: Preserve the source-only scene/reset. Compare callable components on matched sources; verify reconstruction benefit through subsequent scene use.
 dependencies: {python: '3.11+'}
 input_contract: arise-prepared-geometry-1
 output_contract: arise-prepared-geometry-1

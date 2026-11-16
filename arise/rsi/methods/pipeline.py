@@ -247,9 +247,25 @@ def run_validator(dev, identity, case, preparation):
 
 def measure_pipeline(dev, identity, case, preparation, verification):
     unknown = {"known": False, "accepted": False, "score": None, "scope": "native pipeline"}
+
+    def failed(run_id, phase):
+        row, _, result = _run_record(dev, run_id)
+        return {
+            **unknown,
+            "failure_kind": "infrastructure",
+            "failure": {
+                "phase": phase,
+                "run": run_id,
+                "state": row["state"],
+                "error": result.get("error"),
+                "log": result.get("log"),
+                "scope": "Host execution receipt; no source values or quality verdict.",
+            },
+        }
+
     report = preparation_report(dev, identity, case, preparation)
     if report is None or case.reference is None or verification is None:
-        return unknown
+        return failed(preparation, "preparation") if report is None else unknown
     _, original, _ = _run_record(dev, verification)
     if len(original.outputs) != 1:
         raise ValueError("missing validator output")
@@ -263,7 +279,7 @@ def measure_pipeline(dev, identity, case, preparation, verification):
         environment.pop(key, None)
     spec = spec.model_copy(update={"environment": environment})
     if not _verified_job(dev, verification, spec):
-        return unknown
+        return failed(verification, "verification")
     try:
         result = read_report(spec.outputs[0])
     except (ValueError, OSError) as error:

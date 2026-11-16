@@ -7,7 +7,7 @@ import json
 import re
 from collections import Counter
 
-RETRIEVER = "experience-lexical-1"
+RETRIEVER = "experience-conditions-lexical-2"
 _COMMON = frozenset(
     "the a an and or of to in on at for from with is are be by this that only use "
     "source fitting observed method compare comparison evidence measured procedure "
@@ -54,11 +54,57 @@ def _terms(value: str) -> set[str]:
     return terms
 
 
-def retrieve(entries, query: str, *, max_entries=6, byte_limit=12000) -> list[dict]:
+def compatible(required, current):
+    """Declared requirements must match before lexical ranking can transfer advice."""
+    for name, values in required.items():
+        available = set((current or {}).get(name, ()))
+        if not available or not set(values) <= available:
+            return False
+    return True
+
+
+def scene_conditions(config, scene):
+    from arise.rsi.evaluation import execution_references
+
+    references = execution_references(config)
+    values = {
+        "backend": ("isaac-physx",),
+        "replay_arm": (references["replay_arm"],),
+        "replay_gripper": (references.get("replay_gripper") or references["replay_arm"],),
+        "plant_reference": (references["plant_command_source"],),
+        "embodiment": tuple(sorted({r.model for r in scene.robots})),
+        "contact_topology": (scene.task.kind,),
+        "observations": tuple(sorted({s.kind for s in scene.sensors})),
+        "gripper": tuple(
+            sorted(
+                {
+                    a.joint_type
+                    for r in scene.robots
+                    for a in r.actuators
+                    if set(a.joints) - set(r.joints)
+                }
+            )
+        ),
+    }
+    return {
+        key: value
+        for key, value in values.items()
+        if value and all(isinstance(v, str) for v in value)
+    }
+
+
+def retrieve(
+    entries, query: str, *, max_entries=6, byte_limit=12000, conditions=None
+) -> list[dict]:
     if not 1 <= max_entries <= 16 or not 256 <= byte_limit <= 24000:
         raise ValueError("experience retrieval exceeds its bounded protocol")
     terms = _terms(query)
-    active = [entry for entry in entries if entry.get("status", "active") == "active"]
+    active = [
+        entry
+        for entry in entries
+        if entry.get("status", "active") == "active"
+        and compatible(entry.get("conditions", {}), conditions)
+    ]
     fields = [
         (
             _terms(" ".join(entry.get("applicability", ()))),

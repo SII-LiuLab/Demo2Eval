@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -9,7 +11,7 @@ import cv2
 import numpy as np
 import yaml
 
-from arise.adapters.datasets import camera_times, read_episode
+from arise.adapters.datasets import camera_times, content_fingerprint, read_episode
 from arise.adapters.datasets import frames as recording_frames
 from arise.adapters.datasets.video import video_frames
 from arise.domain.contracts import EvidenceBundle
@@ -291,6 +293,12 @@ def score_rollout(
             or indices[-1] >= len(reference_s)
         ):
             raise ValueError("rendered source-frame indices must be increasing and in range")
+        if len(captured) != len(indices) and diagnostic:
+            capture_ids = trace[f"capture_{name}_indices"]
+            slots = {int(index): i for i, index in enumerate(capture_ids)}
+            if not all(int(index) in slots for index in indices):
+                raise ValueError(f"sampled frames lack attested capture clocks: {name}")
+            captured = captured[[slots[int(index)] for index in indices]]
         if len(captured) != len(indices):
             raise ValueError(f"capture count differs from the recorded clock: {name}")
         selected_times = reference_s[indices]
@@ -379,6 +387,9 @@ def score_rollout(
         arrays[f"{name}_source_indices"] = indices
         view = {
             "frames": len(metrics),
+            "source_selection_sha256": hashlib.sha256(
+                np.asarray(indices, dtype="<i8").tobytes()
+            ).hexdigest(),
             "source_frames": len(reference_s),
             "coverage": len(indices) / len(reference_s),
             "source_endpoints_sampled": bool(
@@ -434,8 +445,31 @@ def score_rollout(
                 )
             view["role_regions"][role] = grouped
         views[name] = view
+    native_path = rollout / "replay.yaml"
+    native = yaml.safe_load(native_path.read_text()) if native_path.is_file() else {}
+    conditions = {
+        k: native.get(k)
+        for k in (
+            "execution_profile",
+            "target_sources",
+            "physics_dt_s",
+            "actuator_drive_types",
+            "solver_settings",
+        )
+    }
+    try:
+        fingerprint = native.get("source_fingerprint") or content_fingerprint(
+            evidence, cameras=selected
+        )
+    except OSError:
+        fingerprint = None
     report = {
         "episode": evidence.episode,
+        "source_fingerprint": fingerprint,
+        "roi_protocol": "source-mask-visible-regions" if masks else "full-frame-rgb",
+        "execution_conditions": hashlib.sha256(
+            json.dumps(conditions, sort_keys=True).encode()
+        ).hexdigest(),
         "recording_adapter": evidence.adapter,
         "clock_reference": {
             s.name: s.clock.model_dump(mode="json") if s.clock else None

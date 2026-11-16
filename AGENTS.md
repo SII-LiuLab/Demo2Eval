@@ -3,6 +3,10 @@
 Read `skills/arise-rsi/SKILL.md` and the selected experiment configuration.
 The host brief, admitted tools and frozen evaluation protocol define this run.
 
+- Complete, source-grounded physical task replay is the primary objective. Execute the
+  full demonstration early, locate the first physical divergence, repair it and rerun.
+  Preserve failed or ambiguous real outcomes honestly. Visual scores, local contact,
+  method publication and expert advice do not replace the physical result.
 - The scene agent owns diagnosis, competing hypotheses, candidate construction and the
   next informative test. Keep scenes, assets and CPU programs in its owned workspace.
   Reusable code, tools and guidance belong to the method-development workflow.

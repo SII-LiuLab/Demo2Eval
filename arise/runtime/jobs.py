@@ -21,6 +21,7 @@ from pydantic import Field, model_validator
 from arise.domain.contracts import Contract
 from arise.runtime.layout import package_root, source_files
 from arise.runtime.process import (
+    PauseRequested,
     control_lock,
     isolated_environment,
     process_identity,
@@ -58,6 +59,7 @@ class JobSpec(Contract):
     outputs: tuple[Path, ...] = ()
     parameters: dict = Field(default_factory=dict)
     gpu: bool = False
+    defer_if_busy: bool = False
     timeout_s: float = Field(default=1800, gt=0)
     queue_timeout_s: float = Field(default=60, gt=0)
     memory_gib: float = Field(default=24, gt=0)
@@ -91,6 +93,7 @@ class JobSpec(Contract):
 class RunBudget(Contract):
     version: Literal["runner-budget-1"] = "runner-budget-1"
     gpu_hours: float = Field(default=0, ge=0, allow_inf_nan=False)
+    gpu_accounting_only: bool = False
     artifacts_gb: float = Field(default=100, gt=0, allow_inf_nan=False)
     basis: str = "CPU only; GPU work requires an explicit resource allowance"
     exclusive_gpu: bool = False
@@ -99,6 +102,7 @@ class RunBudget(Contract):
     max_codex_output_tokens: int | None = Field(default=None, ge=0, strict=True)
     max_host_gpu_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     default_gpu_reservation_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    gpu_queue_timeout_s: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 def cache_key(spec: JobSpec, package: Path | None = None) -> str:
@@ -155,8 +159,10 @@ class Runner:
         artifacts_gb: float | None = None,
         *,
         budget_path: Path | None = None,
+        defer_if_busy: bool = False,
     ):
         self.root = workbench.resolve()
+        self.defer_if_busy = defer_if_busy
         self.root.mkdir(parents=True, exist_ok=True)
         self.budget_path = (
             budget_path.resolve(strict=True)
@@ -252,6 +258,10 @@ class Runner:
         return total
 
     def run(self, spec: JobSpec) -> dict:
+        if self.defer_if_busy and spec.gpu:
+            spec = spec.model_copy(update={"defer_if_busy": True})
+        if (self.root / "PAUSE").exists():
+            raise PauseRequested("experiment is deliberately paused; no new tool starts")
         if spec.gpu:
             ceiling = self.budget.get("max_host_gpu_gib")
             spec = spec.model_copy(
@@ -261,6 +271,8 @@ class Runner:
                     else spec.gpu_memory_gib,
                     "gpu_reservation_gib": spec.gpu_reservation_gib
                     or self.budget.get("default_gpu_reservation_gib"),
+                    "queue_timeout_s": self.budget.get("gpu_queue_timeout_s")
+                    or spec.queue_timeout_s,
                 }
             )
         if self.deadline_unix_s is not None and time.time() >= self.deadline_unix_s:
@@ -283,7 +295,11 @@ class Runner:
                         for p, h in result["outputs"].items()
                     ):
                         return {**result, "cache_hit": True}
-            remaining = self.gpu_budget_s - store.gpu_seconds()
+            remaining = (
+                spec.timeout_s
+                if self.budget["gpu_accounting_only"]
+                else self.gpu_budget_s - store.gpu_seconds()
+            )
             if spec.gpu and remaining <= 0:
                 raise RuntimeError("GPU budget exhausted; retain the current evidence")
             identity = uuid.uuid4().hex[:12]
@@ -354,6 +370,10 @@ class Runner:
                                 try:
                                     reason = self.resource_wait_reason(spec)
                                     if reason:
+                                        if spec.defer_if_busy:
+                                            return self._unstarted(
+                                                store, identity, run_dir, "deferred", reason
+                                            )
                                         if reason != previous_wait:
                                             store.event(
                                                 identity, "resource_wait", {"reason": reason}
@@ -364,8 +384,20 @@ class Runner:
                                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                                     break
                                 except BlockingIOError:
+                                    if spec.defer_if_busy:
+                                        return self._unstarted(
+                                            store,
+                                            identity,
+                                            run_dir,
+                                            "deferred",
+                                            "GPU lease busy; optional diagnostic not executed",
+                                        )
                                     time.sleep(0.2)
-                            remaining = self.gpu_budget_s - store.gpu_seconds()
+                            remaining = (
+                                spec.timeout_s
+                                if self.budget["gpu_accounting_only"]
+                                else self.gpu_budget_s - store.gpu_seconds()
+                            )
                             if remaining <= 0:
                                 return self._unstarted(
                                     store,
@@ -460,6 +492,7 @@ class Runner:
         argv: list[str],
     ) -> dict:
         started = time.time()
+        started_monotonic = time.monotonic()
         timeout = min(spec.timeout_s, remaining) if spec.gpu else spec.timeout_s
         project = directory / "project"
         with store.db:
@@ -498,6 +531,16 @@ class Runner:
         last_advance = time.monotonic()
         progress_started = last_advance
 
+        def output_stamp(path):
+            try:
+                stamp = path.stat()
+                return (stamp.st_dev, stamp.st_ino, stamp.st_size,
+                        stamp.st_mtime_ns, stamp.st_ctime_ns)
+            except FileNotFoundError:
+                return None
+
+        old_outputs = {p: output_stamp(p) for p in spec.outputs}
+
         def progress_stamp():
             try:
                 stamp = spec.progress_file.stat() if spec.progress_file else None
@@ -512,7 +555,7 @@ class Runner:
                     argv, cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT
                 )
                 store.event(identity, "job_process", process_identity(proc.pid))
-                disk_checked = heartbeat = started
+                disk_checked = heartbeat = started_monotonic
                 while proc.poll() is None:
                     if self.deadline_unix_s is not None and time.time() >= self.deadline_unix_s:
                         state, error = "timed_out", "experiment wall-clock budget exhausted"
@@ -551,14 +594,14 @@ class Runner:
                     peak_ram = max(peak_ram, process_memory_gib(proc.pid))
                     if spec.gpu:
                         peak_gpu = max(peak_gpu, gpu_memory_gib())
-                    if time.time() - started >= timeout:
+                    if time.monotonic() - started_monotonic >= timeout:
                         state = "timed_out"
                         break
                     if peak_ram > spec.memory_gib or peak_gpu > spec.gpu_memory_gib:
                         state = "resource_exhausted"
                         break
-                    if time.time() - disk_checked >= 5:
-                        disk_checked = time.time()
+                    if time.monotonic() - disk_checked >= 5:
+                        disk_checked = time.monotonic()
                         if self.artifact_bytes() > self.artifact_limit:
                             state = "resource_exhausted"
                             error = "artifact budget exceeded"
@@ -566,10 +609,10 @@ class Runner:
                     if (directory / "cancel").exists():
                         state = "cancelled"
                         break
-                    if time.time() - heartbeat >= 30:
-                        heartbeat = time.time()
+                    if time.monotonic() - heartbeat >= 30:
+                        heartbeat = time.monotonic()
                         print(
-                            f"ARISE job {identity}: running {heartbeat - started:.0f}s, "
+                            f"ARISE job {identity}: running {heartbeat - started_monotonic:.0f}s, "
                             f"peak RAM {peak_ram:.2f} GiB",
                             flush=True,
                         )
@@ -583,8 +626,8 @@ class Runner:
                 outputs = {
                     str(p): digest(p)
                     for p in spec.outputs
-                    # copy2 preserves source mtime; ctime still proves a fresh destination.
-                    if p.is_file() and max(p.stat().st_mtime, p.stat().st_ctime) >= started
+                    # File identity changes survive clock correction and copy2's old mtime.
+                    if p.is_file() and output_stamp(p) != old_outputs[p]
                 }
                 if state == "completed" and len(outputs) != len(spec.outputs):
                     state, error = "failed", "declared output missing"
@@ -610,7 +653,8 @@ class Runner:
             "id": identity,
             "state": state,
             "returncode": proc.returncode if proc is not None else None,
-            "elapsed_s": time.time() - started,
+            "elapsed_s": time.monotonic() - started_monotonic,
+            "wall_elapsed_s": time.time() - started,
             "peak_ram_gib": peak_ram,
             "peak_gpu_gib": peak_gpu,
             "outputs": outputs,

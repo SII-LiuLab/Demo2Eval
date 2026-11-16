@@ -12,8 +12,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -47,6 +49,57 @@ def configure_environment(source: Path, toolkit: Path, adapter: Path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.configure(source, toolkit)
+
+
+def isolated_runtime(source: Path, toolkit: Path, directory: Path):
+    """Keep upstream-generated Slang headers and JIT files out of borrowed inputs."""
+    if directory.resolve().is_relative_to(source.resolve()):
+        raise ValueError("official runtime scratch must be outside the borrowed source")
+    directory.mkdir(parents=True, exist_ok=False)
+    local_source = directory / "source"
+    shutil.copytree(
+        source,
+        local_source,
+        ignore=shutil.ignore_patterns(
+            ".git", "__pycache__", "build", ".cache", "*.pyc", "*.so", "threedgutSlang.cuh"
+        ),
+    )
+    files = {}
+    for path in sorted(local_source.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(local_source)
+        expected = hashlib.sha256((source / relative).read_bytes()).hexdigest()
+        if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise ValueError("official source changed while preparing isolated runtime")
+        files[str(relative)] = expected
+    local_toolkit = directory / "tools/3dgrut"
+    local_toolkit.mkdir(parents=True)
+    for name in ("site", "slang"):
+        (local_toolkit / name).symlink_to((toolkit / name).resolve(), target_is_directory=True)
+    cuda = directory / "tools/gsplat"
+    cuda.mkdir()
+    (cuda / "cuda").symlink_to(
+        (toolkit.parent / "gsplat/cuda").resolve(), target_is_directory=True
+    )
+    receipt = directory / "receipt.json"
+    receipt.write_text(
+        json.dumps(
+            {
+                "version": "official-runtime-isolation-1",
+                "borrowed_source": str(source),
+                "borrowed_toolkit": str(toolkit),
+                "runtime_source": str(local_source),
+                "runtime_toolkit": str(local_toolkit),
+                "source_files": files,
+                "excluded_generated_header": "threedgut_tracer/include/threedgutSlang.cuh",
+                "scope": "Byte-identical source copy; generated header, lib and JIT cache "
+                "are job-owned. Installed dependencies are reused read-only; no acquisition.",
+            },
+            indent=2,
+        )
+    )
+    return local_source, local_toolkit, receipt
 
 
 def serialized_bounds(payload: bytes):
@@ -177,7 +230,10 @@ def fit(
     manifest, _, degree = inspect_dataset(dataset, strict_tree=True)
     verify_upstream(source)
     output.mkdir(parents=True, exist_ok=False)
-    configure_environment(source, toolkit, environment_adapter)
+    runtime_source, runtime_toolkit, isolation_receipt = isolated_runtime(
+        source, toolkit, output / ".official-runtime"
+    )
+    configure_environment(runtime_source, runtime_toolkit, environment_adapter)
 
     import numpy as np
     import torch
@@ -213,7 +269,7 @@ def fit(
         },
     )
     arguments = [f"{k}={json.dumps(v, separators=(',', ':'))}" for k, v in overrides.items()]
-    with initialize_config_dir(config_dir=str(source / "configs"), version_base=None):
+    with initialize_config_dir(config_dir=str(runtime_source / "configs"), version_base=None):
         conf = compose(config_name="apps/colmap_3dgut", overrides=arguments)
     (output / "resolved.yaml").write_text(OmegaConf.to_yaml(conf, resolve=True))
     torch.set_num_threads(4)
@@ -292,6 +348,7 @@ def fit(
         optimizer_checkpoint=str(retained_checkpoint) if retained_checkpoint else None,
         resumed_optimizer=resume_checkpoint is not None,
         nurec_payload_sha256=payload_sha,
+        runtime_isolation=str(isolation_receipt),
         interface_adapters=[
             "full-FOV metric COLMAP",
             "explicit environment adapter",
@@ -335,7 +392,9 @@ def camera_z_depth(integrated_distance, alpha, normalized_cv_rays):
 class OfficialRenderer:
     """One immutable official field/model and acceleration structure per process."""
 
-    def __init__(self, *, source, toolkit, environment_adapter, ply, renderer):
+    def __init__(
+        self, *, source, toolkit, environment_adapter, ply, renderer, runtime_directory=None
+    ):
         from arise.rendering.gaussian.ply import inspect_ply
 
         if renderer not in {"3dgut", "3dgrt"} or any(
@@ -344,7 +403,14 @@ class OfficialRenderer:
             raise ValueError("official rendering requires absolute paths and a named branch")
         metadata = inspect_ply(ply.read_bytes())
         verify_upstream(source)
-        configure_environment(source, toolkit, environment_adapter)
+        self._runtime_temporary = None
+        if runtime_directory is None:
+            self._runtime_temporary = tempfile.TemporaryDirectory(prefix="arise-official-render-")
+            runtime_directory = Path(self._runtime_temporary.name) / "runtime"
+        runtime_source, runtime_toolkit, self.runtime_isolation_receipt = isolated_runtime(
+            source, toolkit, runtime_directory
+        )
+        configure_environment(runtime_source, runtime_toolkit, environment_adapter)
         import torch
         from hydra import compose, initialize_config_dir
         from ncore.data import OpenCVPinholeCameraModelParameters, ShutterType
@@ -362,7 +428,7 @@ class OfficialRenderer:
             "model.progressive_training.init_n_features": degree,
             "render.particle_radiance_sph_degree": degree,
         }
-        with initialize_config_dir(config_dir=str(source / "configs"), version_base=None):
+        with initialize_config_dir(config_dir=str(runtime_source / "configs"), version_base=None):
             conf = compose(
                 config_name="apps/colmap_3dgut",
                 overrides=[f"{k}={json.dumps(v)}" for k, v in overrides.items()],
@@ -453,12 +519,14 @@ def render_field(*, source, toolkit, environment_adapter, ply, views, output, re
         raise ValueError("render views require unique identities and explicit pixel dimensions")
     for pose, k in zip(poses, cameras, strict=True):
         camera_arrays(pose, k)
+    output.parent.mkdir(parents=True, exist_ok=True)
     model = OfficialRenderer(
         source=source,
         toolkit=toolkit,
         environment_adapter=environment_adapter,
         ply=ply,
         renderer=renderer,
+        runtime_directory=output.parent / (output.name + ".official-runtime"),
     )
     values = {"names": names, "renderer": np.asarray(renderer), "resolution_wh": sizes}
     for i, (pose, k, size) in enumerate(zip(poses, cameras, sizes, strict=True)):

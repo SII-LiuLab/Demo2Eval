@@ -383,7 +383,11 @@ class RecursionLedger:
                 if profile_path:
                     from arise.domain.contracts import ExecutionProfiles
 
-                    profiles = read_contract(profile_path, ExecutionProfiles).profiles
+                    profiles = tuple(
+                        p
+                        for p in read_contract(profile_path, ExecutionProfiles).profiles
+                        if p.name in {"replay", "policy"}
+                    )
                 else:
                     claim = Claim(
                         kind="estimated", source="Explicit current scene execution conditions"

@@ -15,9 +15,9 @@ Use Linux, Python 3.11+ and [uv](https://docs.astral.sh/uv/). Run from this chec
 
 ```sh
 uv sync --locked --extra vision --extra policy-client
+cp -n configs/local.example.yaml configs/local.yaml
 uv run --locked arise --help
 uv run --locked arise doctor
-cp configs/local.example.yaml configs/local.yaml
 ```
 
 Edit the ignored local configuration to bind your Codex CLI, simulator and selected tool
@@ -41,6 +41,10 @@ Declare the demonstration, permitted cameras, object catalog, embodiment, initia
 evidence, task predicate, deployment and data splits before evaluating a candidate.
 The templates in `configs/` describe the contracts; put concrete cases in `workbench/`.
 
+Run the complete source demonstration as soon as a candidate is executable. Locate
+the first physical divergence, repair it and repeat the full replay. Visual scores,
+local contact and method publication do not replace the physical task result.
+
 The two research loops share persistent receipts:
 
 1. **Scene loop:** inspect permitted evidence, choose a hypothesis or tool, construct a
@@ -51,10 +55,14 @@ The two research loops share persistent receipts:
 
 Independent expert review is optional and bounded. Its advice enters subsequent decisions
 and method opportunities; adoption/rejection, actions, observed outcomes and versioned
-experience are recorded separately. The default scene profile allows two 60-second expert
-calls. Identical requests reuse saved results, including failures. Unavailable review does
-not block other work. Frozen batches pin both method and experience and disable new
-cross-scene learning, including when independent evaluation is performed separately.
+experience are recorded separately. The selected scene policy fixes the expert-call quota
+and timeout. Identical requests reuse saved results, including failures. Unavailable review
+does not block other work. A scene owner continues useful independent tests while optional
+review is pending.
+The monitoring page reports saved candidates, measurements, captures, expert work
+and run state. Missing evidence remains explicit. Frozen batches pin both method
+and experience and disable new cross-scene learning, including when independent evaluation
+is performed separately.
 
 Codex CLI sessions record the selected model/effort, exact session identity, input hashes,
 public actions, elapsed time and token usage or unresolved reservations. Resume preserves

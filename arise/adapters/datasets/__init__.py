@@ -16,6 +16,27 @@ if TYPE_CHECKING:
     from arise.adapters.datasets.droid_raw import DroidBindings
 
 
+def content_fingerprint(bundle: EvidenceBundle, *, cameras=None) -> str:
+    """Source identity independent of episode labels and machine paths."""
+    import hashlib
+    import json
+
+    from arise.runtime.provenance import digest
+
+    rows = sorted(
+        (
+            s.kind,
+            s.name,
+            digest(s.resource),
+            s.dataset_key,
+            digest(s.timestamps) if s.timestamps else None,
+        )
+        for s in bundle.streams
+        if cameras is None or s.kind != "rgb" or s.name in cameras
+    )
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+
 def read_bindings(source: Path, path: Path):
     """Select the source's small binding contract without opening its data."""
     from arise.domain.contracts import read_contract

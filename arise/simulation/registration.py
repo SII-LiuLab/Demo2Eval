@@ -2,11 +2,41 @@
 
 from __future__ import annotations
 
+import json
 import os
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from arise.adapters.robots.description import describe
 from arise.domain.contracts import SceneSpec, read_contract
+
+_CONSTRUCTION_DEFAULTS = {}
+
+
+def construction_joint_defaults(spec, description, tolerance):
+    """Bound only Isaac's construction defaults; episode reset retains raw observations."""
+    limits = {
+        j.get("name"): j.find("limit")
+        for j in ET.parse(description.urdf).getroot().findall("joint")
+    }
+    result = {}
+    for name, raw in zip(spec.joints, spec.initial_joint_rad, strict=True):
+        limit = limits.get(name)
+        if limit is None:
+            result[name] = raw
+            continue
+        low, high = float(limit.get("lower")), float(limit.get("upper"))
+        if not low - tolerance <= raw <= high + tolerance:
+            raise ValueError("source reset exceeds the admitted nominal-limit margin")
+        # Native limits and default-state buffers round independently to float32.
+        # Keep the construction default just inside; episode reset is written raw later.
+        inset = min(1e-5, (high - low) / 4)
+        result[name] = min(high - inset, max(low + inset, raw))
+    return result
+
+
+def construction_defaults_report():
+    return dict(_CONSTRUCTION_DEFAULTS)
 
 
 def scene():
@@ -70,10 +100,25 @@ def get_robot_config(robot_index: int = 0):
             velocity_limit_sim=g.velocity_limit,
             friction=g.static_friction_effort,
             dynamic_friction=g.dynamic_friction_effort,
+            **({"armature": g.armature} if g.armature is not None else {}),
         )
         for g in spec.actuators
     }
-    initial = {name: value for name, value in zip(spec.joints, spec.initial_joint_rad, strict=True)}
+    runtime = Path(
+        os.environ.get(
+            "ARISE_RUNTIME_ROOT", str(Path(os.environ.get("ARISE_SCENE", ".")).parent / "runtime")
+        )
+    )
+    admission = runtime / "env_cfg/initialization-admission.json"
+    tolerance = json.loads(admission.read_text())["tolerance_rad"] if admission.is_file() else 1e-6
+    initial = construction_joint_defaults(spec, description, tolerance)
+    _CONSTRUCTION_DEFAULTS[spec.name] = {
+        "construction": initial.copy(),
+        "episode_reset": dict(zip(spec.joints, spec.initial_joint_rad, strict=True)),
+        "nominal_margin_rad": tolerance,
+        "scope": "Construction defaults only. Raw scene/action/reset and native joint limits "
+        "unchanged; reset readback authoritative",
+    }
     initial.update(description.targets(spec.initial_gripper[0])[0])
     return ArticulationCfg(
         spawn=sim.UsdFileCfg(

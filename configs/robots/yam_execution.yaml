@@ -1,0 +1,24 @@
+version: execution-profiles-1
+profiles:
+- name: replay
+  replay_source: state-trajectory
+  drives:
+    left: &firm
+      shoulder: {stiffness: 1600.0, damping: 40.0}
+      wrist: {stiffness: 1600.0, damping: 40.0}
+      fingers: {stiffness: 5000.0, damping: 40.0}
+    right: *firm
+  provenance:
+    kind: estimated
+    source: User-approved measured-demo physical replay
+    note: Original measured arm trajectories are physical servo targets, not state writes. Use original wire gripper when available. R reproduces the demonstration's kinematics and contacts; it does not identify wire-command hardware response. C and P retain independently declared plant dynamics and wire/deployment clocks. These firm response priors never change hardware effort/velocity limits. Source files and timestamps are immutable; every replay reports its exact target sources. Preserve old wire failures as a separate protocol, not a method comparison.
+- name: plant
+  provenance:
+    kind: estimated
+    source: Recorded-command plant response
+    note: Use the declared identified plant unchanged for telemetry checks. This is original-command response diagnosis, not learned-policy evaluation. It never overwrites the engineering replay profile.
+- name: policy
+  provenance:
+    kind: estimated
+    source: Separately declared plant and policy deployment
+    note: No firm replay gain override enters policy evaluation. Calibrate recorded response and freeze actual strategy timing independently of desired success rates.

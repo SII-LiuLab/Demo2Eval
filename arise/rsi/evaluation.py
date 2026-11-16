@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Literal, Protocol
@@ -21,6 +22,35 @@ from arise.rsi.config import LoopConfig
 from arise.runtime.capabilities import Registry
 from arise.runtime.jobs import JobSpec, Runner
 from arise.runtime.provenance import digest
+
+
+def execution_references(config):
+    """Name the replay reference separately from the commands used to identify the plant."""
+    from arise.domain.contracts import ExecutionProfiles
+
+    commands = getattr(config, "replay_source", None)
+    replay = commands
+    if path := getattr(config, "execution_profiles", None):
+        replay = (
+            next(
+                p.replay_source
+                for p in read_contract(path, ExecutionProfiles).profiles
+                if p.name == "replay"
+            )
+            or commands
+        )
+    return {
+        "replay_arm": replay,
+        "replay_gripper": getattr(config, "gripper_source", None) or replay,
+        "plant_command_source": commands,
+        "scope": "Separate R, C and policy references; verify native target_sources",
+    }
+
+
+def requested_scene_fingerprint(scene: SceneSpec) -> str:
+    return hashlib.sha256(
+        json.dumps(scene.model_dump(mode="json"), sort_keys=True).encode()
+    ).hexdigest()
 
 
 def recorded_initial_state(template: SceneSpec, episode: Path, models: Path) -> SceneSpec:
@@ -46,6 +76,35 @@ class NativeEvaluator:
             raise ValueError("recording identity differs from its frozen case binding")
         return bundle
 
+    def _initial_options(self):
+        margin = getattr(self.config, "initial_joint_tolerance_rad", 1e-6)
+        return {"initial_joint_tolerance_rad": margin} if margin != 1e-6 else {}
+
+    def _replay_configuration(self, scene, profile_name="replay"):
+        path = getattr(self.config, "execution_profiles", None)
+        if not path:
+            return scene, self.config.replay_source
+        from arise.domain.contracts import (
+            ExecutionProfiles,
+            apply_execution_profile,
+            bind_replay_profile,
+        )
+
+        profiles = read_contract(path, ExecutionProfiles)
+        selected = profile_name
+        if selected == "plant" and not any(p.name == "plant" for p in profiles.profiles):
+            selected = "policy"  # Legacy profiles used the policy entry for plant response.
+        profile = next(p for p in profiles.profiles if p.name == selected)
+        if selected == "replay":
+            baseline_path = getattr(self.config, "scene", None)
+            baseline = read_contract(baseline_path, SceneSpec) if baseline_path else scene
+            profile = bind_replay_profile(baseline, profile)
+        return apply_execution_profile(scene, profile), (
+            (profile.replay_source or self.config.replay_source)
+            if profile_name == "replay"
+            else self.config.replay_source
+        )
+
     def recording_environment(self, episode: Path, identity: str) -> dict[str, str]:
         # Pass the selected recording itself. A parent directory is ambiguous for
         # several HDF episodes with the same filename and can select another task.
@@ -61,7 +120,7 @@ class NativeEvaluator:
             else {}
         )
 
-    def control_fit(self, recipe: Path, directory: Path) -> dict:
+    def control_fit(self, recipe: Path, directory: Path, *, defer_if_busy=False) -> dict:
         from arise.domain.control_alignment import read_alignment
         from arise.reconstruction.control_alignment import (
             parameter_values,
@@ -79,7 +138,7 @@ class NativeEvaluator:
         write_contract(protocol, spec)
         runtime = directory / "runtime"
         snapshot(self.config.robodojo, runtime, self.runner.root / "ledger.sqlite")
-        compile_bundle(prior, source, runtime, self.config.robot_asset)
+        compile_bundle(prior, source, runtime, self.config.robot_asset, **self._initial_options())
         tool = self.isaac.describe()
         result = self.isaac.run(
             self.runner,
@@ -102,6 +161,16 @@ class NativeEvaluator:
                     protocol,
                     spec.scene,
                     recipe,
+                    *(
+                        (recipe.parent / "source-provenance.json",)
+                        if (recipe.parent / "source-provenance.json").is_file()
+                        else ()
+                    ),
+                    *(
+                        (recipe.parent / "original-scene.yaml",)
+                        if (recipe.parent / "original-scene.yaml").is_file()
+                        else ()
+                    ),
                     *(e.trajectory for e in spec.episodes),
                     *(e.source_record.path for e in spec.episodes if e.source_record),
                     *scene_inputs(prior, self.config.robot_asset),
@@ -109,6 +178,7 @@ class NativeEvaluator:
                 ),
                 outputs=(output, directory / "candidate-scene.yaml"),
                 gpu=True,
+                defer_if_busy=defer_if_busy,
                 timeout_s=spec.timeout_s,
                 progress_file=directory / "progress.json",
                 startup_timeout_s=min(180, spec.timeout_s),
@@ -125,8 +195,13 @@ class NativeEvaluator:
             "state": result["state"],
             "run": result["id"],
             "error": result.get("error"),
+            "execution_started": result.get("execution_started"),
             "report": yaml.safe_load(output.read_text()) if output.is_file() else None,
             "scope": "source-response identification; complete replay and policy feedback separate",
+            "candidate_scene": str(directory / "candidate-scene.yaml")
+            if (directory / "candidate-scene.yaml").is_file()
+            else None,
+            "report_path": str(output),
         }
 
     def recording_inputs(self, bundle) -> tuple[Path, ...]:
@@ -408,10 +483,16 @@ class NativeEvaluator:
         frames: int | None = 48,
         capture_buffers: bool = False,
         diagnostic_until_s: float | None = None,
+        execution_profile: Literal["replay", "plant", "policy"] = "replay",
+        capture_contacts: bool = False,
+        defer_if_busy: bool = False,
     ) -> dict:
         """Run a registered native phase from a legal reset, without implicit full RGB capture."""
+        requested_fingerprint = requested_scene_fingerprint(scene)
         if capture_buffers and (mode != "appearance" or frames is not None):
             raise ValueError("dense buffers require complete appearance capture")
+        if capture_contacts and mode not in {"physics", "appearance"}:
+            raise ValueError("contact points require a physical replay")
         if diagnostic_until_s is not None and (
             mode != "physics" or not np.isfinite(diagnostic_until_s) or diagnostic_until_s <= 0
         ):
@@ -419,20 +500,14 @@ class NativeEvaluator:
         directory.mkdir(parents=True, exist_ok=True)
         source = directory / "scene.yaml"
         replay_source = self.config.replay_source
-        profile_path = getattr(self.config, "execution_profiles", None)
-        if mode in {"physics", "appearance"} and profile_path:
-            from arise.domain.contracts import ExecutionProfiles, apply_execution_profile
-
-            profiles = read_contract(profile_path, ExecutionProfiles)
-            profile = next(p for p in profiles.profiles if p.name == "replay")
-            scene = apply_execution_profile(scene, profile)
-            replay_source = profile.replay_source
+        if mode in {"physics", "appearance"}:
+            scene, replay_source = self._replay_configuration(scene, execution_profile)
         write_contract(source, scene)
         runtime = directory / "runtime"
         if not self.config.robot_asset.with_suffix(".urdf").is_file():
             raise ValueError("native robot bundle needs its matching URDF material/channel source")
         snapshot(self.config.robodojo, runtime, self.runner.root / "ledger.sqlite")
-        compile_bundle(scene, source, runtime, self.config.robot_asset)
+        compile_bundle(scene, source, runtime, self.config.robot_asset, **self._initial_options())
         bundle = self.recording(episode, scene.case)
         native_mode = mode if mode in {"optics", "inspect"} else "replay"
         output = directory / f"{native_mode}.yaml"
@@ -440,19 +515,28 @@ class NativeEvaluator:
         environment = self.contact_environment()
         outputs = (output, output.with_suffix(".npz"))
         if native_mode == "replay":
+            outputs += (
+                directory / "interaction-colliders.json",
+                directory / "interaction-colliders.npz",
+            )
             inputs += self.recording_inputs(bundle)
             environment = {
                 **environment,
                 **self.recording_environment(episode, scene.case),
                 "ARISE_REPLAY_SOURCE": replay_source,
-                "ARISE_CAPTURE": "1" if mode == "appearance" else "0",
+                "ARISE_CAPTURE": "1" if mode in {"physics", "appearance"} else "0",
             }
+            if capture_contacts:
+                environment["ARISE_CAPTURE_CONTACT_POINTS"] = "1"
+                outputs += (directory / "contacts.npz",)
             if self.config.gripper_source:
                 environment["ARISE_GRIPPER_SOURCE"] = self.config.gripper_source
             if diagnostic_until_s is not None:
                 environment["ARISE_DIAGNOSTIC_UNTIL_S"] = str(diagnostic_until_s)
-            if mode == "appearance":
-                outputs += (directory / "semantic.npz",)
+            if mode in {"physics", "appearance"}:
+                if mode == "physics" and frames is None and diagnostic_until_s is not None:
+                    frames = 12
+                outputs += (directory / "semantic.npz", directory / "event-frames.npz")
                 if frames is not None:
                     if isinstance(frames, bool) or frames < 2:
                         raise ValueError(
@@ -462,9 +546,9 @@ class NativeEvaluator:
                     outputs += (directory / "frames.npz",)
                 else:
                     outputs += tuple(directory / f"{s.name}.mp4" for s in scene.sensors)
+                    outputs += (directory / "frames.npz",)
                     if capture_buffers:
                         environment["ARISE_CAPTURE_BUFFERS"] = "1"
-                        outputs += (directory / "frames.npz",)
         tool = self.isaac.describe()
         result = self.isaac.run(
             self.runner,
@@ -479,9 +563,10 @@ class NativeEvaluator:
                     "ARISE_NATIVE_PROGRESS": str(directory / "progress.json"),
                 },
                 progress_file=directory / "progress.json",
-                startup_timeout_s=180,
-                stall_timeout_s=180,
-                timeout_s=900,
+                defer_if_busy=defer_if_busy,
+                startup_timeout_s=300,
+                stall_timeout_s=900,
+                timeout_s=7200,
                 argv=(
                     str(tool.executable),
                     "-u",
@@ -509,17 +594,20 @@ class NativeEvaluator:
             "valid": True,
             "run": result["id"],
             "report": report,
+            "requested_scene_fingerprint": requested_fingerprint,
+            "captured_scene_sha256": digest(source),
             "directory": str(directory.resolve()),
             "artifacts": {str(p): digest(p) for p in (*outputs, source)},
         }
 
     def __call__(self, scene: SceneSpec, episode: Path, directory: Path) -> dict:
         directory.mkdir(parents=True, exist_ok=True)
+        scene, replay_source = self._replay_configuration(scene)
         source, output = directory / "scene.yaml", directory / "replay.yaml"
         write_contract(source, scene)
         runtime = directory / "runtime"
         snapshot(self.config.robodojo, runtime, self.runner.root / "ledger.sqlite")
-        compile_bundle(scene, source, runtime, self.config.robot_asset)
+        compile_bundle(scene, source, runtime, self.config.robot_asset, **self._initial_options())
         bundle = self.recording(episode, scene.case)
         catalog_path = self.config.catalogs.get(bundle.episode)
         catalog = {"verified": False, "reason": "no curated task-object inventory"}
@@ -582,14 +670,19 @@ class NativeEvaluator:
                 environment={
                     **self.contact_environment(),
                     **self.recording_environment(episode, scene.case),
-                    "ARISE_REPLAY_SOURCE": self.config.replay_source,
+                    "ARISE_REPLAY_SOURCE": replay_source,
                     "ARISE_CAPTURE": "1",
+                    "ARISE_NATIVE_PROGRESS": str(directory / "progress.json"),
                     **(
                         {"ARISE_GRIPPER_SOURCE": self.config.gripper_source}
                         if self.config.gripper_source is not None
                         else {}
                     ),
                 },
+                progress_file=directory / "progress.json",
+                startup_timeout_s=300,
+                stall_timeout_s=900,
+                timeout_s=7200,
                 argv=(
                     str(tool.executable),
                     "-u",

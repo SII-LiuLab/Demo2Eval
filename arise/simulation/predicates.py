@@ -91,6 +91,14 @@ class TaskEvaluator:
             "version": self.task.predicate_version,
             "boundary_tolerance_m": self.boundary_tolerance_m,
         }
+        if self.task.predicate_version == "moving-pickup-2":
+            self.protocol.update(
+                stability_frame="active gripper",
+                stable_s=self.task.stable_s,
+                velocity_limit_m_s=self.task.velocity_limit_m_s,
+                angular_limit_rad_s=self.task.angular_limit_rad_s,
+                basis="Stable grasp during transport; world motion is not grasp slip",
+            )
         if self.task.predicate_version == "open-bucket-3":
             self.protocol["containment"] = "center and submerged surface inside open cavity"
         if self.task.kind == "nest":
@@ -118,6 +126,16 @@ class TaskEvaluator:
         self.stable_since: float | None = None
         self.previous_centers: dict[str, np.ndarray] = {}
         self.entered: set[str] = set()
+        self.start_centers: dict[str, np.ndarray] = {}
+        self.motion_seen = False
+        self.press_start_height: float | None = None
+        self.start_rotation = None
+        self.dynamic_success = False
+        self.previous_hold_pose = None
+        self.relative_still = False
+        self.press_activated = False
+        self.press_activation_time_s = None
+        self.press_activation_evidence = None
 
     def step(
         self,
@@ -127,6 +145,10 @@ class TaskEvaluator:
         hard_constraints: bool = True,
         *,
         robot_home: bool | None = None,
+        robot_contact_n: float | None = None,
+        tool_position: np.ndarray | None = None,
+        tool_quaternion_xyzw: np.ndarray | None = None,
+        button_measurements: list[dict] | None = None,
     ) -> dict:
         if self.task.kind == "diagnostic":
             return {
@@ -142,6 +164,8 @@ class TaskEvaluator:
                 "success": False,
                 "reason": "constraint",
             }
+        if self.dynamic_success:
+            return {"terminated": True, "truncated": False, "success": True, "reason": "success"}
         objects = [bodies[name] for name in self.task.objects]
         points = {
             # Newer SciPy requires a writable input buffer even for a rigid transform.
@@ -154,7 +178,102 @@ class TaskEvaluator:
             and np.linalg.norm(b.angular_velocity) <= self.task.angular_limit_rad_s
             for b in objects
         )
-        if self.task.kind == "contain":
+        if self.task.kind in {"pickup", "press"}:
+            name = self.task.objects[0]
+            body = bodies[name]
+            start = self.start_centers.setdefault(name, body.position.copy())
+            contact = (
+                robot_contact_n is not None and robot_contact_n >= self.task.contact_force_min_n
+            )
+            if self.task.kind == "pickup":
+                self.motion_seen |= np.linalg.norm(body.position[:2] - start[:2]) >= (
+                    self.task.minimum_motion_m
+                )
+                completed = bool(
+                    self.motion_seen
+                    and contact
+                    and not released
+                    and body.position[2] - start[2] >= self.task.lift_height_m
+                )
+                held_still = still
+                if self.task.predicate_version == "moving-pickup-2":
+                    held_still = False
+                    if tool_position is not None and tool_quaternion_xyzw is not None:
+                        tool_rotation = Rotation.from_quat(tool_quaternion_xyzw)
+                        position = tool_rotation.inv().apply(body.position - tool_position)
+                        rotation = tool_rotation.inv() * Rotation.from_quat(body.quaternion_xyzw)
+                        previous = self.previous_hold_pose
+                        if previous and time_s > previous[0]:
+                            dt = time_s - previous[0]
+                            self.relative_still = bool(
+                                np.linalg.norm(position - previous[1]) / dt
+                                <= self.task.velocity_limit_m_s
+                                and (previous[2].inv() * rotation).magnitude() / dt
+                                <= self.task.angular_limit_rad_s
+                            )
+                        held_still = self.relative_still
+                        self.previous_hold_pose = (time_s, position, rotation)
+                # Legacy v1 retains world stability; v2 measures slip in the moving gripper.
+                condition = completed and held_still
+            else:
+                rotation = Rotation.from_quat(body.quaternion_xyzw)
+                if self.start_rotation is None:
+                    self.start_rotation = rotation
+                self.motion_seen |= (self.start_rotation.inv() * rotation).magnitude() >= (
+                    self.task.minimum_rotation_rad
+                )
+                local = (
+                    None
+                    if tool_position is None
+                    else Rotation.from_quat(body.quaternion_xyzw)
+                    .inv()
+                    .apply(np.asarray(tool_position) - body.position)
+                )
+                if local is not None:
+                    if self.press_start_height is None:
+                        self.press_start_height = float(local[2])
+                    self.press_start_height = max(self.press_start_height, float(local[2]))
+                target = np.asarray(self.task.target_point_m)
+                completed = bool(
+                    local is not None
+                    and contact
+                    and self.motion_seen
+                    and np.linalg.norm(local - target) <= self.task.target_radius_m
+                    and self.press_start_height - float(local[2]) >= self.task.press_travel_m
+                )
+                if self.task.predicate_version == "rotating-press-2":
+                    activated = self.motion_seen and any(
+                        m["joint"] in self.task.press_joints
+                        and m["travel_m"] >= self.task.press_travel_m
+                        and m["robot_contact_n"] >= self.task.contact_force_min_n
+                        and m["target_distance_m"] <= self.task.target_radius_m
+                        for m in (button_measurements or ())
+                    )
+                    if activated and not self.press_activated:
+                        self.press_activation_time_s = float(time_s)
+                        self.press_activation_evidence = [
+                            dict(m)
+                            for m in button_measurements
+                            if m["joint"] in self.task.press_joints
+                            and m["travel_m"] >= self.task.press_travel_m
+                            and m["robot_contact_n"] >= self.task.contact_force_min_n
+                            and m["target_distance_m"] <= self.task.target_radius_m
+                        ]
+                    self.press_activated |= activated
+                    # A momentary switch changes a persistent device state. Confirm that
+                    # state for the unchanged stable_s, rather than requiring a long hold.
+                    condition = self.press_activated
+                    self.protocol["press_actuation"] = {
+                        "reference": "native spring-button displacement and robot contact",
+                        "activated": self.press_activated,
+                        "activation_time_s": self.press_activation_time_s,
+                        "activation_evidence": self.press_activation_evidence,
+                        "measurements": button_measurements,
+                        "confirmation_s": self.task.stable_s,
+                    }
+                else:
+                    condition = completed
+        elif self.task.kind == "contain":
             container = bodies[self.task.container]
             asset = self.assets[self.task.container]
             inverse = Rotation.from_quat(container.quaternion_xyzw).inv()
@@ -232,8 +351,14 @@ class TaskEvaluator:
                 )
                 area = float(np.prod(np.maximum(overlap, 0)))
                 minimum = min(np.prod(np.ptp(a[:, :2], axis=0)), np.prod(np.ptp(b[:, :2], axis=0)))
-                completed &= -0.001 <= gap <= 0.002 and area >= minimum * 0.5
-        condition = completed and still and released
+                supported = (
+                    area > 0
+                    if self.task.predicate_version == "released-stack-1"
+                    else area >= minimum * 0.5
+                )
+                completed &= -0.001 <= gap <= 0.002 and supported
+        if self.task.kind not in {"pickup", "press"}:
+            condition = completed and still and released
         self.stable_since = (
             time_s
             if condition and self.stable_since is None
@@ -242,6 +367,8 @@ class TaskEvaluator:
             else None
         )
         success = self.stable_since is not None and time_s - self.stable_since >= self.task.stable_s
+        if self.task.kind in {"pickup", "press"} and success:
+            self.dynamic_success = True
         timeout = time_s >= self.task.timeout_s and not success
         return {
             "terminated": bool(success),

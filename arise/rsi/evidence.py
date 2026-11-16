@@ -123,3 +123,23 @@ def physical_constraints(report: dict) -> dict[str, TriState]:
         "collision_verified": _collision(report),
         "full_replay": _full_replay(report),
     }
+
+
+def replay_status(report: dict) -> dict:
+    """Execution, behavior and admission are independent observations."""
+    facts = physical_constraints(report)
+    integrity = _all([facts[k] for k in (
+        "legal_control", "no_state_injection", "no_hidden_binding", "collision_verified"
+    )])
+    complete = _boolean(_mapping(report.get("execution_audit")).get("completed"))
+    admitted = _all([complete, facts["full_replay"], facts["task_success"], integrity])
+    return {
+        "execution_complete": complete,
+        "full_trajectory": facts["full_replay"],
+        "task_success": facts["task_success"],
+        "integrity_qualified": integrity,
+        "replay_accepted": admitted,
+        "execution_profile": report.get("execution_profile"),
+        "visual_quality": None,
+        "policy_ready": None,
+    }

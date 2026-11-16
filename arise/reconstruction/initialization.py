@@ -56,6 +56,7 @@ def fit_initial_assemblies(scene, bundle, models, reference_path: Path, plan: As
     from arise.reconstruction.state import (
         episode_instances,
         observed_robot_initial_state,
+        reset_mechanism_poses,
         station_signature,
     )
 
@@ -230,6 +231,7 @@ def fit_initial_assemblies(scene, bundle, models, reference_path: Path, plan: As
             )
         }
     )
+    result = reset_mechanism_poses(result)
     state = EpisodeState(
         version="episode-state-2",
         episode=bundle.episode,

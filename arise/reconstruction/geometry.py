@@ -351,6 +351,32 @@ def convex_xy_quarters(source: Mesh) -> tuple[Mesh, ...]:
     return tuple(parts)
 
 
+def bounded_convex_parts(source: Mesh, vertex_limit: int = 64) -> tuple[Mesh, ...]:
+    """Split an oversized convex solid exactly; keep its exterior and occupied volume.
+
+    Leave capacity for cooked faces as well as vertices; the authored native hull
+    vertex limit remains 128. Neither native surface tolerance nor geometry changes.
+    Partition through the solid's own center, so translated compound parts work too.
+    """
+    from scipy.spatial import ConvexHull
+
+    hull = ConvexHull(source.vertices)
+    if len(hull.vertices) <= vertex_limit:
+        return (source,)
+    center = (source.vertices.min(0) + source.vertices.max(0)) / 2
+    local = Mesh(source.vertices - center, source.faces)
+    quarters = convex_xy_quarters(local)
+    if len(quarters) < 2 or any(
+        len(ConvexHull(part.vertices).vertices) >= len(hull.vertices) for part in quarters
+    ):
+        raise ValueError("precision hull cannot be partitioned within the native vertex limit")
+    return tuple(
+        Mesh(part.vertices + center, part.faces)
+        for quarter in quarters
+        for part in bounded_convex_parts(quarter, vertex_limit)
+    )
+
+
 def geometry(asset: AssetSpec) -> tuple[Mesh, list[Mesh]]:
     x, y, h = asset.dimensions_m
     if asset.shape == "mesh":
