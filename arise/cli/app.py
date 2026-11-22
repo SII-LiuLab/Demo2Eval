@@ -38,14 +38,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="arise")
     parser.add_argument("--workbench", type=Path, default=Path("workbench"))
     sub = parser.add_subparsers(dest="command", required=True)
-    from arise.cli import assets, bundles, qualification
-    from arise.cli import research as research_commands
+    from arise.cli import assets, bundles
 
     assets.add_parser(sub)
     bundles.add_parser(sub)
-    research_commands.add_parser(sub)
     evaluation_commands.add_parser(sub)
-    qualification.add_parser(sub)
     inventory = sub.add_parser("inventory")
     inventory.add_argument("source", type=Path)
     resolve = sub.add_parser(
@@ -56,22 +53,20 @@ def main(argv=None):
     catalog = sub.add_parser("catalog")
     for name in ("scene", "episode", "catalog"):
         catalog.add_argument(f"--{name}", type=Path, required=True)
-    tools = sub.add_parser("tools")
-    tools.add_argument("--config", type=Path, default=Path("configs/tools.yaml"))
-    job = sub.add_parser("job")
-    job.add_argument("spec", type=Path)
-    job.add_argument("--tools", type=Path, default=Path("configs/tools.yaml"))
+    refine = sub.add_parser("refine", help="run a bounded episode reconstruction loop")
+    refine.add_argument("case", type=Path)
+    refine.add_argument("--output", type=Path, required=True)
+    refine.add_argument("--check", action="store_true", help="print the plan without replaying")
+    refine.add_argument("--until-round", type=int, help="checkpoint at this absolute round")
+    refine.add_argument("--proposal", type=Path, help="validated edit JSON for the next round")
+    dashboard = sub.add_parser("dashboard", help="view live replays and comparisons")
+    dashboard.add_argument("runs", nargs="+", type=Path)
+    dashboard.add_argument("--port", type=int, default=8767)
+    doctor = sub.add_parser("doctor", help="check the local portable runtime")
+    doctor.add_argument("--tools", type=Path)
     cancel = sub.add_parser("cancel")
     cancel.add_argument("run_id")
     sub.add_parser("status")
-    usage = sub.add_parser("usage", help="reconcile CLI receipts or apply explicit host coverage")
-    usage.add_argument("--coverage", type=Path, help="host authorization JSON; never an exact bill")
-    context = sub.add_parser("context")
-    context.add_argument("--limit", type=int, default=6)
-    context.add_argument(
-        "--ledger", type=Path, help="read a host-provided consistent ledger snapshot"
-    )
-    context.add_argument("--project", type=Path, default=Path.cwd())
     recovery = sub.add_parser("recover")
     recovery.add_argument("--host-process-view", action="store_true")
     recovery.add_argument("--run", action="append", help="recover only these owned run IDs")
@@ -80,10 +75,6 @@ def main(argv=None):
     diagnostic.add_argument("--rollout", type=Path, required=True)
     diagnostic.add_argument("--support")
     diagnostic.add_argument("--limit", type=int, default=6)
-    preview = sub.add_parser("preview")
-    preview.add_argument("--data", type=Path, required=True)
-    preview.add_argument("--vendor", type=Path, required=True)
-    preview.add_argument("--port", type=int, default=8767)
     robot = sub.add_parser("robot-source")
     robot.add_argument("source", type=Path)
     robot.add_argument("output", type=Path)
@@ -107,48 +98,6 @@ def main(argv=None):
     initial.add_argument("--bounds-m", nargs=6, type=float, required=True)
     initial.add_argument("--individual-shapes", action="store_true")
     initial.add_argument("--postures", nargs="+", choices=["upright", "side"], default=["upright"])
-    loop = sub.add_parser("loop", help="fixed-method search baseline; use rsi for agent decisions")
-    loop.add_argument("--config", type=Path, required=True)
-    loop.add_argument("--group", required=True)
-    agent = sub.add_parser("agent", help="raw CLI debugging session; use rsi for host acceptance")
-    agent.add_argument("--config", type=Path, default=Path("configs/agent.yaml"))
-    agent.add_argument("--experiment", required=True)
-    agent.add_argument("--prompt", type=Path)
-    agent.add_argument(
-        "--image",
-        type=Path,
-        action="append",
-        default=[],
-        help="explicitly authorized fitting review image; repeatable",
-    )
-    develop = sub.add_parser(
-        "develop", help="develop and compare archived methods in one Codex session"
-    )
-    develop.add_argument("--config", type=Path, required=True)
-    develop.add_argument("--codex-config", type=Path, default=Path("configs/agent.yaml"))
-    develop.add_argument("--experiment", required=True)
-    develop.add_argument("--turn-slice", type=int)
-    research = sub.add_parser(
-        "rsi", help="run Codex decisions through host tools and frozen evaluation"
-    )
-    research.add_argument("--config", type=Path, required=True, help="explicit case harness YAML")
-    research.add_argument("--codex-config", type=Path, default=Path("configs/agent.yaml"))
-    research.add_argument("--experiment", required=True)
-    research.add_argument("--group", required=True)
-    research.add_argument("--prompt", type=Path)
-    research.add_argument("--policy", type=Path, default=Path("configs/rsi.yaml"))
-    research.add_argument(
-        "--turn-slice",
-        type=int,
-        help="yield after this many decisions; resume with the same experiment",
-    )
-    research.add_argument(
-        "--image",
-        type=Path,
-        action="append",
-        default=[],
-        help="explicitly authorized fitting review image; repeatable",
-    )
     score = sub.add_parser("score")
     score.add_argument("--episode", type=Path, required=True)
     score.add_argument("--bindings", type=Path, help="explicit HDF channel/unit/timing bindings")
@@ -156,7 +105,6 @@ def main(argv=None):
     score.add_argument("--output", type=Path, required=True)
     score.add_argument("--masks", type=Path)
     score.add_argument("--regions", type=Path)
-    score.add_argument("--group", help="select regions from a harness group")
     score.add_argument("--diagnostic", action="store_true")
     score.add_argument("--appearance-frames", type=Path)
     score.add_argument("--catalog", type=Path)
@@ -174,10 +122,6 @@ def main(argv=None):
     motion = sub.add_parser("motion")
     for name in ("episode", "rollout", "reference", "output"):
         motion.add_argument(f"--{name}", type=Path, required=True)
-    compare = sub.add_parser("compare")
-    compare.add_argument("--baseline", type=Path, required=True)
-    compare.add_argument("--candidate", type=Path, required=True)
-    compare.add_argument("--policy", type=Path, default=Path("configs/protocols/selection.yaml"))
     for name in ["native", "replay", "inspect", "optics", "evaluate"]:
         command = sub.add_parser(name)
         command.add_argument("--scene", type=Path, required=True)
@@ -226,34 +170,39 @@ def main(argv=None):
             command.add_argument("--diagnostic-until-s", type=float)
             command.add_argument("--contact-subjects", nargs="+")
     args = parser.parse_args(argv)
-    if args.command in {"doctor", "feedback", "qualify"}:
-        result = qualification.dispatch(args)
-        print(yaml.safe_dump(result, sort_keys=False))
-        return 0
-    if args.command == "study":
-        result = research_commands.dispatch(args)
-        if args.study_operation in {"check", "run"} and args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(json.dumps(result, indent=2))
-        print(yaml.safe_dump(result, sort_keys=False))
-        return 0 if result.get("ready", result.get("complete", True)) else 1
-    elif args.command == "usage":
-        from arise.rsi.agent import CodexConfig, CodexSession
+    if args.command == "refine":
+        from arise.refinement.config import load_case
+        from arise.refinement.loop import run
 
-        session = CodexSession(args.workbench, CodexConfig(executable=Path("unused")))
-        claim = session.root / ".codex-token-admission"
-        claim.mkdir(parents=True, exist_ok=True)
-        from arise.runtime.process import control_lock
+        result = run(
+            load_case(args.case),
+            args.output,
+            args.workbench,
+            check=args.check,
+            until_round=args.until_round,
+            proposal=args.proposal,
+        )
+        print(yaml.safe_dump(result if args.check else result["stop"], sort_keys=False))
+        return int(
+            not args.check
+            and result["status"] != "paused"
+            and (result["status"] != "finished" or not result["best_round"])
+        )
+    elif args.command == "dashboard":
+        from arise.refinement.dashboard import serve
 
-        with control_lock(claim, persistent=True):
-            result = {"reconciled": session.reconcile_usage()}
-            if args.coverage:
-                result["coverage"] = session.cover_usage(args.coverage)
-            try:
-                result["budget"] = session.campaign_budget()
-            except ValueError as error:
-                result.update(state="needs_budget_reconciliation", reason=str(error))
-            print(json.dumps(result, indent=2))
+        serve(args.runs, args.port)
+    elif args.command == "doctor":
+        import shutil
+
+        report = {name: shutil.which(name) for name in ("ffmpeg", "ffprobe")}
+        if args.tools:
+            report["configured_tools"] = {
+                name: capability.probe()
+                for name, capability in Registry.load(args.tools).capabilities.items()
+            }
+        print(yaml.safe_dump(report, sort_keys=False))
+        return int(not report["ffmpeg"] or not report["ffprobe"])
     elif args.command == "asset":
         print(json.dumps(assets.dispatch(args), indent=2))
     elif args.command == "resolve":
@@ -321,32 +270,6 @@ def main(argv=None):
                 sort_keys=False,
             )
         )
-    elif args.command == "preview":
-        from arise.rendering.preview import serve
-
-        serve(args.data, args.vendor, args.port)
-    elif args.command == "tools":
-        registry = Registry.load(args.config)
-        print(
-            yaml.safe_dump(
-                {
-                    "capabilities": {
-                        name: capability.probe()
-                        for name, capability in registry.capabilities.items()
-                    }
-                },
-                sort_keys=False,
-            )
-        )
-    elif args.command == "job":
-        spec = JobSpec.model_validate(yaml.safe_load(args.spec.read_text()))
-        registry = Registry.load(args.tools)
-        if spec.capability not in registry.capabilities:
-            raise ValueError("job capability is absent from the selected tool registry")
-        spec = spec.model_copy(update={"inputs": (*spec.inputs, args.tools.resolve())})
-        result = registry.capabilities[spec.capability].run(Runner(args.workbench), spec)
-        print(yaml.safe_dump(job_summary(result), sort_keys=False))
-        return 0 if result["state"] == "completed" else 1
     elif args.command == "cancel":
         Runner(args.workbench).cancel(args.run_id)
     elif args.command == "robot-source":
@@ -390,102 +313,6 @@ def main(argv=None):
             )
             write_contract(args.bound_state, state)
         print(f"{scene.task.name}: initial hypothesis, not accepted")
-    elif args.command == "develop":
-        from arise.rsi.agent import CodexConfig, CodexSession
-        from arise.rsi.methods import DevelopmentLoop, load_develop_config
-
-        session = CodexSession(
-            args.workbench, CodexConfig.model_validate(resolve_document(args.codex_config)[0])
-        )
-        result = DevelopmentLoop(args.workbench, session, load_develop_config(args.config)).run(
-            args.experiment, args.turn_slice
-        )
-        print(yaml.safe_dump(result, sort_keys=False))
-        if result["state"] not in {"published", "yielded"}:
-            return 1
-    elif args.command == "rsi":
-        from arise.rsi.brief import result_summary
-        from arise.rsi.controller import run_scene
-
-        result = run_scene(
-            workbench=args.workbench,
-            harness=args.config,
-            group=args.group,
-            experiment=args.experiment,
-            agent_config=args.codex_config,
-            policy_path=args.policy,
-            prompt_path=args.prompt,
-            images=tuple(args.image),
-            turn_slice=args.turn_slice,
-        )
-        print(yaml.safe_dump(result_summary(result), sort_keys=False))
-        if (
-            not result["complete"]
-            and not result.get("workflow_complete")
-            and result["state"]
-            not in {"yielded", "evaluated_incomplete", "budget_exhausted", "stalled"}
-        ):
-            return 1
-    elif args.command == "agent":
-        from arise.rsi.agent import CodexConfig, CodexSession, stage_review_images
-
-        if not args.experiment or any(
-            c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
-            for c in args.experiment
-        ):
-            parser.error("experiment must use letters, digits, '-' and '_'")
-        repository = Path(__file__).resolve().parents[2]
-        directory = args.workbench.resolve() / "agents" / args.experiment
-        prompt_path = args.prompt or (repository / "arise/rsi/prompts/development.txt")
-        prompt = (
-            f"The read-only ARISE repository is {repository}. Your writable proposal workspace "
-            f"is {directory}. Follow the repository's AGENTS.md and skill. Use absolute paths. "
-            "Keep proposals in your workspace; the independent host supervisor runs GPU jobs "
-            "and accepts changes. Never modify raw evidence or frozen protocols. "
-            "For recovery, use context --limit 3 --project "
-            f"{repository} --ledger with the snapshot supplied below, against the central "
-            f"workbench {args.workbench.resolve()}. This needs no SQLite sidecar writes.\n\n"
-            + prompt_path.read_text()
-        )
-        protected = tuple(
-            p
-            for base in (repository / "cases", repository / "arise", repository / "configs")
-            for p in base.rglob("*")
-            if p.is_file() and p.suffix in {".yaml", ".py"}
-        ) + (repository / "AGENTS.md",)
-        images = stage_review_images(tuple(args.image), directory)
-        result = CodexSession(
-            args.workbench, CodexConfig.model_validate(resolve_document(args.config)[0])
-        ).run(args.experiment, directory, prompt, protected, images=images)
-        print(
-            yaml.safe_dump(
-                {
-                    k: result[k]
-                    for k in (
-                        "session",
-                        "state",
-                        "model",
-                        "effort",
-                        "cli_version",
-                        "usage",
-                        "usage_total",
-                        "elapsed_s",
-                        "completed",
-                        "error",
-                        "messages",
-                    )
-                },
-                sort_keys=False,
-            )
-        )
-        if not result["completed"]:
-            return 1
-    elif args.command == "loop":
-        from arise.rsi.baselines import Loop
-        from arise.rsi.config import load_loop_config
-
-        result = Loop(load_loop_config(args.config, args.group), args.workbench).run()
-        print(yaml.safe_dump(result, sort_keys=False))
     elif args.command == "initialize":
         args.output = args.output.resolve()
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -573,10 +400,6 @@ def main(argv=None):
             )
 
         regions = yaml.safe_load(args.regions.read_text()) if args.regions else {}
-        if args.group:
-            if not args.regions:
-                parser.error("--group requires a harness file in --regions")
-            regions = regions["groups"][args.group]["regions"]
         physical = yaml.safe_load((args.rollout / "replay.yaml").read_text())
         if args.catalog and physical.get("scene_sha256") != digest(args.scene):
             raise ValueError("inventory verification requires the exact executed scene")
@@ -607,15 +430,6 @@ def main(argv=None):
         print(
             f"Evaluated {len(visual['views'])} views; fidelity certification remains independent."
         )
-    elif args.command == "compare":
-        from arise.rsi.comparison import compare as compare_reports
-
-        result = compare_reports(
-            yaml.safe_load(args.baseline.read_text()),
-            yaml.safe_load(args.candidate.read_text()),
-            yaml.safe_load(args.policy.read_text()),
-        )
-        print(yaml.safe_dump(result, sort_keys=False))
     elif args.command in {"layout", "evaluate-batch"}:
         return evaluation_commands.dispatch(args)
     elif args.command == "bundle":
@@ -843,15 +657,6 @@ def main(argv=None):
             and not report["accepted"]
         ):
             return 1
-    elif args.command == "context":
-        from arise.rsi.context import context as session_context
-
-        print(
-            yaml.safe_dump(
-                session_context(args.workbench, args.project, args.limit, ledger=args.ledger),
-                sort_keys=False,
-            )
-        )
     elif args.command == "status":
         with Store(args.workbench / "ledger.sqlite") as store:
             for row in store.db.execute(

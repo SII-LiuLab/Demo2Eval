@@ -1,0 +1,11 @@
+Use the built-in image generation tool for one RGB albedo texture of the static
+wood surface in the attached recording crop. Follow the reviewer's requested
+material and grain direction when supported by that image. Generate a detailed
+flat orthographic image in landscape orientation. The texture fills the entire
+canvas and becomes the visible top of an SI-metric table in Isaac. Match the
+reference's subdued honey-beige wood, fine horizontal grain and plank structure.
+Keep illumination even and the contrast moderate. Exclude perspective, edges,
+objects, shadows, reflections, text, borders and camera color tints. Do not bake
+in source occluders or propose physics or camera changes. Return the local result
+path provided by the tool in image_path. If the tool cannot return a file, use
+null. Do not use another service or claim that the input crop is a new result.

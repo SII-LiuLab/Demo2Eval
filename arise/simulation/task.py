@@ -491,6 +491,7 @@ class AriseTask(TaskEnv):
 
         from pxr import Gf, Sdf, UsdShade
 
+        finish = self.spec.render.robot_appearance if self.spec.render else None
         for key in self.robot_manager.robot_key:
             model_path = Path(key.cfg.spawn.usd_path).with_suffix(".urdf")
             if not model_path.is_file():
@@ -521,15 +522,24 @@ class AriseTask(TaskEnv):
                         raise ValueError(
                             "imported visual identity differs from its material source"
                         )
-                    rgba = [float(x) for x in style.attrib["rgba"].split()]
+                    rgb = [float(x) for x in style.attrib["rgba"].split()[:3]]
+                    roughness = 0.55
+                    if finish:
+                        dark = max(rgb) <= finish.dark_max_source
+                        rgb = (
+                            finish.dark_linear_rgb
+                            if dark
+                            else [value * finish.light_albedo_scale for value in rgb]
+                        )
+                        roughness = finish.dark_roughness if dark else finish.light_roughness
                     material_path = f"{path}/AriseMaterials/{visual_name}"
                     material = UsdShade.Material.Define(self.stage, material_path)
                     shader = UsdShade.Shader.Define(self.stage, f"{material_path}/Surface")
                     shader.CreateIdAttr("UsdPreviewSurface")
                     shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(
-                        Gf.Vec3f(*rgba[:3])
+                        Gf.Vec3f(*rgb)
                     )
-                    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.55)
+                    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(roughness)
                     material.CreateSurfaceOutput().ConnectToSource(
                         shader.ConnectableAPI(), "surface"
                     )

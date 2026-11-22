@@ -1,14 +1,11 @@
 """Unlabelled delivery videos and explicitly labelled, host-only evidence reviews."""
 
-import argparse
-import hashlib
 import json
 import math
 import subprocess
 from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import yaml
@@ -19,175 +16,6 @@ from arise.adapters.datasets import read_bindings, read_episode
 from arise.adapters.datasets.video import video_frames, video_info
 from arise.domain.recording import HdfBindings
 from arise.runtime.provenance import digest
-
-
-def reference_review(bundle, reference_path: Path, directory: Path) -> dict:
-    """Show every declared fit/check target before calibration; never an actor packet."""
-    from PIL import ImageDraw
-
-    from arise.adapters.datasets import frame
-    from arise.domain.protocol import CameraMaskReference
-    from arise.reconstruction.camera_evidence import read_reference
-
-    reference = read_reference(reference_path)
-    if reference.episode != bundle.episode:
-        raise ValueError("reference review requires its actual source episode")
-    source_root = bundle.root if bundle.root.is_dir() else bundle.root.parent
-    if directory.resolve().is_relative_to(source_root.resolve()):
-        raise ValueError("reference reviews must stay outside original recordings")
-    streams = {s.name: s for s in bundle.streams if s.kind == "rgb"}
-    if set(reference.source_sha256) != set(streams):
-        raise ValueError("reference cameras differ from the source recording")
-    for name, stream in streams.items():
-        if digest(stream.resource) != reference.source_sha256[name]:
-            raise ValueError("reference source bytes changed: " + name)
-    identity = {
-        "reference_sha256": digest(reference_path),
-        "masks_sha256": digest(reference.masks)
-        if isinstance(reference, CameraMaskReference)
-        else None,
-    }
-    manifest = directory / "review.json"
-    if manifest.is_file():
-        previous = json.loads(manifest.read_text())
-        if previous["identity"] != identity:
-            raise ValueError("use a new review directory for changed references")
-        if all(Path(view["image"]).is_file() for view in previous["views"]):
-            return previous
-    directory.mkdir(parents=True, exist_ok=True)
-    report = {
-        "format": "source-reference-review-1",
-        "scope": "Host-only fit/check reference review. Do not deliver check RGB to actors. "
-        "Masks/points retain their declared provenance; this export grants no acceptance.",
-        "episode": bundle.episode,
-        "reference": str(reference_path.resolve()),
-        "identity": identity,
-        "representation": "masks" if isinstance(reference, CameraMaskReference) else "points",
-        "layout": "Source RGB above reference overlay; robot masks red, other masks green.",
-        "views": [],
-    }
-    with ExitStack() as stack:
-        masks = (
-            stack.enter_context(np.load(reference.masks, allow_pickle=False))
-            if isinstance(reference, CameraMaskReference)
-            else None
-        )
-        names = list(map(str, masks["names"])) if masks is not None else []
-        prompts = list(map(str, masks["prompts"])) if masks is not None else []
-        for camera in streams:
-            rows = [r for r in reference.observations if r.sensor == camera]
-            frames = sorted({r.frame for r in rows})
-            if not frames:
-                raise ValueError("reference has no targets for camera " + camera)
-            sample = frame(bundle, camera, frames[0])
-            h, w = sample.shape[:2]
-            sheet = Image.new("RGB", (3 * w, math.ceil(len(frames) / 3) * (2 * h + 24)))
-            draw = ImageDraw.Draw(sheet)
-            details = []
-            for column, index in enumerate(frames):
-                source = frame(bundle, camera, index)
-                if source.shape != sample.shape:
-                    raise ValueError("source image dimensions changed within a camera")
-                overlay = source.copy()
-                observations = [r for r in rows if r.frame == index]
-                counts = {}
-                for observation in observations:
-                    color = (230, 35, 35)
-                    if masks is not None:
-                        if observation.class_label != "robot":
-                            color = (40, 190, 70)
-                        match = [
-                            i
-                            for i, name in enumerate(names)
-                            if name.split("/")[1:] == [bundle.episode, camera, str(index)]
-                        ]
-                        if len(match) != 1:
-                            raise ValueError("mask review lacks an unambiguous source frame")
-                        row, prompt = match[0], prompts.index(observation.prompt)
-                        values = masks[f"m_{row}_{prompt}"]
-                        target = values.any((0, 1)) if len(values) else np.zeros((h, w), bool)
-                        valid = masks.get(f"valid_{row}_{prompt}", np.ones((h, w), bool)).copy()
-                        for occlusion in reference.occluding_prompts:
-                            values = masks[f"m_{row}_{prompts.index(occlusion)}"]
-                            if len(values):
-                                valid &= ~values.any((0, 1))
-                        target &= valid
-                        overlay[target] = 0.4 * overlay[target] + 0.6 * np.array(color)
-                        counts[observation.prompt] = int(target.sum())
-                    else:
-                        point = Image.fromarray(overlay)
-                        painter = ImageDraw.Draw(point)
-                        x, y = observation.pixel_xy
-                        painter.ellipse((x - 4, y - 4, x + 4, y + 4), outline=color, width=2)
-                        overlay = np.array(point)
-                        counts[observation.point] = 1
-                x, y = column % 3 * w, column // 3 * (2 * h + 24)
-                sheet.paste(Image.fromarray(source), (x, y + 24))
-                sheet.paste(Image.fromarray(overlay), (x, y + 24 + h))
-                draw.text(
-                    (x + 5, y + 5),
-                    f"{camera} frame {index} / {observations[0].split}",
-                    fill="white",
-                )
-                details.append(
-                    {"frame": index, "split": observations[0].split, "target_counts": counts}
-                )
-            image_path = directory / f"camera-{len(report['views']):02d}.png"
-            sheet.save(image_path)
-            report["views"].append(
-                {
-                    "camera": camera,
-                    "resolution": [w, h],
-                    "image": str(image_path.resolve()),
-                    "frames": details,
-                }
-            )
-    manifest.write_text(json.dumps(report, indent=2) + "\n")
-    return report
-
-
-def initial_review(bundle, native_packet: Path, cameras: tuple[str, ...], output: Path):
-    """Fitting RGB only: source frame zero above current native reset, no evaluator layers."""
-    from PIL import ImageOps
-
-    from arise.adapters.datasets import frame
-
-    if not cameras or len(set(cameras)) != len(cameras):
-        raise ValueError("review requires distinct source cameras")
-    sheet = Image.new("RGB", (640 * len(cameras), 720), "white")
-    with np.load(native_packet, allow_pickle=False) as packet:
-        for i, camera in enumerate(cameras):
-            source, native = frame(bundle, camera, 0), packet[camera]
-            for row, pixels in enumerate((source, native)):
-                if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[-1] != 3:
-                    raise ValueError("review accepts current RGB only")
-                tile = ImageOps.pad(Image.fromarray(pixels), (640, 360), color="white")
-                sheet.paste(tile, (640 * i, 360 * row))
-    output.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(output, quality=90)
-    streams = {s.name: s for s in bundle.streams if s.kind == "rgb"}
-    output.with_suffix(".json").write_text(
-        json.dumps(
-            {
-                "scope": "fitting RGB frame zero / native legal reset; no extra simulation",
-                "episode": bundle.episode,
-                "cameras": [
-                    {
-                        "camera": name,
-                        "source_frame": 0,
-                        "native_time_s": 0,
-                        "clock": streams[name].clock.model_dump(mode="json")
-                        if streams[name].clock
-                        else None,
-                        "source_sha256": digest(streams[name].resource),
-                    }
-                    for name in cameras
-                ],
-                "native_packet_sha256": digest(native_packet),
-            },
-            indent=2,
-        )
-    )
 
 
 def _review_video_frames(path, chosen, expected):
@@ -202,7 +30,9 @@ def _review_video_frames(path, chosen, expected):
     return selected
 
 
-def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path) -> dict:
+def paired_review(
+    bundle, rollout: Path, cameras: tuple[str, ...], output: Path, *, incumbent: Path | None = None
+) -> dict:
     """Bind fitting source/native pixels by original frame index, including failed replays."""
     from PIL import ImageDraw, ImageOps
 
@@ -216,19 +46,33 @@ def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path)
     trace_path = rollout / "replay.npz"
     buffers = rollout / "frames.npz"
     videos = trace_path.exists() and all((rollout / f"{name}.mp4").is_file() for name in cameras)
-    if (not inspect_packet.exists()
-        and not (trace_path.exists() and buffers.exists()) and not videos):
+    if incumbent is not None and (
+        not videos or not all((incumbent / f"{name}.mp4").is_file() for name in cameras)
+    ):
+        raise ValueError("comparative review needs complete native videos for both versions")
+    if (
+        not inspect_packet.exists()
+        and not (trace_path.exists() and buffers.exists())
+        and not videos
+    ):
         return {"available": False, "reason": "no saved fitting RGB buffers or complete videos"}
     images, views = [], []
     with ExitStack() as stack:
+        reference = (
+            stack.enter_context(np.load(incumbent / "replay.npz", allow_pickle=False))
+            if incumbent is not None
+            else None
+        )
         packet = (
-            stack.enter_context(np.load(
-                inspect_packet if inspect_packet.exists() else buffers, allow_pickle=False
-            )) if inspect_packet.exists() or buffers.exists() else None
+            stack.enter_context(
+                np.load(inspect_packet if inspect_packet.exists() else buffers, allow_pickle=False)
+            )
+            if reference is None and (inspect_packet.exists() or buffers.exists())
+            else None
         )
         trace = (
             stack.enter_context(np.load(trace_path, allow_pickle=False))
-            if not inspect_packet.exists()
+            if reference is not None or not inspect_packet.exists()
             else None
         )
         contact_times = []
@@ -242,12 +86,19 @@ def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path)
                 if len(contact_times) == 3:
                     break
         for camera in cameras:
-            pixels = packet[camera][None] if trace is None else (
-                packet[f"rgb_{camera}"] if packet is not None else None
+            pixels = (
+                packet[camera][None]
+                if trace is None
+                else (packet[f"rgb_{camera}"] if packet is not None else None)
             )
-            indices = np.array([0]) if trace is None else (
-                packet[f"indices_{camera}"] if packet is not None
-                else trace[f"capture_{camera}_indices"]
+            indices = (
+                np.array([0])
+                if trace is None
+                else (
+                    packet[f"indices_{camera}"]
+                    if packet is not None
+                    else trace[f"capture_{camera}_indices"]
+                )
             )
             native_times = np.array([0.0]) if trace is None else trace[f"capture_{camera}_s"]
             native_slots = np.arange(len(native_times))
@@ -260,19 +111,34 @@ def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path)
                     raise ValueError("RGB preview samples lack attested capture identities")
                 native_slots = np.array([slots[int(index)] for index in indices])
                 native_times = native_times[native_slots]
-            if ((pixels is not None and len(pixels) != len(indices))
-                or len(indices) != len(native_times)):
+            if (pixels is not None and len(pixels) != len(indices)) or len(indices) != len(
+                native_times
+            ):
                 raise ValueError("fitting RGB buffers and capture identities disagree")
             if not len(indices):
                 continue
             chosen = np.unique(np.linspace(0, len(indices) - 1, min(8, len(indices))).astype(int))
             if contact_times:
-                chosen = np.unique([
-                    *np.linspace(0, len(indices) - 1, min(5, len(indices))).astype(int),
-                    *(int(np.argmin(abs(native_times - stamp))) for stamp in contact_times),
-                ])
+                chosen = np.unique(
+                    [
+                        *np.linspace(0, len(indices) - 1, min(5, len(indices))).astype(int),
+                        *(int(np.argmin(abs(native_times - stamp))) for stamp in contact_times),
+                    ]
+                )
             if pixels is None:
                 pixels = _review_video_frames(rollout / f"{camera}.mp4", chosen, len(indices))
+            previous = None
+            if reference is not None:
+                previous_indices = reference[f"capture_{camera}_indices"]
+                previous_times = reference[f"capture_{camera}_s"]
+                if (
+                    not np.array_equal(previous_indices, indices)
+                    or len(previous_times) != len(indices)
+                    or int(reference.get("origin_unix_ns", 0))
+                    != int(trace.get("origin_unix_ns", 0))
+                ):
+                    raise ValueError("candidate and incumbent use different source frame clocks")
+                previous = _review_video_frames(incumbent / f"{camera}.mp4", chosen, len(indices))
             origin = (
                 int(trace["origin_unix_ns"])
                 if trace is not None and "origin_unix_ns" in trace
@@ -281,21 +147,31 @@ def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path)
             source_times = camera_times(bundle, camera, origin) if trace is not None else None
             # Keep later phases visible without shrinking every tile into one wide strip.
             for page, group in enumerate(np.array_split(chosen, (len(chosen) + 3) // 4)):
-                sheet = Image.new("RGB", (512 * len(group), 2 * (384 + 28)), "white")
+                labels = (
+                    ("SOURCE", "NATIVE")
+                    if previous is None
+                    else ("SOURCE", "INCUMBENT", "CANDIDATE")
+                )
+                sheet = Image.new("RGB", (512 * len(group), len(labels) * (384 + 28)), "white")
                 painter = ImageDraw.Draw(sheet)
                 pairs = []
                 for column, j in enumerate(group):
                     source_index = int(indices[j])
-                    pair = (frame(bundle, camera, source_index), pixels[j])
-                    for row, rgb in enumerate(pair):
+                    source_image = frame(bundle, camera, source_index)
+                    images_at_index = (
+                        (source_image, pixels[j])
+                        if previous is None
+                        else (source_image, previous[j], pixels[j])
+                    )
+                    for row, (rgb, prefix) in enumerate(zip(images_at_index, labels, strict=True)):
                         tile = ImageOps.contain(Image.fromarray(rgb), (512, 384))
                         x, y = column * 512, row * (384 + 28)
                         sheet.paste(tile, (x, y + 28))
-                        label = ("SOURCE" if row == 0 else "NATIVE") + (
-                            f" {camera} frame={source_index}"
-                        )
+                        label = f"{prefix} {camera} frame={source_index}"
                         if trace is not None:
                             stamp = source_times[source_index] if row == 0 else native_times[j]
+                            if prefix == "INCUMBENT":
+                                stamp = previous_times[j]
                             label += f" t={stamp:.4f}s"
                         painter.text((x + 6, y + 6), label, fill="black")
                     pairs.append(
@@ -308,6 +184,8 @@ def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path)
                             "native_s": float(native_times[j]),
                         }
                     )
+                    if previous is not None:
+                        pairs[-1]["incumbent_s"] = float(previous_times[j])
                 suffix = "" if page == 0 else f"-{page + 1:02d}"
                 path = output / f"{camera}-source-native{suffix}.jpg"
                 sheet.save(path, quality=92)
@@ -318,10 +196,11 @@ def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path)
                         "image": str(path.resolve()),
                         "sha256": digest(path),
                         "pairs": pairs,
+                        "compared_incumbent": previous is not None,
                     }
                 )
         event_path = rollout / "event-frames.npz"
-        if trace is not None and event_path.is_file():
+        if reference is None and trace is not None and event_path.is_file():
             events = stack.enter_context(np.load(event_path, allow_pickle=False))
             stamps = events["times_s"]
             names = events["names"].astype(str)
@@ -367,27 +246,40 @@ def paired_review(bundle, rollout: Path, cameras: tuple[str, ...], output: Path)
                         "scope": "Diagnostic event times, separate from CV scoring samples",
                     }
                 )
+    sampled = incumbent is None and (inspect_packet.exists() or buffers.exists())
+    image_inputs = (
+        (inspect_packet if inspect_packet.exists() else buffers,)
+        if sampled
+        else tuple(rollout / f"{name}.mp4" for name in cameras)
+    )
     manifest = {
         "split": "fit",
         "available": bool(images),
         "episode": bundle.episode,
-        "scope": "Matched fitting source/current native RGB; no new simulation or score",
-        "rgb_capture": "initial-packet" if inspect_packet.exists() else
-        "saved-buffers" if buffers.exists() else "complete-video",
+        "scope": "Matched source-frame identities from retained native evidence",
+        "rgb_capture": "initial-packet"
+        if sampled and inspect_packet.exists()
+        else "saved-buffers"
+        if sampled
+        else "complete-video",
         "contact_peak_times_s": contact_times,
-        "native_rgb_sha256": {
-            str(path.resolve()): digest(path) for path in (
-                (inspect_packet,) if inspect_packet.exists() else
-                (buffers,) if buffers.exists() else
-                tuple(rollout / f"{name}.mp4" for name in cameras)
-            )
-        },
+        "native_rgb_sha256": {str(path.resolve()): digest(path) for path in image_inputs},
         "native_trace_sha256": digest(trace_path) if trace_path.exists() else None,
-        "layout": "Source upper row, native lower row; each row has a 28px header. "
-        "Display tiles fit 512x384; sheet coordinates are not raw-image coordinates.",
+        "layout": (
+            "Rows: source, incumbent, candidate. "
+            if incumbent is not None
+            else "Rows: source, native. "
+        )
+        + "Tiles fit 512x384 with a 28px header; sheet coordinates are not raw-image coordinates.",
         "images": images,
         "views": views,
     }
+    if incumbent is not None:
+        manifest["incumbent"] = str(incumbent.resolve())
+        manifest["incumbent_trace_sha256"] = digest(incumbent / "replay.npz")
+        manifest["incumbent_rgb_sha256"] = {
+            camera: digest(incumbent / f"{camera}.mp4") for camera in cameras
+        }
     path = output / "visual-evidence.json"
     path.write_text(json.dumps(manifest, indent=2) + "\n")
     return {**manifest, "manifest": str(path.resolve()), "manifest_sha256": digest(path)}
@@ -576,194 +468,3 @@ def export_comparison(
     }
     output.with_suffix(".json").write_text(json.dumps(result, indent=2))
     return result
-
-
-def export_preview(manifest: Path, output: Path, *, diagnostic: bool = False):
-    """Reuse captured RGB; explicit diagnosis permits an honestly labelled failed rollout."""
-    a = SimpleNamespace(manifest=manifest, output=output)
-    m = json.loads(manifest.read_text())
-    for path, version in m["sources"].items():
-        if digest(Path(path)) != version:
-            raise ValueError(f"Native evidence changed: {path}")
-    root = Path(m["directory"])
-    appearance = m.get("appearance")
-    frames_path = Path(m.get("frames_override", root / "frames.npz"))
-    if "frames_override" in m and (not appearance or str(frames_path) not in m["sources"]):
-        raise ValueError("Appearance layers need explicit kind and hashed frame provenance")
-    report = yaml.safe_load((root / "replay.yaml").read_text())
-    trace = np.load(root / "replay.npz")
-    data = np.load(frames_path)
-    views = m["views"]
-    if not (
-        (diagnostic or report["task_outcome"]["success"] is True)
-        and report["pose_injections_after_reset"] == 0
-        and report["diagnostic_until_s"] is None
-        and abs(report["source_duration_s"] - report["duration_s"]) < 1e-7
-        and report["solver_settings"]["valid"]
-        and all(v["valid"] for v in report["actuator_drive_types"].values())
-    ):
-        raise ValueError(
-            "Preview requires audited complete dynamics; failed outcomes need diagnostic=True"
-        )
-    if (
-        report["capture_mode"] != "diagnostic_keyframes"
-        or not views
-        or len(set(views)) != len(views)
-    ):
-        raise ValueError(
-            "This layout requires three or five explicitly sampled native camera views"
-        )
-    images = {v: data[f"rgb_{v}"] for v in views}
-    shapes = {x.shape[1:] for x in images.values()}
-    if len(shapes) != 1:
-        raise ValueError("Mixed camera resolutions need an explicit layout")
-    h, w, c = next(iter(shapes))
-    assert c == 3
-    duration = report["duration_s"]
-    fps = 15
-    times = np.minimum(np.arange(math.ceil(duration * fps) + 1) / fps, duration)
-    mapping = {}
-    details = []
-    for view in views:
-        indices = data[f"indices_{view}"]
-        stamps = trace[f"capture_{view}_s"]
-        expected = np.linspace(0, m["source_frame_counts"][view] - 1, len(stamps)).astype(int)
-        if not (
-            len(images[view]) == len(stamps)
-            and np.array_equal(indices, expected)
-            and np.array_equal(indices, trace[f"capture_{view}_indices"])
-            and (np.diff(stamps) > 0).all()
-        ):
-            raise ValueError(f"Capture identities/clocks disagree: {view}")
-        mapping[view] = np.clip(
-            np.searchsorted(stamps, times, side="right") - 1, 0, len(stamps) - 1
-        )
-        details.append(
-            {
-                "camera": view,
-                "source_frames": m["source_frame_counts"][view],
-                "native_captures": len(stamps),
-                "first_capture_s": float(stamps[0]),
-                "last_capture_s": float(stamps[-1]),
-                "max_capture_gap_s": float(np.diff(stamps).max()),
-                "mapping_sha256": hashlib.sha256(mapping[view].astype("<i8").tobytes()).hexdigest(),
-            }
-        )
-    columns = min(3, len(views))
-    rows = math.ceil(len(views) / columns)
-    positions = []
-    for index in range(len(views)):
-        row = index // columns
-        row_count = min(columns, len(views) - row * columns)
-        positions.append((int((columns - row_count) * w / 2) + (index % columns) * w, row * h))
-    size = (columns * w, rows * h)
-    a.output.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        m["ffmpeg"],
-        "-v",
-        "error",
-        "-y",
-        "-f",
-        "rawvideo",
-        "-pixel_format",
-        "rgb24",
-        "-video_size",
-        f"{size[0]}x{size[1]}",
-        "-framerate",
-        str(fps),
-        "-i",
-        "-",
-        "-an",
-        "-c:v",
-        "libx264",
-        "-threads",
-        "3",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "18",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(a.output),
-    ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    qa = []
-    try:
-        for index, _time in enumerate(times):
-            frame = Image.new("RGB", size, (16, 21, 18))
-            for view, position in zip(views, positions, strict=True):
-                frame.paste(Image.fromarray(images[view][mapping[view][index]]), position)
-            proc.stdin.write(frame.tobytes())
-            if index in (0, len(times) // 2, len(times) - 1):
-                qa.append(frame.copy())
-        proc.stdin.close()
-        proc.stdin = None
-        error = proc.communicate(timeout=60)[1].decode(errors="replace")
-        if proc.returncode:
-            raise RuntimeError(error)
-    except BaseException:
-        proc.kill()
-        proc.communicate()
-        raise
-    sheet = Image.new("RGB", (size[0], size[1] * len(qa)))
-    for i, frame in enumerate(qa):
-        sheet.paste(frame, (0, i * size[1]))
-    sheet.thumbnail((1152, 2400))
-    sheet.save(a.output.with_suffix(".jpg"), quality=95)
-    qa[0].resize((960, round(size[1] * 960 / size[0]))).save(
-        a.output.with_name(a.output.stem + "-poster.jpg"), quality=95
-    )
-    result = {
-        "method": "plain-gaussian-hybrid-preview-1"
-        if appearance
-        else "plain-native-multiview-preview-1",
-        "run": m["run"],
-        "appearance": appearance,
-        "scope": (
-            "Shared Gaussian background, native foreground and physical trace. "
-            "No new glass refraction or light transport. "
-            if appearance
-            else ""
-        )
-        + "Camera RGB images only, no added text. Full physical timeline, all cameras sampled. "
-        "Previous capture at each common time; no image interpolation or geometric warping.",
-        "text_overlay": False,
-        "all_declared_views_sampled": True,
-        "frame_complete_video": False,
-        "source_duration_s": duration,
-        "preview_fps": fps,
-        "output_frames": len(times),
-        "views": details,
-        "layout": {
-            "canvas": size,
-            "native_camera_resolution": [w, h],
-            "camera_positions": dict(zip(views, positions, strict=True)),
-        },
-        "task_success": report["task_outcome"].get("success"),
-        "diagnostic": diagnostic,
-        "policy_observation_certified": False,
-        "pose_injections_after_reset": 0,
-        "contact_penetration_max_m": report["contact_penetration_max_m"],
-        "physical_steps": report["physical_steps"],
-        "sources": m["sources"],
-        "video": video_info(a.output),
-        "video_sha256": digest(a.output),
-        "visual_fidelity_accepted": False,
-    }
-    a.output.with_suffix(".json").write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps({"video": str(a.output), "native_run": m["run"], "text_overlay": False}))
-
-
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("manifest", type=Path)
-    p.add_argument("output", type=Path)
-    p.add_argument("--diagnostic", action="store_true", help="Retain failed task outcomes honestly")
-    a = p.parse_args()
-    export_preview(a.manifest, a.output, diagnostic=a.diagnostic)
-
-
-if __name__ == "__main__":
-    main()

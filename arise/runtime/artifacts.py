@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import sqlite3
-import sys
-import types
 import zipfile
-from functools import lru_cache
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Protocol
 
 import yaml
@@ -57,35 +53,6 @@ def referenced_files(scene: SceneSpec) -> tuple[Path, ...]:
 
 class _LedgerReader(Protocol):
     db: sqlite3.Connection
-
-
-def code_hash(source: bytes) -> str:
-    return hashlib.sha256(source).hexdigest()
-
-
-@lru_cache(maxsize=16)
-def load_callable(archive: Path, entrypoint: str, expected_sha: str):
-    """Load Python at a job boundary; native libraries remain fixed for the job."""
-    if digest(archive) != expected_sha:
-        raise ValueError("capability archive hash differs from its formal version")
-    path, symbol = entrypoint.split(":", 1)
-    member = PurePosixPath(path)
-    if member.is_absolute() or ".." in member.parts or member.suffix != ".py":
-        raise ValueError("capability entrypoint must name archived Python source")
-    with zipfile.ZipFile(archive) as zipped:
-        source = zipped.read(str(member))
-    # An isolated namespace permits relative helper imports directly from the ZIP.
-    # No expanded source tree or process-wide sys.path mutation is needed.
-    namespace = "arise_method_" + expected_sha[:16]
-    if namespace not in sys.modules:
-        package = types.ModuleType(namespace)
-        package.__path__ = [str(archive)]
-        sys.modules[namespace] = package
-    module = importlib.import_module(namespace + "." + ".".join(member.with_suffix("").parts))
-    function = getattr(module, symbol)
-    if not callable(function):
-        raise ValueError("capability entrypoint is not callable")
-    return function, code_hash(source)
 
 
 def reference_identity(

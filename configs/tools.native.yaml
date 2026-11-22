@@ -1,0 +1,115 @@
+capabilities:
+- name: step-cad
+  source: https://gmsh.info/
+  license: GPL-2.0-or-later with upstream exceptions
+  version: gmsh-4.14.1/step-metric-surfaces-1
+  kind: geometry
+  executable: ${tool_root}/cad/.venv/bin/python
+  modules:
+  - gmsh
+  - numpy
+  supports:
+  - step_metric_triangulation
+  - analytic_surface_inventory
+  limitations:
+  - part coordinates do not identify robot mounting or optical centres
+  - solid volume does not identify material density or mass
+- name: pi05-yam
+  version: manimux-xpolicylab-9146663/yam-native-jax
+  kind: policy_transport
+  executable: ${pi05_python}
+  modules:
+  - jax
+  - openpi
+  - XPolicyLab
+  - websockets
+  - yaml
+  libraries:
+  - ${pi05_yam_runtime}/openpi-src
+  - ${pi05_yam_runtime}
+  - ${pi05_yam_runtime}/XPolicyLab
+  resources:
+  - ${yam_pi05_inputs}/SHA256SUMS
+  - ${yam_pi05_inputs}/checkpoint/30000/_CHECKPOINT_METADATA
+  - ${yam_pi05_inputs}/checkpoint/30000/assets/yam_latest_20261012_300ep_joint_ee_v1/norm_stats.json
+  - ${pi05_tokenizer}
+  supports:
+  - yam_native_three_rgb
+  - joint_chunk_inference
+  - managed_local_policy
+  limitations:
+  - checkpoint import integrity and policy success are separate acceptance checks
+  - training delta joints are decoded by the original YAM output transforms
+- name: visual-metrics
+  version: ssim11-region-role-residual-time-lpips-alex-v3
+  kind: evaluation
+  executable: ${generation_python}
+  modules:
+  - numpy
+  - cv2
+  - torch
+  - lpips
+  - pydantic
+  - yaml
+  resources:
+  - ${data_project}/models/torch_evaluation/hub/checkpoints/alexnet-owt-7be5be79.pth
+  - ${data_project}/models/torch_evaluation/lpips/alex-v0.1.pth
+  supports:
+  - all_view_scoring
+  - visible_region_lpips
+  - mask_boundary_distance
+  - temporal_residual
+  limitations:
+  - source masks and pixel similarity do not certify independent geometry or dynamics
+  - explicit local weights only; no implicit downloads
+- name: isaac
+  source: https://docs.isaacsim.omniverse.nvidia.com/5.1.0/
+  license: NVIDIA software terms; installed runtime, not redistributed
+  version: 5.1.0
+  kind: simulation
+  executable: ${isaac_python}
+  supports:
+  - usd
+  - rigid_dynamics
+  - rendering
+  - robodojo
+  limitations:
+  - requires host GPU access
+  - native integration must be tested
+- name: usd-mesh
+  source: https://openusd.org/
+  license: Apache-2.0
+  version: usd-libs-1.0.1-69cbf6ad
+  kind: geometry
+  executable: ${python}
+  modules:
+  - pxr
+  libraries:
+  - ${usd_libraries}
+  native_libraries:
+  - ${usd_libraries}/bin
+  - ${python_library}
+  resources:
+  - ${python_library}
+  supports:
+  - metric_usd_visual_and_collision_export
+  limitations:
+  - source asset identity and scale need independent validation
+  - static triangle contact only
+- name: policy-server
+  source: https://github.com/python-websockets/websockets
+  license: BSD-3-Clause
+  version: websockets-15.0.1/native-loopback-1
+  kind: policy_transport
+  executable: ${isaac_python}
+  modules:
+  - websockets
+  - msgpack
+  libraries:
+  - ${tool_root}/policy
+  resources:
+  - ${tool_root}/policy/websockets-15.0.1.dist-info/METADATA
+  supports:
+  - local_websocket_policy_evaluation
+  limitations:
+  - local deterministic fixture is not a learned policy

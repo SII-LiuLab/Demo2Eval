@@ -1,5 +1,4 @@
 version: runner-budget-1
 gpu_hours: 0
 artifacts_gb: 12
-basis: Portable M0 defaults to CPU-only. Supply an explicit run budget for native
-  or model work; never inherit another checkout or campaign allowance.
+basis: Portable CPU allowance. Copy to the workbench with a finite GPU allowance for native replay.

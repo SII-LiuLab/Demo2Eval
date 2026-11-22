@@ -205,7 +205,10 @@ def run(
     state_times = {name: value[0] for name, value in measured.items()}
     started = time.monotonic()
     last_progress = -1
+    from arise.simulation.progress import advance
+
     environment.reset(seed=[0])
+    advance("scene_reset", force=True)
     boundaries = asset_collision_boundaries(environment.stage, environment.spec)
     if spec.assets and not boundaries["valid"]:
         bad = [name for name, row in boundaries["assets"].items() if not row["valid"]]
@@ -425,11 +428,26 @@ def run(
                 last_progress = progress
     finally:
         audit.close()
+        advance("closing_video", force=True)
         for writer in writers.values():
             writer.close()
     if audit.binding_report.get("valid") is not True:
         raise RuntimeError(f"native object-binding audit failed: {audit.binding_report}")
+    advance("writing_evidence", force=True)
     times = np.asarray(trace_times)
+    if spec.task.predicate_version == "released-bucket-1" and diagnostic_until_s is None:
+        from arise.simulation.predicates import released_bucket_outcome
+
+        first = int(np.searchsorted(times, times[-1] - 0.05))
+        outcome, detail = released_bucket_outcome(
+            spec.task,
+            environment.evaluator.placement,
+            outcome["success"],
+            contact_trace[first:],
+            contacts.names,
+            contacts.filters,
+        )
+        environment.evaluator.protocol["placement"] = detail
     if capture_contacts:
         np.savez_compressed(
             output.parent / "contacts.npz",
@@ -716,4 +734,5 @@ def run(
         ],
     }
     output.write_text(yaml.safe_dump(report, sort_keys=False))
+    advance("replay_saved", force=True)
     return report

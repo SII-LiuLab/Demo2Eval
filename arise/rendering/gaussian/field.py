@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 
 def configure_toolkit(root: Path):
@@ -26,7 +27,7 @@ def configure_toolkit(root: Path):
     os.environ["CUDA_HOME"] = str(toolkit)
     os.environ["PATH"] = os.pathsep.join((str(toolkit / "bin"), str(ninja[0]), os.environ["PATH"]))
     os.environ["TORCH_EXTENSIONS_DIR"] = str(root / "cache")
-    os.environ["MAX_JOBS"] = "4"
+    os.environ["MAX_JOBS"] = "1"
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,20 @@ class GaussianCloud:
                 else "metric-static-gaussians-3"
             )
         np.savez_compressed(path, version=version, units="metres", **values)
+
+    def overlaps_box(self, center, rotation, lower, upper) -> np.ndarray:
+        """Conservative 3-sigma footprint overlap in a metric box's oriented axes."""
+        lower, upper = np.asarray(lower), np.asarray(upper)
+        result = np.zeros(len(self.means_m), bool)
+        for first in range(0, len(result), 131072):
+            window = slice(first, first + 131072)
+            means = (self.means_m[window] - center) @ rotation
+            axes = Rotation.from_quat(self.quaternions_wxyz[window], scalar_first=True).as_matrix()
+            radius = 3 * np.linalg.norm(
+                (rotation.T @ axes) * self.scales_m[window, None, :], axis=-1
+            )
+            result[window] = ((means + radius >= lower) & (means - radius <= upper)).all(axis=1)
+        return result
 
     @classmethod
     def load(cls, path: Path, *, expected_frame: str):

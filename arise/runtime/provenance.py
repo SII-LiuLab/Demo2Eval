@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -34,8 +33,3 @@ def _digest(path: Path, identity: tuple[int, ...]) -> str:
     ):
         raise ValueError("file changed while computing its identity")
     return h.hexdigest()
-
-
-def benchmark_version(scoring: str, catalog: Path) -> str:
-    """Correcting an input inventory starts a new experiment, preserving old score semantics."""
-    return hashlib.sha256(json.dumps([scoring, digest(catalog)]).encode()).hexdigest()

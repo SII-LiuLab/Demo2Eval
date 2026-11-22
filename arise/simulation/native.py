@@ -61,6 +61,8 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
     from arise.simulation.progress import advance
 
     spec = read_contract(source, SceneSpec)
+    if mode == "evaluate" and spec.task.predicate_version == "released-bucket-1":
+        raise ValueError("released-bucket-1 currently requires terminal native replay evidence")
     if mode == "evaluate" and spec.execution_profile == "replay":
         raise ValueError(
             "policy evaluation cannot consume a replay-servo scene; select the plant/policy profile"
@@ -115,6 +117,7 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
         environment = native_eval.create_eval_env(cfg, app)
     else:
         environment = task(cfg, app)
+    advance("environment_created", force=True)
     try:
         if mode == "control-fit":
             from arise.simulation.control_alignment import fit
@@ -356,7 +359,6 @@ def inspect(environment, output):
 
     from arise.simulation.capture import render_settings
     from arise.simulation.links import body_paths
-    from arise.simulation.links import execution as link_execution
     from arise.simulation.registration import construction_defaults_report
 
     observation = environment.observation()[0]
@@ -593,7 +595,6 @@ def inspect(environment, output):
                 "net_forces_N": net,
                 "mimic_joints": joints,
                 "asset_materials": asset_materials,
-                "link_capability": dict(link_execution),
                 "physics_dt_s": environment.sim.sim.get_physics_dt(),
                 "gravity": environment.sim.sim.cfg.gravity,
                 "physics_scene": {

@@ -8,7 +8,7 @@ import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation
 
-from arise.domain.contracts import SceneSpec, read_contract
+from arise.domain.contracts import OPEN_BUCKET_PROTOCOLS, SceneSpec, read_contract
 from arise.reconstruction.geometry import contains_points, geometry
 from arise.runtime.provenance import digest
 
@@ -155,7 +155,7 @@ def task_components(scene_path: Path, rollout: Path) -> dict:
                 + pose[-1, :3]
             )
             local = inverse[-1].apply(vertices - container[-1, :3])
-            if scene.task.predicate_version == "open-bucket-3":
+            if scene.task.predicate_version in OPEN_BUCKET_PROTOCOLS:
                 local = np.vstack((local[local[:, 2] <= rim], centers[-1]))
             tolerance = scene.task.boundary_tolerance_m or 0.0
             if scene.task.predicate_version == "geometry-float32-2":
@@ -198,12 +198,19 @@ def task_components(scene_path: Path, rollout: Path) -> dict:
             >= 0.8
             for i, name in enumerate(trace["robot_names"])
         )
+    placed = report.get("predicate_protocol", {}).get("placement")
     failures = [
         name + ":" + key
         for name, row in objects.items()
-        for key in ("entered", "contained", "final_still")
+        for key in (("entered", "contained") if placed else ("entered", "contained", "final_still"))
         if row.get(key) is False and scene.task.kind not in {"pickup", "press"}
     ]
+    if placed:
+        failures.extend(
+            key
+            for key, value in placed["checks"].items()
+            if key in {"released", "bucket_supported"} and not value
+        )
     if release is False and scene.task.kind not in {"pickup", "press"}:
         failures.append("release")
     return {

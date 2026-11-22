@@ -328,17 +328,26 @@ class DirectCapture:
             if previous is not None and np.array_equal(previous[0], static):
                 transition = previous[1]
             else:
-                transition = background_transition(static, 4)
+                transition = background_transition(static, self.sensor.recipe.transition_px)
                 self._transition_cache[cam_id, env_id] = (static, transition)
             supported = static & np.isfinite(gaussian["depth_z_m"]) & (gaussian["depth_z_m"] > 0)
             mixed = blend_static_appearance(
-                rgb.astype(np.float32) / 255, gaussian["rgb"], gaussian["alpha"], supported,
+                rgb.astype(np.float32) / 255,
+                gaussian["rgb"],
+                gaussian["alpha"],
+                supported,
                 transition=transition,
             )
             image = np.uint8(np.rint(np.clip(mixed, 0, 1) * 255))
             if not np.array_equal(image[~static], rgb[~static]):
                 raise RuntimeError("background raster modified native foreground")
-            diagnostic = {"static_background_pixels": int(static.sum())}
+            diagnostic = {
+                "static_background_pixels": int(static.sum()),
+                "gaussian_opaque_supported_pixels": int(
+                    (supported & (gaussian["alpha"] > 0.9)).sum()
+                ),
+                "native_foreground_preserved_pixels": int((~static).sum()),
+            }
         else:
             image, diagnostic = compose(rgb, native_z, foreground, gaussian)
         if audit_root := os.environ.get("ARISE_SENSOR_AUDIT_ROOT"):

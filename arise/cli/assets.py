@@ -9,6 +9,12 @@ from pathlib import Path
 def add_parser(sub):
     asset = sub.add_parser("asset", help="local material-preserving foreground assets")
     operations = asset.add_subparsers(dest="asset_operation", required=True)
+    background = operations.add_parser(
+        "background-import", help="bind a locally delivered metric Gaussian artifact"
+    )
+    for name in ("scene", "artifact", "output"):
+        background.add_argument(f"--{name}", type=Path, required=True)
+    background.add_argument("--probe-dir", type=Path, help="prewarm and render one fixed camera")
     step = operations.add_parser("step", help="convert STEP geometry to metre-scale surfaces")
     step.add_argument("--source", type=Path, required=True)
     step.add_argument("--output", type=Path, required=True)
@@ -49,14 +55,6 @@ def add_parser(sub):
     compare = operations.add_parser("compare")
     compare.add_argument("--source", type=Path, required=True)
     compare.add_argument("--reference", type=Path, required=True)
-    preview = operations.add_parser("preview", help="EGL retrieval preview; not native acceptance")
-    preview.add_argument("--source", type=Path, required=True)
-    preview.add_argument("--output", type=Path, required=True)
-    preview.add_argument("--up-axis", choices=("y", "z"))
-    retrieve = operations.add_parser("retrieve", help="local DINOv2 visual shortlist")
-    for name in ("catalog", "query", "model", "output"):
-        retrieve.add_argument("--" + name, type=Path, required=True)
-    retrieve.add_argument("--limit", type=int, default=20)
     patch = operations.add_parser("surface-patch", help="rectify an observed face interior")
     patch.add_argument("--source", type=Path, required=True)
     patch.add_argument("--output", type=Path, required=True)
@@ -65,6 +63,56 @@ def add_parser(sub):
 
 
 def dispatch(args):
+    if args.asset_operation == "background-import":
+        from arise.domain.contracts import SceneSpec, read_contract, write_contract
+        from arise.refinement.tools import bind_background
+
+        scene = bind_background(read_contract(args.scene, SceneSpec), args.artifact)
+        write_contract(args.output, scene)
+        result = {"scene": str(args.output), "artifact": str(args.artifact)}
+        if args.probe_dir:
+            from arise.rendering.gaussian.raster_sensor import read_recipe, render_inputs
+            from arise.runtime.jobs import JobSpec, Runner
+            from arise.runtime.layout import atomic_json
+
+            background = scene.render.neural_background
+            recipe = read_recipe(background.render_recipe)
+            directory = args.probe_dir.resolve()
+            directory.mkdir(parents=True, exist_ok=True)
+            proof = Runner(args.workbench).run(
+                JobSpec(
+                    capability="gsplat-warmup",
+                    version="bounded-raster-2",
+                    argv=(
+                        str(recipe.executable),
+                        "-u",
+                        "-m",
+                        "arise.rendering.gaussian.raster_sensor",
+                        "--recipe",
+                        str(background.render_recipe),
+                        "--probe-scene",
+                        str(args.output.resolve()),
+                        "--probe-output",
+                        str(directory),
+                    ),
+                    inputs=(
+                        args.output.resolve(),
+                        args.artifact.resolve(),
+                        *render_inputs(background.render_recipe, background),
+                    ),
+                    outputs=(directory / "frame.png", directory / "probe.json"),
+                    gpu=True,
+                    timeout_s=540,
+                    memory_gib=8,
+                )
+            )
+            atomic_json(directory / "job.json", proof)
+            if proof["state"] != "completed":
+                raise RuntimeError(
+                    f"Gaussian probe failed: {proof.get('error') or proof.get('log')}"
+                )
+            result["probe"] = str(directory / "probe.json")
+        return result
     if args.asset_operation == "step":
         from arise.runtime.capabilities import Registry
         from arise.runtime.jobs import JobSpec, Runner
@@ -108,15 +156,6 @@ def dispatch(args):
 
         corners = list(zip(args.corners[::2], args.corners[1::2], strict=True))
         return surface_patch(args.source, args.output, corners, args.resolution)
-    if args.asset_operation == "preview":
-        from arise.adapters.geometry.preview import render_preview
-
-        return render_preview(args.source, args.output, up_axis=args.up_axis)
-    if args.asset_operation == "retrieve":
-        from arise.adapters.models.dino import retrieve
-
-        return retrieve(args.catalog, args.query, args.model, args.output, args.limit)
-
     if args.asset_operation == "compare":
         from arise.adapters.geometry.materials import compare
 

@@ -580,6 +580,9 @@ class PrismaticJointSpec(Contract):
         return self
 
 
+OPEN_BUCKET_PROTOCOLS = frozenset({"open-bucket-3", "released-bucket-1"})
+
+
 class TaskSpec(Contract):
     name: str
     kind: Literal["stack", "contain", "extract", "nest", "diagnostic", "pickup", "press"]
@@ -594,6 +597,7 @@ class TaskSpec(Contract):
         "geometry-1",
         "geometry-float32-2",
         "open-bucket-3",
+        "released-bucket-1",
         "model-admission-1",
         "nested-bowls-1",
         "extraction-1",
@@ -644,7 +648,7 @@ class TaskSpec(Contract):
             raise ValueError("containment task needs a container")
         if len(self.objects) < (2 if self.kind in {"stack", "nest"} else 1):
             raise ValueError("task has too few objects")
-        if self.predicate_version == "open-bucket-3":
+        if self.predicate_version in OPEN_BUCKET_PROTOCOLS:
             if self.kind != "contain" or not self.boundary_tolerance_m:
                 raise ValueError(
                     "open-bucket predicate needs containment and an explicit contact skin"
@@ -741,6 +745,23 @@ class AreaLightSpec(Contract):
     provenance: Claim
 
 
+class RobotAppearance(Contract):
+    """Visual finish for the existing authored robot meshes in the metric scene."""
+
+    dark_linear_rgb: tuple[Finite, Finite, Finite]
+    dark_max_source: Finite = Field(default=0.08, ge=0, le=0.25)
+    dark_roughness: Finite = Field(default=0.42, ge=0, le=1)
+    light_roughness: Finite = Field(default=0.55, ge=0, le=1)
+    light_albedo_scale: Finite = Field(default=1, gt=0, le=1)
+    provenance: Claim
+
+    @model_validator(mode="after")
+    def valid_color(self):
+        if any(not 0 <= value <= 1 for value in self.dark_linear_rgb):
+            raise ValueError("robot paint needs linear RGB channels in [0,1]")
+        return self
+
+
 class RenderSpec(Contract):
     renderer: Literal["RayTracedLighting", "PathTracing"]
     samples_per_pixel: int = Field(default=16, ge=1, le=32)
@@ -753,6 +774,7 @@ class RenderSpec(Contract):
     path_transmission_bounces: int | None = Field(default=None, ge=1, le=64)
     environment_light: EnvironmentLightSpec | None = None
     area_lights: tuple[AreaLightSpec, ...] = ()
+    robot_appearance: RobotAppearance | None = None
 
     @model_serializer(mode="wrap")
     def serialize_render(self, handler):
@@ -761,6 +783,8 @@ class RenderSpec(Contract):
             value.pop("environment_light", None)
         if not self.area_lights:
             value.pop("area_lights", None)
+        if self.robot_appearance is None:
+            value.pop("robot_appearance", None)
         for name in ("path_max_bounces", "path_transmission_bounces"):
             if getattr(self, name) is None:
                 value.pop(name, None)
@@ -894,7 +918,7 @@ class SceneSpec(Contract):
                     raise ValueError(f"static task radiance requires a known task instance: {name}")
                 if definitions[instances[name].asset].dynamic:
                     raise ValueError(f"a fixed radiance field cannot replace a moving task: {name}")
-        if self.task.predicate_version == "open-bucket-3":
+        if self.task.predicate_version in OPEN_BUCKET_PROTOCOLS:
             container = next(i for i in self.instances if i.name == self.task.container)
             asset = next(a for a in self.assets if a.name == container.asset)
             if asset.shape != "bucket":

@@ -1,9 +1,0 @@
-# Host stages these files before starting; all paths are relative to this config.
-suite: protocols/method-suite.example.yaml
-baseline: ../workbench/method-inputs/baseline/package.yaml
-# For a later generation, replace baseline with an immutable published parent:
-# baseline_release: {name: camera-diagnostic, version: EXACT_PUBLISHED_ID}
-prompt: ../arise/rsi/prompts/method-development.txt
-fitting_inputs: []  # Explicit authorized fitting extracts only; never comparison references.
-max_attempts: 6
-wall_seconds: 2880

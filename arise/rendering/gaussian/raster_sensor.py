@@ -10,6 +10,7 @@ import json
 import os
 import struct
 import sys
+import time
 from pathlib import Path
 from typing import ClassVar, Literal
 
@@ -40,6 +41,7 @@ class RasterRecipe(Contract):
     field: Path
     world_frame: str
     rasterize_mode: Literal["classic", "antialiased"] = "classic"
+    transition_px: int = Field(default=4, ge=0, le=16)
     startup_timeout_s: float = Field(default=180, gt=0, le=600)
     render_timeout_s: float = Field(default=30, gt=0, le=120)
     memory_gib: float = Field(default=12, gt=0)
@@ -69,6 +71,7 @@ class RasterSensor(OfficialSensor):
         super().__init__(path, recipe=read_recipe(path))
         self.report.update(
             backend="isolated-gsplat",
+            transition_px=self.recipe.transition_px,
             depth="gsplat RGB+ED opacity-weighted camera-Z; metres; support diagnostic only",
             limitations=[
                 "Static context radiance only; native foreground pixels retained.",
@@ -77,17 +80,76 @@ class RasterSensor(OfficialSensor):
         )
 
 
-def serve(path: Path):
-    recipe = read_recipe(path)
+def _renderer(recipe: RasterRecipe):
     sys.path[:0] = [str(p) for p in (recipe.source, *recipe.libraries)]
     from arise.rendering.gaussian.field import GaussianCloud, GaussianRenderer, configure_toolkit
 
     configure_toolkit(recipe.toolkit)
     os.environ["TORCH_EXTENSIONS_DIR"] = str(recipe.cache)
-    model = GaussianRenderer(
+    return GaussianRenderer(
         GaussianCloud.load(recipe.field, expected_frame=recipe.world_frame),
         rasterize_mode=recipe.rasterize_mode,
     )
+
+
+def _probe(recipe: RasterRecipe, scene_path: Path, output: Path):
+    from PIL import Image
+    from scipy.spatial.transform import Rotation
+
+    from arise.domain.contracts import SceneSpec, read_contract
+    from arise.runtime.layout import atomic_json
+    from arise.runtime.provenance import digest
+
+    scene = read_contract(scene_path, SceneSpec)
+    if scene.world_frame != recipe.world_frame:
+        raise ValueError("probe scene coordinate frame differs from the raster field")
+    sensor = next(
+        (
+            s
+            for s in scene.sensors
+            if s.motion == "fixed"
+            and s.pose
+            and s.intrinsics
+            and s.resolution
+            and not any(s.distortion)
+        ),
+        None,
+    )
+    if sensor is None or np.prod(sensor.resolution) > recipe.max_pixels:
+        raise ValueError("raster probe needs a bounded, calibrated fixed camera")
+    camera = np.eye(4)
+    camera[:3, :3] = Rotation.from_quat(sensor.pose.quaternion_xyzw).as_matrix()
+    camera[:3, 3] = sensor.pose.position_m
+    fx, fy, cx, cy = sensor.intrinsics
+    intrinsics = np.array(((fx, 0, cx), (0, fy, cy), (0, 0, 1)))
+    started = time.monotonic()
+    rgb, alpha, depth = _renderer(recipe).render(
+        np.linalg.inv(camera),
+        intrinsics,
+        sensor.resolution,
+        world_frame=scene.world_frame,
+    )
+    observed = (alpha > 0.5) & np.isfinite(depth) & (depth > 0)
+    if not observed.any():
+        raise ValueError("Gaussian field did not project into the fixed validation camera")
+    output.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.rint(np.clip(rgb, 0, 1) * 255).astype(np.uint8)).save(output / "frame.png")
+    atomic_json(
+        output / "probe.json",
+        {
+            "field_sha256": digest(recipe.field),
+            "scene_sha256": digest(scene_path),
+            "camera": sensor.name,
+            "world_frame": scene.world_frame,
+            "observed_fraction": float(observed.mean()),
+            "elapsed_s": time.monotonic() - started,
+        },
+    )
+
+
+def serve(path: Path):
+    recipe = read_recipe(path)
+    model = _renderer(recipe)
     connection = _UnixEndpoint()
     try:
         connection.settimeout(recipe.render_timeout_s)
@@ -101,8 +163,10 @@ def serve(path: Path):
                 raise ValueError("raster worker accepts only current pose/K/resolution")
             width, height = request["size"]
             if (
-                type(width) is not int or type(height) is not int
-                or min(width, height) < 1 or width * height > recipe.max_pixels
+                type(width) is not int
+                or type(height) is not int
+                or min(width, height) < 1
+                or width * height > recipe.max_pixels
             ):
                 raise ValueError("invalid raster camera dimensions")
             rgb, alpha, depth = model.render(
@@ -120,4 +184,12 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--recipe", type=Path, required=True)
-    serve(parser.parse_args().recipe)
+    parser.add_argument("--probe-scene", type=Path)
+    parser.add_argument("--probe-output", type=Path)
+    args = parser.parse_args()
+    if args.probe_scene and args.probe_output:
+        _probe(read_recipe(args.recipe), args.probe_scene, args.probe_output)
+    elif args.probe_scene or args.probe_output:
+        parser.error("provide a scene and output for the raster probe")
+    else:
+        serve(args.recipe)

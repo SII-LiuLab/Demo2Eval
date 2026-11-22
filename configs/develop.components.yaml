@@ -1,9 +1,0 @@
-# Host stages source bindings and independent references under ignored workbench/.
-# Each evidence YAML has absolute scene + initial_state paths; package is callable M0.
-suite: ../workbench/method-inputs/component-suite.yaml
-baseline: methods/source-m0/package.yaml
-prompt: ../arise/rsi/prompts/method-development.txt
-fitting_inputs: []
-max_attempts: 4
-wall_seconds: 43200
-rejected_route_behavior: change-hypothesis

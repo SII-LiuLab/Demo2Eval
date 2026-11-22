@@ -1,40 +1,7 @@
-# Copy to local.yaml and bind only the tools admitted for your run.
-# /configure paths are placeholders; no resources or credentials are bundled.
 paths:
   python: ${project}/.venv/bin/python
   isaac_python: /configure/isaac_python
-  perception_python: /configure/perception_python
-  generation_python: /configure/generation_python
   codex: /configure/codex
-  blender: /configure/blender
-  data_project: ${project}/workbench/resources
   robodojo: /configure/robodojo
-  asyncsim_runtime: /configure/pinned_asyncsim_runtime
-  controller_python: /configure/manimux_controller_python
-  yam_models: /configure/yam_models
-  usd_libraries: /configure/usd_libraries
-  python_library: /configure/python_library
-  isaac_warp: /configure/isaac_warp
-  gsplat_source: /configure/pinned_gsplat_repo
-  gsplat_toolkit: /configure/isolated_gsplat_cuda_toolkit
-  gsplat_cache: /configure/gsplat_jit_cache
-  flashworld_libraries: /configure/registered_gaussian_libraries
-  gsplat_libraries: /configure/registered_gsplat_libraries
-  asyncsim: /configure/asyncsim_checkout
-  tool_root: ${project}/workbench/tools
-  model_root: ${data_project}/models
-  pi05_python: /configure/pi05_python
-  pi05_yam_runtime: /configure/pinned_pi05_yam_runtime
-  pi05_tokenizer: /configure/pi05_tokenizer.model
-  yam_pi05_inputs: ${project}/workbench/resources/pi05-yam
-  affordcraft_index: /configure/affordcraft_index
-  affordcraft_manifest: /configure/affordcraft_manifest
-  hunyuan_source: /configure/hunyuan_source
-  meshy_bridge: /configure/meshy_bridge
-  sam3d_pipeline: /configure/sam3d_pipeline
-  sam3d_python: /configure/sam3d_python
-  sam3d_source: /configure/sam3d_source
-  worldmirror_bridge: /configure/worldmirror_bridge
-  worldmirror_checkpoint: /configure/worldmirror_checkpoint
-  worldmirror_source: /configure/worldmirror_source
-  pi05_norm_stats: /configure/pi05_norm_stats.json
+  robot_asset: /configure/robot_bundle/robot.usd
+  tool_root: /configure/local_tools

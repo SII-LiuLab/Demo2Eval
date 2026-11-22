@@ -26,12 +26,26 @@ from arise.runtime.process import (
     isolated_environment,
     process_identity,
     process_memory_gib,
+    resolve_process,
     spawn_process,
     stop_owned_process,
     terminate_process,
 )
 from arise.runtime.provenance import digest
 from arise.runtime.store import Store
+
+HOST_RAM_RESERVE_GIB = 5.0
+
+
+def available_ram_gib() -> float | None:
+    """Linux's reclaim-aware available RAM, without counting swap as headroom."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 2**20
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def _finite_json_number(value):
@@ -193,8 +207,27 @@ class Runner:
         self.budget["sha256"] = digest(self.budget_path) if self.budget_path.is_file() else None
         self.deadline_unix_s: float | None = None
 
+    @staticmethod
+    def earlier_gpu_job(store: Store, identity: str) -> str | None:
+        queued = store.db.execute(
+            "SELECT r.id, e.detail FROM runs r JOIN events e "
+            "ON e.entity=r.id AND e.kind='job_owner' "
+            "WHERE r.gpu=1 AND r.state='queued' "
+            "AND r.rowid < (SELECT rowid FROM runs WHERE id=?) ORDER BY r.rowid",
+            (identity,),
+        )
+        for job, detail in queued:
+            owner = json.loads(detail)
+            if owner is not None and resolve_process(owner) is not None:
+                return job
+        return None
+
     def resource_wait_reason(self, spec: JobSpec | None = None) -> str | None:
         """Observe other owners; never stop, recover or alter their jobs."""
+
+        available = available_ram_gib()
+        if available is not None and available < HOST_RAM_RESERVE_GIB + 1:
+            return f"waiting for host RAM headroom ({available:.1f} GiB available)"
 
         def query(argv):
             try:
@@ -214,12 +247,10 @@ class Runner:
             result = query(
                 ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"]
             )
+            if result is None or result.returncode:
+                return "cannot establish GPU ownership: NVIDIA device query unavailable"
             try:
-                free = (
-                    [float(v) / 1024 for v in result.stdout.splitlines()]
-                    if result is not None and not result.returncode
-                    else []
-                )
+                free = [float(v) / 1024 for v in result.stdout.splitlines()]
             except ValueError:
                 free = []
             if not free or min(free) < spec.gpu_reservation_gib:
@@ -231,7 +262,7 @@ class Runner:
                 ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"]
             )
             if result is None or result.returncode:
-                return "cannot establish GPU ownership"
+                return "cannot establish GPU ownership: NVIDIA device query unavailable"
             if result.stdout.strip():
                 return "waiting for independent GPU processes"
         return None
@@ -343,6 +374,7 @@ class Runner:
                         if spec.gpu:
                             queued_at = time.monotonic()
                             previous_wait = None
+                            wait_changed_at = queued_at
                             while True:
                                 if (
                                     self.deadline_unix_s is not None
@@ -368,7 +400,12 @@ class Runner:
                                         "GPU queue wait exceeded budget",
                                     )
                                 try:
-                                    reason = self.resource_wait_reason(spec)
+                                    older = self.earlier_gpu_job(store, identity)
+                                    reason = (
+                                        f"waiting for earlier GPU job {older}"
+                                        if older
+                                        else self.resource_wait_reason(spec)
+                                    )
                                     if reason:
                                         if spec.defer_if_busy:
                                             return self._unstarted(
@@ -379,6 +416,14 @@ class Runner:
                                                 identity, "resource_wait", {"reason": reason}
                                             )
                                             previous_wait = reason
+                                            wait_changed_at = time.monotonic()
+                                            print(f"ARISE job {identity}: {reason}", flush=True)
+                                        elif reason.startswith("cannot establish GPU ") and (
+                                            time.monotonic() - wait_changed_at >= 10
+                                        ):
+                                            return self._unstarted(
+                                                store, identity, run_dir, "failed", reason
+                                            )
                                         time.sleep(1)
                                         continue
                                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -392,6 +437,12 @@ class Runner:
                                             "deferred",
                                             "GPU lease busy; optional diagnostic not executed",
                                         )
+                                    if previous_wait != "waiting for local GPU lease":
+                                        previous_wait = "waiting for local GPU lease"
+                                        store.event(
+                                            identity, "resource_wait", {"reason": previous_wait}
+                                        )
+                                        print(f"ARISE job {identity}: {previous_wait}", flush=True)
                                     time.sleep(0.2)
                             remaining = (
                                 spec.timeout_s
@@ -491,6 +542,19 @@ class Runner:
         input_versions: dict[str, str],
         argv: list[str],
     ) -> dict:
+        initial_ram = available_ram_gib()
+        if initial_ram is not None and initial_ram < HOST_RAM_RESERVE_GIB + 1:
+            return self._unstarted(
+                store,
+                identity,
+                directory,
+                "resource_exhausted",
+                f"only {initial_ram:.1f} GiB of host RAM available before launch",
+            )
+        ram_limit = spec.memory_gib
+        if initial_ram is not None:
+            ram_limit = min(ram_limit, initial_ram - HOST_RAM_RESERVE_GIB)
+        lowest_available_ram = initial_ram
         started = time.time()
         started_monotonic = time.monotonic()
         timeout = min(spec.timeout_s, remaining) if spec.gpu else spec.timeout_s
@@ -500,7 +564,9 @@ class Runner:
                 "UPDATE runs SET state='running',started=? WHERE id=?", (started, identity)
             )
         env = {
-            **isolated_environment(dict(os.environ)),
+            **isolated_environment(
+                {k: v for k, v in os.environ.items() if not k.startswith("ARISE_")}
+            ),
             "PYTHONDONTWRITEBYTECODE": "1",
             "HF_HUB_OFFLINE": "1",
             "TRANSFORMERS_OFFLINE": "1",
@@ -528,14 +594,20 @@ class Runner:
         outputs = {}
         proc = None
         progress = None
+        progress_phase = None
         last_advance = time.monotonic()
         progress_started = last_advance
 
         def output_stamp(path):
             try:
                 stamp = path.stat()
-                return (stamp.st_dev, stamp.st_ino, stamp.st_size,
-                        stamp.st_mtime_ns, stamp.st_ctime_ns)
+                return (
+                    stamp.st_dev,
+                    stamp.st_ino,
+                    stamp.st_size,
+                    stamp.st_mtime_ns,
+                    stamp.st_ctime_ns,
+                )
             except FileNotFoundError:
                 return None
 
@@ -569,7 +641,8 @@ class Runner:
                         now = time.monotonic()
                         if spec.progress_file.is_file() and progress_stamp() != old_progress:
                             try:
-                                value = json.loads(spec.progress_file.read_text())
+                                packet = json.loads(spec.progress_file.read_text())
+                                value = packet
                                 for key in spec.progress_key.split("."):
                                     value = value[key]
                                 if (
@@ -580,25 +653,57 @@ class Runner:
                                     raise ValueError("progress must be a finite numeric counter")
                                 if progress is None or value > progress:
                                     progress, last_advance = value, now
+                                    progress_phase = packet.get("phase")
                             except (ValueError, KeyError, TypeError) as invalid:
                                 state, error = "failed", f"invalid progress evidence: {invalid}"
                                 break
                         if progress is None and spec.startup_timeout_s is not None:
                             if now - progress_started >= spec.startup_timeout_s:
-                                state, error = "timed_out", "startup_stalled"
+                                state = "timed_out"
+                                error = (
+                                    f"startup_stalled after {spec.startup_timeout_s:g}s; "
+                                    "check host GPU access and the simulator startup log"
+                                )
                                 break
                         elif spec.stall_timeout_s is not None:
                             if now - last_advance >= spec.stall_timeout_s:
-                                state, error = "timed_out", "progress_stalled"
+                                state = "timed_out"
+                                error = (
+                                    f"progress_stalled at {progress_phase or 'worker'} step "
+                                    f"{progress} for {spec.stall_timeout_s:g}s"
+                                )
                                 break
                     peak_ram = max(peak_ram, process_memory_gib(proc.pid))
+                    available = available_ram_gib()
+                    if available is not None:
+                        lowest_available_ram = (
+                            available
+                            if lowest_available_ram is None
+                            else min(available, lowest_available_ram)
+                        )
+                        if available < HOST_RAM_RESERVE_GIB:
+                            state, error = (
+                                "resource_exhausted",
+                                f"host RAM reserve reached: {available:.2f} GiB available",
+                            )
+                            break
                     if spec.gpu:
                         peak_gpu = max(peak_gpu, gpu_memory_gib())
                     if time.monotonic() - started_monotonic >= timeout:
-                        state = "timed_out"
+                        state, error = "timed_out", f"replay/job exceeded {timeout:g}s total limit"
                         break
-                    if peak_ram > spec.memory_gib or peak_gpu > spec.gpu_memory_gib:
-                        state = "resource_exhausted"
+                    if peak_ram > ram_limit:
+                        state, error = (
+                            "resource_exhausted",
+                            f"worker RAM {peak_ram:.2f} GiB crossed its {ram_limit:.2f} GiB cap",
+                        )
+                        break
+                    if peak_gpu > spec.gpu_memory_gib:
+                        state, error = (
+                            "resource_exhausted",
+                            f"GPU use {peak_gpu:.2f} GiB crossed its "
+                            f"{spec.gpu_memory_gib:.2f} GiB cap",
+                        )
                         break
                     if time.monotonic() - disk_checked >= 5:
                         disk_checked = time.monotonic()
@@ -656,6 +761,8 @@ class Runner:
             "elapsed_s": time.monotonic() - started_monotonic,
             "wall_elapsed_s": time.time() - started,
             "peak_ram_gib": peak_ram,
+            "ram_limit_gib": ram_limit,
+            "min_available_host_ram_gib": lowest_available_ram,
             "peak_gpu_gib": peak_gpu,
             "outputs": outputs,
             "error": error,

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from arise.domain.contracts import AssetSpec, SceneSpec, TaskSpec
+from arise.domain.contracts import OPEN_BUCKET_PROTOCOLS, AssetSpec, SceneSpec, TaskSpec
 from arise.reconstruction.geometry import contains_points, geometry
 
 
@@ -76,6 +76,65 @@ class BodyState:
         )
 
 
+def released_bucket_outcome(task, placement, strict_settled, contacts, subjects, filters):
+    """Certify released placement with native support reaching the bucket."""
+    targets = set(task.objects)
+    support = {task.container}
+    # A stationary solver can alternate adjacent support pairs over a few steps.
+    # Each supported bottle must have an upward native contact path to the bucket.
+    contacts = np.asarray(contacts)
+    if contacts.ndim != 4 or contacts.shape[1:] != (len(subjects), len(filters), 5):
+        raise ValueError("bucket placement requires a named native contact tail")
+    if not len(contacts) or not np.isfinite(contacts).all():
+        raise ValueError("bucket placement requires finite native contact samples")
+    if not targets <= set(subjects) or not (targets | support) <= set(filters):
+        raise ValueError("bucket placement contact channels omit a required object or bucket")
+    edges = (contacts[..., 2] > 1e-4) & (contacts[..., 4] > 0)
+    edges = edges.any(axis=0)
+    for _ in targets:
+        support.update(
+            name
+            for name in targets
+            if any(edges[subjects.index(name), filters.index(other)] for other in support - {name})
+        )
+    robot_filters = [i for i, name in enumerate(filters) if "/" in name]
+    carrying = (
+        np.linalg.norm(
+            contacts[:, [subjects.index(n) for n in task.objects]][:, :, robot_filters, :3], axis=-1
+        )
+        .sum(axis=-1)
+        .max(axis=0, initial=0)
+        > task.contact_force_min_n
+    )
+    entry = placement["entered"]
+    inside = placement["contained"]
+    if set(entry) != targets or set(inside) != targets:
+        raise ValueError("placement geometry omits a required bottle")
+    checks = {
+        "rim_entry": all(entry.values()),
+        "contained": all(inside.values()),
+        "released": bool(placement["released"] and not carrying.any()),
+        "bucket_supported": targets <= support,
+    }
+    first_failure = next((key for key, value in checks.items() if not value), None)
+    detail = {
+        **placement,
+        "checks": checks,
+        "supported_objects": sorted(support & targets),
+        "robot_contact_objects": [
+            name for name, touching in zip(task.objects, carrying, strict=True) if touching
+        ],
+        "strict_settling": bool(strict_settled),
+        "support_scope": "upward native contact path to bucket over the final 50 ms",
+    }
+    return {
+        "terminated": first_failure is None,
+        "truncated": False,
+        "success": first_failure is None,
+        "reason": first_failure or "placement_complete",
+    }, detail
+
+
 class TaskEvaluator:
     def __init__(self, scene: SceneSpec):
         self.task: TaskSpec = scene.task
@@ -84,7 +143,7 @@ class TaskEvaluator:
             8 * float(np.finfo(np.float32).eps)
             if self.task.predicate_version == "geometry-float32-2"
             else float(self.task.boundary_tolerance_m)
-            if self.task.predicate_version == "open-bucket-3"
+            if self.task.predicate_version in OPEN_BUCKET_PROTOCOLS
             else 0.0
         )
         self.protocol = {
@@ -99,7 +158,7 @@ class TaskEvaluator:
                 angular_limit_rad_s=self.task.angular_limit_rad_s,
                 basis="Stable grasp during transport; world motion is not grasp slip",
             )
-        if self.task.predicate_version == "open-bucket-3":
+        if self.task.predicate_version in OPEN_BUCKET_PROTOCOLS:
             self.protocol["containment"] = "center and submerged surface inside open cavity"
         if self.task.kind == "nest":
             self.protocol.update(
@@ -136,6 +195,7 @@ class TaskEvaluator:
         self.press_activated = False
         self.press_activation_time_s = None
         self.press_activation_evidence = None
+        self.placement = None
 
     def step(
         self,
@@ -278,6 +338,7 @@ class TaskEvaluator:
             asset = self.assets[self.task.container]
             inverse = Rotation.from_quat(container.quaternion_xyzw).inv()
             inside = True
+            contained = {}
             for name in self.task.objects:
                 local = inverse.apply(points[name] - container.position)
                 center = inverse.apply(bodies[name].position - container.position)
@@ -295,16 +356,22 @@ class TaskEvaluator:
                     if opening:
                         self.entered.add(name)
                 self.previous_centers[name] = center
-                if self.task.predicate_version == "open-bucket-3":
+                if self.task.predicate_version in OPEN_BUCKET_PROTOCOLS:
                     # An open bucket can support a tall bottle above its rim. Its centre and
                     # every submerged vertex must remain inside; entry and stability still apply.
                     submerged = local[local[:, 2] <= asset.dimensions_m[2] / 2]
                     local = np.vstack((submerged, center))
-                inside &= (
-                    bool(contains_points(asset, local, margin_m=-self.boundary_tolerance_m).all())
-                    and name in self.entered
+                contained[name] = bool(
+                    contains_points(asset, local, margin_m=-self.boundary_tolerance_m).all()
                 )
+                inside &= contained[name] and name in self.entered
             completed = inside
+            if self.task.predicate_version == "released-bucket-1":
+                self.placement = {
+                    "entered": {name: name in self.entered for name in self.task.objects},
+                    "contained": contained,
+                    "released": bool(released),
+                }
         elif self.task.kind == "extract":
             container = bodies[self.task.container]
             asset = self.assets[self.task.container]

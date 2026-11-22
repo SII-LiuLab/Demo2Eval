@@ -6,7 +6,6 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from arise.domain.contracts import Claim, Contract, Finite
-from arise.domain.evaluation import ResourcePin
 
 
 def trajectory_identity(path):
@@ -23,6 +22,10 @@ def trajectory_identity(path):
             h.update(a.tobytes())
     return h.hexdigest()
 
+
+class ResourcePin(Contract):
+    path: Path
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 class ControlParameter(Contract):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
