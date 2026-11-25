@@ -1,0 +1,13 @@
+name: example-joint-policy
+url: ws://127.0.0.1:8010
+instruction: Put the bottles into the bin.
+action_format: chunk
+action_semantics: joint_position_rad_and_normalized_gripper_opening
+target_interpolation: direct
+control_hz: 25
+max_chunk_steps: 32
+# Keys are policy input names. Values are sensor names in scene.yaml.
+camera_map:
+  overhead: top
+  left_wrist: left
+  right_wrist: right

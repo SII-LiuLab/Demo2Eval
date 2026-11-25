@@ -30,8 +30,8 @@ capabilities:
   - ${pi05_yam_runtime}/XPolicyLab
   resources:
   - ${yam_pi05_inputs}/SHA256SUMS
-  - ${yam_pi05_inputs}/checkpoint/30000/_CHECKPOINT_METADATA
-  - ${yam_pi05_inputs}/checkpoint/30000/assets/yam_latest_20261012_300ep_joint_ee_v1/norm_stats.json
+  - ${pi05_checkpoint}/_CHECKPOINT_METADATA
+  - ${pi05_norm_stats}
   - ${pi05_tokenizer}
   supports:
   - yam_native_three_rgb
@@ -52,8 +52,8 @@ capabilities:
   - pydantic
   - yaml
   resources:
-  - ${data_project}/models/torch_evaluation/hub/checkpoints/alexnet-owt-7be5be79.pth
-  - ${data_project}/models/torch_evaluation/lpips/alex-v0.1.pth
+  - ${lpips_alexnet}
+  - ${lpips_linear}
   supports:
   - all_view_scoring
   - visible_region_lpips

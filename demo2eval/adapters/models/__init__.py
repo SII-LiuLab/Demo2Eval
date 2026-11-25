@@ -1,0 +1,1 @@
+"""Isolated local model adapters."""

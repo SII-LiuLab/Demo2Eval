@@ -1,0 +1,27 @@
+episode: example-recording
+world_frame: station_z_up
+conditioning_rgb: input/clean-704x480.png
+conditioning_basis: Reviewed room plate with the robot and task geometry masked, from camera-a.
+prompt: Empty robotics lab with a gray curtain and matte gray floor.
+seed: 123
+background_classes: [background, floor]
+exclude_instances: [table, mounting_plate]
+# The first camera owns the conditioning RGB. Each orientation is camera-to-world, xyzw, OpenCV.
+trajectory:
+- pose: {position_m: [0, 0, 0.5], quaternion_xyzw: [1, 0, 0, 0]}
+  intrinsics: [540, 540, 352, 240]
+  size: [704, 480]
+- pose: {position_m: [0.3, 0.1, 0.5], quaternion_xyzw: [1, 0, 0, 0]}
+  intrinsics: [540, 540, 352, 240]
+  size: [704, 480]
+# Optional camera preview. Add depth_npy on the view if depth is available.
+# audit_views:
+# - key: held-displaced
+#   source_observation: camera-b source frame 180
+#   rgb: input/held-displaced.png
+#   pose: {position_m: [0.4, 0.1, 0.6], quaternion_xyzw: [1, 0, 0, 0]}
+#   intrinsics: [540, 540, 352, 240]
+#   size: [704, 480]
+#   depth_npy: input/held-displaced-camera-z.npy
+# depth_basis: Describe which parts of the depth are measured or estimated.
+# Depth fusion uses fit_views with depth_npy on each view.

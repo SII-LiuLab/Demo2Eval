@@ -13,12 +13,15 @@ early_stop:
   min_joint_rmse_rad: 0.0005
   min_penetration_m: 0.0001
 replay_timeout_s: 900
-agents:
-  executable: ${codex}
-  model: gpt-6.2-sol
-  owner_effort: high
-  reviewer_effort: medium
-  timeout_s: 240
+agents: null
+# To enable hosted owner/reviewer roles, replace null with this mapping.
+# agents:
+#   executable: ${codex}
+#   model: gpt-6.2-sol
+#   owner_effort: high
+#   reviewer_effort: medium
+#   timeout_s: 240
+# tool_profile: ${project}/configs/reconstruction/tools.example.yaml
 # Optional: source_start receipt, recording bindings, explicit gripper_source, execution_profiles,
 # contact_subjects, and preapproved local assets.
 # visual_evidence can supply executable, masks, regions, roles, and lpips_weights.

@@ -1,0 +1,96 @@
+# Illustrative geometry, optics and control values. Replace with per-case priors.
+world_frame: station
+provenance: &station
+  kind: estimated
+  source: REPLACE_WITH_STATION_REFERENCE
+  note: Record measurement or fit method and uncertainty for this station.
+robot_poses:
+  left: {position_m: [0.0, 0.30, 0.0], quaternion_xyzw: [0, 0, 0, 1]}
+  right: {position_m: [0.0, -0.30, 0.0], quaternion_xyzw: [0, 0, 0, 1]}
+sensors:
+  - name: top
+    kind: rgb
+    model: pinhole
+    resolution: [640, 480]
+    intrinsics: [550, 550, 320, 240]
+    motion: fixed
+    pose: {position_m: [0.35, 0.0, 0.75], quaternion_xyzw: [1, 0, 0, 0]}
+    provenance: &camera
+      kind: estimated
+      source: REPLACE_WITH_CAMERA_CALIBRATION_REFERENCE
+      note: Record reprojection residual, source resolution and mount uncertainty.
+  - name: left
+    kind: rgb
+    model: pinhole
+    resolution: [640, 480]
+    intrinsics: [550, 550, 320, 240]
+    motion: mounted
+    mount: left/gripper
+    pose: {position_m: [0.04, 0.0, 0.05], quaternion_xyzw: [0, 0, 0, 1]}
+    provenance: *camera
+  - name: right
+    kind: rgb
+    model: pinhole
+    resolution: [640, 480]
+    intrinsics: [550, 550, 320, 240]
+    motion: mounted
+    mount: right/gripper
+    pose: {position_m: [0.04, 0.0, 0.05], quaternion_xyzw: [0, 0, 0, 1]}
+    provenance: *camera
+assets:
+  - name: table
+    shape: box
+    dimensions_m: [0.95, 0.90, 0.04]
+    color_rgb: [0.63, 0.48, 0.29]
+    dynamic: false
+    collision: primitive
+    provenance: *station
+  - name: block
+    shape: box
+    dimensions_m: [0.04, 0.04, 0.04]
+    color_rgb: [0.82, 0.65, 0.43]
+    dynamic: true
+    collision: primitive
+    provenance: &block
+      kind: estimated
+      source: REPLACE_WITH_BLOCK_GEOMETRY_AND_CONTACT_REFERENCE
+      note: Replace these metric dimensions, mass and friction with your case priors.
+    physics:
+      mass_kg: 0.032
+      friction_static: 0.65
+      friction_dynamic: 0.50
+      restitution: 0.0
+      provenance: *block
+station_instances:
+  - name: table
+    asset: table
+    pose: {position_m: [0.34, 0.0, -0.02], quaternion_xyzw: [0, 0, 0, 1]}
+actuators:
+  - name: arm
+    joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    joint_type: revolute
+    drive_type: force
+    stiffness: 200.0
+    damping: 20.0
+    effort_limit: 10.0
+    velocity_limit: 3.0
+    provenance: &drives
+      kind: estimated
+      source: REPLACE_WITH_ACTUATOR_REFERENCE
+      note: Replace with model-specific drive bounds and record the uncertainty.
+  - name: fingers
+    joints: [joint7, joint8]
+    joint_type: prismatic
+    drive_type: force
+    stiffness: 5000.0
+    damping: 40.0
+    effort_limit: 5.0
+    velocity_limit: 0.25
+    provenance: *drives
+gravity_compensation: true
+physics_dt_s: 0.002
+solver:
+  position_iterations: 16
+  velocity_iterations: 4
+  algorithm: tgs
+  ccd: true

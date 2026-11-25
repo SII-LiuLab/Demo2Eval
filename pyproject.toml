@@ -3,14 +3,17 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "arise-real2sim"
+name = "demo2eval"
 version = "0.1.0"
-description = "Evidence-driven, reproducible agentic real-to-sim"
-readme = "README.md"
+description = "Reconstruct and evaluate robot demonstrations with reproducible native replay"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+readme = "README.md"
 dependencies = ["numpy>=1.26,<2", "scipy>=1.15,<2", "pydantic>=2.11,<3", "PyYAML>=6,<7", "Pillow>=11,<13", "h5py>=3.12,<4", "trimesh>=4,<6", "pycollada>=0.9,<1"]
 
 [project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff>=0.13,<1"]
 vision = ["opencv-python-headless>=4.10,<5"]
 policy-client = [
     "msgpack>=1,<2",
@@ -19,11 +22,19 @@ policy-client = [
     "websockets>=14,<17",
 ]
 
-[project.urls]
-Repository = "https://github.com/SII-LiuLab/ARISE"
-
 [project.scripts]
-arise = "arise.cli:main"
+demo2eval = "demo2eval.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["arise"]
+packages = ["demo2eval"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["native: requires the real Isaac/RoboDojo runtime and GPU"]

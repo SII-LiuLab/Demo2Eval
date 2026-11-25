@@ -1,0 +1,13 @@
+version: dojo-bundle-source-1
+name: example-study
+cases:
+  example:
+    scene: workbench/example/scene.yaml
+    robot_asset: workbench/example/robot/robot.usd
+    # Omit to discover USD references with OpenUSD. List reviewed local sidecars
+    # explicitly when exporting from an environment without OpenUSD.
+    # robot_dependencies: [meshes/visual.usdc, textures/base-color.png]
+    observation_hz: 25
+    camera_hz: 25
+    frequency_basis: Replace with the measured or declared deployment clock source.
+    target_interpolation: direct

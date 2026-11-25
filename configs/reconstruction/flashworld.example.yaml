@@ -1,0 +1,13 @@
+executable: ${flashworld_python}
+source: ${flashworld_source}
+checkpoint: ${flashworld_checkpoint}
+checkpoint_sha256: 610a09a11917ae112ea71f2f42291d5c8f11f54ae501ec14a8740f22da2540bd
+hf_home: ${flashworld_hf_home}
+cuda_toolkit: ${gsplat_toolkit}
+renderer_cache: ${flashworld_cache}
+timeout_s: 900
+memory_gib: 48
+gpu_memory_gib: 28
+offload_vae: false
+# worker: /absolute/path/to/audited_local_worker.py
+# libraries: [/absolute/path/to/separate/site-packages]

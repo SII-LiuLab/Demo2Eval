@@ -5,4 +5,4 @@ executable: ${perception_python}
 source: ${gsplat_source}
 toolkit: ${gsplat_toolkit}
 cache: ${gsplat_cache}
-libraries: ["${flashworld_libraries}", "${gsplat_libraries}"]
+libraries: []

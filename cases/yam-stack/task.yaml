@@ -1,0 +1,7 @@
+# Choose the task predicate and timeout before comparing reconstruction candidates.
+name: stack_blocks_medium
+kind: stack
+objects: [block_0, block_1, block_2]
+predicate_version: released-stack-1
+stable_s: 0.5
+timeout_s: 30

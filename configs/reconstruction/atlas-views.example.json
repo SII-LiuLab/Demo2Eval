@@ -1,0 +1,30 @@
+{
+  "episode": "example-recording",
+  "world_frame": "station_z_up",
+  "grid_wh": [1280, 720],
+  "world_to_atlas_rotation": [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+  "views": [
+    {
+      "key": "exterior-a",
+      "role": "exterior",
+      "source_observation": "exterior-a frame 0",
+      "camera_to_world_cv": [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0.7], [0, 0, 0, 1]],
+      "intrinsics": [800, 800, 640, 360],
+      "observed": "input/a-original.png",
+      "completion": "input/a-static.png",
+      "keep": "input/a-observed-mask.png",
+      "depth": "input/a-screened-camera-z.exr"
+    },
+    {
+      "key": "exterior-b",
+      "role": "exterior",
+      "source_observation": "exterior-b frame 0",
+      "camera_to_world_cv": [[1, 0, 0, 0.4], [0, -1, 0, 0], [0, 0, -1, 0.7], [0, 0, 0, 1]],
+      "intrinsics": [800, 800, 640, 360],
+      "observed": "input/b-original.png",
+      "completion": "input/b-static.png",
+      "keep": "input/b-observed-mask.png",
+      "depth": "input/b-screened-camera-z.exr"
+    }
+  ]
+}

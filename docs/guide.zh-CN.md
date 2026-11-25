@@ -1,0 +1,314 @@
+# demo2eval 使用指南
+
+[English](guide.md) · [环境配置](setup.zh-CN.md) · [项目展示](../README.zh-CN.md)
+
+以下命令在项目根目录执行。本指南从一条录制开始，到保存可复核的原生重放和采用决定。
+先按环境文档准备基础 Python。做真实重放时，再配置 Isaac Sim、RoboDojo 和对应机器人资产。
+[环境配置](setup.zh-CN.md)
+
+## 先在 CPU 上走一遍
+
+```sh
+uv run --no-sync demo2eval doctor
+uv run --no-sync python examples/offline.py workbench/first
+uv run --no-sync demo2eval adapt workbench/first/mapping.yaml --output workbench/first/synthetic
+uv run --no-sync demo2eval ingest workbench/first/synthetic --replay-source state --output workbench/first/ingest.json
+```
+
+`examples/offline.py` 生成米制几何预览 `workbench/first/preview.glb`、程序生成的录制和映射文件。
+`adapt` 会复制 RGB 视频，按映射把关节角从度换为弧度，并在 `synthetic/adaptation.json` 记录输入哈希。
+`ingest.json` 应列出一只臂、一路相机及约 1.92 秒内的 24 帧。重复示例时用新的输出目录。
+
+## 接入真实录制
+
+保留原片、原始时钟和标定文件。下面统一把示例输入、重放结果和 GPU 账本放在 `workbench/example`。
+
+| 录制来源 | 传给 `ingest` 的路径 | 先核对的内容 |
+| --- | --- | --- |
+| NPY/MP4 schema 1 | 单次录制目录 | 元数据、各路 MP4、采集时钟和臂数组的标识、长度。 |
+| RoboDojo HDF5 | HDF5 文件 | 数据缺少关节名、单位或采样时钟时，用 `--bindings` 补充并注明来源。 |
+| DROID raw | 含 `trajectory.h5`、声明的 MP4 和元数据的目录 | 相机序列号、时钟映射、机器人通道顺序。 |
+| 自己导出的数值数组和视频 | 先用映射 YAML 转出 NPY/MP4 目录 | 每路相机各一段视频，原始时钟与数组顺序对齐。 |
+
+自己的导出可复制映射样例，填写 `episode`、文件路径和单位。以下命令假定它的 `episode` 为
+`example-episode`。输出目录名要与该标识相同。机器人时钟用整数 Unix 纳秒，相机用原始 Unix 毫秒，
+夹爪按映射转换成 [0, 1] 的开度。[录制映射样例](../configs/adapt.example.yaml)
+
+```sh
+mkdir -p workbench/example
+cp configs/adapt.example.yaml workbench/example/mapping.yaml
+# 编辑 mapping.yaml 后继续。
+uv run --no-sync demo2eval adapt workbench/example/mapping.yaml --output workbench/example/example-episode
+uv run --no-sync demo2eval ingest workbench/example/example-episode --replay-source state \
+  --output workbench/example/ingest.json
+```
+
+已有支持格式时可直接核验。下面的 `RECORDING` 和 `BINDINGS` 需指向本机实际文件。
+录制自带所需绑定时省略 `--bindings`。按录制拥有的控制通道选择 `--replay-source`。
+
+```sh
+uv run --no-sync demo2eval ingest "$RECORDING" --bindings "$BINDINGS" \
+  --replay-source action --output workbench/example/ingest.json
+```
+
+先读回执中的 episode、机位、样本数和可用的臂与夹爪通道。重放的 `wire` 指已下发的控制，
+`action` 指记录的动作目标，`state` 指反馈。原生 case 中的 `state-trajectory` 会对实测臂状态插值，
+用作伺服目标。夹爪走其他通道时显式填写 `gripper_source`，并把选择随结果保留。
+视频容器的播放帧率和原始采集时钟分别记录。
+
+## 准备初始场景
+
+初始场景保存到 `workbench/example/scene.yaml`，其中 `case` 必须等于录制回执的 episode。
+平移和尺寸用米，世界坐标采用统一的右手系。姿态四元数按 XYZW 写，相机光学轴为右、下、前，
+内参按 `[fx, fy, cx, cy]` 写，同时给出图像尺寸和标定的相机位姿或安装关系。
+
+机器人对应真实关节顺序、夹爪传动、USD 资产与合法初态。物件要有实例名、初始位姿、渲染与碰撞表示，
+并记录支撑面、摩擦和质量。任务定义从原始任务写出物件和成功判据，同时注明场景几何与位姿的估计来源。
+如需把初始场景与直接观测绑定，可填 SHA256 `source_start` 回执。
+
+YAM 的 NPY/MP4 录制可用 `seed-yam` 从本机模型、物件清单、初态、先验和任务定义生成初始场景。
+下方模板适用于 `stack_blocks` 和 `stack_blocks_medium`。用当前录制的 ID、哈希、物件观测和先验
+替换模板值。`EPISODE` 指向录制目录，`YAM_MODELS` 指向匹配硬件的 i2rt 模型来源。
+在清单里为每个物件标注可见机位、源帧和视频 SHA256。在 `initial.yaml` 的机器人初态中
+填写实测反馈首行。清单、初态与任务使用相同物件名。把位姿、标定和硬件先验的估计依据写入
+相应配置。[YAM 模板](../cases/yam-stack/)
+
+```sh
+mkdir -p workbench/example
+cp cases/yam-stack/*.yaml workbench/example/
+# 按录制填写复制来的四份 YAML，再执行 seed-yam。
+uv run --no-sync demo2eval seed-yam "$EPISODE" \
+  --model-source "$YAM_MODELS" \
+  --catalog workbench/example/catalog.yaml \
+  --initial-state workbench/example/initial.yaml \
+  --priors workbench/example/priors.yaml \
+  --task workbench/example/task.yaml \
+  --output workbench/example/scene.yaml
+```
+
+成功后得到 `scene.yaml`。如果报错，按提示修正 YAML 字段或录制绑定。
+内置 YAM 适配器也支持 `put_the_coin_into_the_bin2` 和 `put bottles in bin`，
+需要用该任务的形状、场景物件与判据。其他任务可提供自己的初始场景。
+
+其他机器人在场景中填写对应的描述、USD 和指部传动。生成 USD 和配置运行时的指令见
+[原生环境](setup.zh-CN.md#原生环境)。
+
+## 填写 case 和预算
+
+已有 `configs/local.yaml` 时保留原值。下列命令只在对应文件缺失时复制样例。
+
+```sh
+mkdir -p workbench/example
+cp -n configs/local.example.yaml configs/local.yaml
+cp -n configs/refine.example.yaml workbench/example/case.yaml
+cp -n configs/budget.yaml workbench/example/budget.yaml
+```
+
+1. 在 `configs/local.yaml` 填写实际的 `isaac_python`、`robodojo` 和 `robot_asset`。
+2. 在 `case.yaml` 指向当前的 `scene`、`recording` 和 `budget`。`${project}` 展开为项目根目录，
+   case 文件里的普通相对路径按 case 所在目录展开。
+3. 根据录制回执设置 `replay_source`，必要时加 `gripper_source` 和 `bindings`。
+   如果提供 `contact_subjects`，使用场景里的实例名。
+4. 本地修改和评审使用 `agents: null`。第一次可以把 `max_rounds` 设为 3。
+   原生重放一旦启动就占用一轮，包括运行失败的情况。排队与准备会留在账本中。
+5. 在 `budget.yaml` 把 `gpu_hours` 从样例里的 0 改为有限正值，按录制长度和计划轮数设置。
+   `artifacts_gb` 根据储存录像和轨迹的空间设置。
+
+原任务缺少成败标注时可用 `source_outcome: unknown`，每轮成败由原生判据读回。
+如希望仅按轮数预算运行，设 `early_stop: null`。
+
+## 预检并重放第一轮
+
+```sh
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --check
+
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --until-round 1
+```
+
+预检会列出任务、录制、相机、控制来源、轮数和超时。发现轨迹或场景绑定不一致时先修正输入。
+第二条命令启动初始场景的完整重放。当预算中还有后续轮次时，第一轮完成后保存检查点。
+
+常见文件如下。执行中断时先读状态和已经生成的回执，再确定失败发生在准备、求解、录制还是任务判定阶段。
+
+```text
+workbench/example/
+  case.yaml                  本地用例
+  budget.yaml                原生重放预算
+  ledger.sqlite              作业、GPU 用量、状态
+  run/
+    inputs.json              冻结的路径和哈希
+    run.json                 轮次、检查点、采用决定
+    rounds/001/
+      scene.yaml             本轮实际场景
+      replay.yaml            原生任务结果与物理审计
+      replay.npz             时钟、控制、运动、接触轨迹
+      visual.yaml            有配对画面时的评分
+      top.mp4                每个已采集相机各一份回放
+      pairs/                 同一原片帧与回放对照
+```
+
+## 在重放工作台复核
+
+`refine` 和 `dashboard` 会把运行加入同一工作台，默认地址为 `http://127.0.0.1:8768/`。
+命令退出后仍可查看已登记的运行，指定目录时，打印的链接会打开对应标签。
+
+```sh
+uv run --no-sync demo2eval dashboard workbench/example/run --open
+uv run --no-sync demo2eval dashboard workbench/example/run workbench/another-case/run
+uv run --no-sync demo2eval dashboard
+```
+
+标签同时显示任务名和运行目录，方便区分同一录制的多次研究。选定轮次和相机后，左侧可以切换
+原片、基线、上一轮、采用版或 SSIM 最高版，具体选项取决于该轮的记录。用同步播放定位动作，再用
+对齐帧看准确时刻。场景、轨迹、评分和工具诊断都可以从本轮产物打开。
+
+先查看原生任务和物理审计，再用原片复核复位、接触、释放及移位视角。把 SSIM 和 PSNR 与画面上的
+桌缘、遮挡、缺失背景一起读。面板会分别标明采用版本和 SSIM 最高的成功版本。
+
+重放时加 `--open-dashboard` 会打开浏览器。使用 `--no-dashboard` 可单独运行重放。
+`dashboard --remove workbench/example/run` 移除该标签，保留运行产物和其他运行的链接。
+记录损坏时，对应标签会显示读错的文件。
+`dashboard --stop` 关闭工作台并保留已登记的目录。默认端口被占用时，可用
+`dashboard --port 8770` 和 `refine --dashboard-port 8770` 连接对应工作台。
+
+## 提交修改、试背景与保存评审
+
+每次选一项能从原片或物理读回解释的修改，保留录制和原生规格，以便比较效果。
+
+### 提交本地修改
+
+先把要引用的本地新文件路径放入 case 的 `assets`。以下示例假定第 1 轮有名为 `table` 的资产且已有材质。
+把修改保存为 `workbench/example/edit.json`。
+
+```json
+{
+  "parent": 1,
+  "change": "调整桌面粗糙度",
+  "evidence": "对照顶部复位帧和左腕释放阶段",
+  "edits": [
+    {"path": "/assets/table/material/roughness", "value_json": "0.42"}
+  ]
+}
+```
+
+`value_json` 是序列化成字符串的 JSON 值。材质原本为空时要提交完整材质对象。
+重放前会核对受保护的场景字段及资产路径。
+
+```sh
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --proposal workbench/example/edit.json --until-round 2
+```
+
+### 换一版背景
+
+先安装 [FlashWorld 和渲染器](setup.zh-CN.md#flashworld-与光栅化)。复制[背景输入模板](../configs/reconstruction/background.example.yaml)，
+填写 704×480 的干净 RGB 条件图和场景米制坐标中的已标定相机。手头有独立检查视角和 camera-Z 深度时，
+可一并登记。在 case 中绑定[工具配置](../configs/reconstruction/tools.example.yaml)，首轮成功后请求下一个候选。
+
+```sh
+cp -n configs/reconstruction/background.example.yaml workbench/example/background-packet.yaml
+# 先填完输入包并在 case 中配置 tool_profile。
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --tool local-flashworld --until-round 2
+```
+
+每轮选择一种候选来源。`background depth` 使用至少两路已标定的拟合视角。
+新背景应按原片视角核对，并查看原生任务和物理报告。
+
+#### 导入已有的 Atlas 背景
+
+用 `demo2eval atlas import --help` 查看如何绑定已有计划、状态回执、已下载 SPZ 与本地解码器。
+场景首次使用高斯背景时，填写渲染配方和允许替换的静态类别。运行
+`demo2eval atlas audit PLAN STAGED_DIR` 检查导入结果，把本地清单绑定进 case，再和原片比较下一次原生重放。
+
+### 保存采用决定
+
+从 `run.json` 复制已测轮次的编号与 `scene_sha256`。例如把下面内容保存为
+`workbench/example/review.json`，并换成真实发现。
+
+```json
+{
+  "round_number": 2,
+  "scene_sha256": "<复制本轮场景哈希>",
+  "assessment": "顶部和腕视的桌面外观更接近原片。",
+  "evidence": "检查了复位和释放阶段，原生任务及物理审计通过。",
+  "priority": "下一步检查移位腕视里的房间覆盖。",
+  "remaining_gain": "meaningful",
+  "preference": "candidate"
+}
+```
+
+`preference` 可取 `candidate`、`incumbent` 或 `insufficient_evidence`。
+`remaining_gain` 可取 `meaningful`、`marginal` 或 `unknown`。
+`agents: null` 时可用本地评审。以下命令保存评审后停在当前检查点。
+
+```sh
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --review workbench/example/review.json --until-round 2
+```
+
+准备好下一轮时，也可把 `--review` 和下一份修改或工具一起交给 `refine`。
+
+## 运行闭环策略
+
+准备原生环境、单独取得的 AsyncSim 控制端和已启动的 XPolicyLab 兼容策略服务。
+[控制端安装与访问条件](setup.zh-CN.md#可选的-asyncsim-控制端)
+
+```sh
+cp configs/policy-endpoint.example.yaml workbench/example/policy-endpoint.yaml
+cp configs/async-evaluation.example.yaml workbench/example/async-evaluation.yaml
+# 按用例替换路径、服务 URL、相机名、指令和频率。
+uv run --no-sync demo2eval evaluate \
+  --scene workbench/example/scene.yaml \
+  --robodojo "$ROBODOJO" --python "$RUNTIME_PYTHON" --robot-asset "$ROBOT_USD" \
+  --policy-config workbench/example/policy-endpoint.yaml \
+  --async-config workbench/example/async-evaluation.yaml \
+  --output workbench/example/eval-async/report.yaml
+```
+
+将 `ROBODOJO`、`RUNTIME_PYTHON` 和 `ROBOT_USD` 指向本机的绝对路径，
+提供经过复核的共享场景、策略任务判据和复位条件。端点配置把服务端相机名映射到场景中的
+传感器名。服务应返回有长度上限的动作块，关节目标用弧度，夹爪目标用归一化开度。
+端点把传输设为 `direct`，并填写策略动作频率。AsyncSim 文件另填控制端频率。
+`algorithm: serial` 同时只允许一个推理请求，期间物理继续推进。记录本次使用的
+策略检查点与实际频率。
+
+查看 `report.yaml` 中的 `complete`、`interface_accepted`、原生任务结果和
+`timing`。旁边的 NPZ 保存伺服轨迹，目录内还有控制端日志与相机视频。同步条件使用
+同一个策略端点与场景，省略 `--async-config` 并另存输出目录。论文中的检查点、试验
+输入和部署条件需要另行取得。
+
+## 导出场景包
+
+在[场景包样例](../configs/bundle.example.yaml)中绑定已复核的场景、机器人 USD 和部署时钟来源。
+输出放在机器人源目录之外。机器人网格和纹理使用包内相对路径。
+
+```sh
+cp configs/bundle.example.yaml workbench/example/bundle-source.yaml
+# 先填好 case、资源路径与时钟配置。
+uv run --no-sync demo2eval bundle create workbench/example/bundle-source.yaml \
+  --output workbench/example/deployment-bundle
+uv run --no-sync demo2eval bundle check workbench/example/deployment-bundle
+```
+
+通过 OpenUSD 自动查找依赖，或用 `robot_dependencies` 声明已核对的相对资源路径。
+`bundle check` 会检查包内资源哈希和场景布局。
+
+## 暂停、续跑与排查
+
+续跑继续使用同一 case、workbench 和输出目录。`--until-round N` 的 N 是绝对轮号。
+运行中在 workbench 创建 `PAUSE` 可请求处理完本轮再存检查点，移除该标记后续跑。
+检查点后可登记新候选资产，已登记文件继续按原哈希核验。更换录制、原生配置、评分协议或预算时，
+为新实验指定新的输出目录。
+
+| 遇到的情况 | 到哪里看 |
+| --- | --- |
+| 找不到录制、场景或资产 | 先看录制回执，再核对 case 路径、`configs/local.yaml` 的别名和场景内引用。 |
+| 一直在等待 GPU | 看工作台的排队原因，核对同一个 GPU 账本、当前显存和剩余额度。 |
+| 启动或动力学阶段中断 | 看原生日志、已有的 `progress.json` 与 `replay.yaml`，从第一个失败的阶段排查。 |
+| 任务成功但画面有明显偏差 | 按视角与阶段看对齐帧，用相机标定、原生语义标签、渲染覆盖和可选深度诊断定位问题。 |
+| 已完成的运行没有显示 | 用 `demo2eval dashboard RUN_DIR` 加入准确的输出目录。账本可以位于另一个 workbench。 |
+
+单独导出对照或处理诊断，可查看 `demo2eval export-video --help` 和 `demo2eval diagnose --help`。

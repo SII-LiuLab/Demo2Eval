@@ -1,0 +1,22 @@
+version: episode-state-1
+episode: REPLACE_WITH_EPISODE_DIRECTORY
+world_frame: station
+# Replace every joint and gripper value with the exact first feedback sample.
+robots:
+  left:
+    joints_rad: {joint1: 0.0, joint2: 0.0, joint3: 0.0, joint4: 0.0, joint5: 0.0, joint6: 0.0}
+    gripper: {opening: 0.0}
+    provenance: {kind: measured, source: REPLACE_WITH_LEFT_FRAME0_FEEDBACK}
+  right:
+    joints_rad: {joint1: 0.0, joint2: 0.0, joint3: 0.0, joint4: 0.0, joint5: 0.0, joint6: 0.0}
+    gripper: {opening: 0.0}
+    provenance: {kind: measured, source: REPLACE_WITH_RIGHT_FRAME0_FEEDBACK}
+# Example object poses. Replace using measurements or a documented metric fit.
+object_poses:
+  block_0: {position_m: [0.30, -0.12, 0.02], quaternion_xyzw: [0, 0, 0, 1]}
+  block_1: {position_m: [0.34, 0.0, 0.02], quaternion_xyzw: [0, 0, 0, 1]}
+  block_2: {position_m: [0.38, 0.12, 0.02], quaternion_xyzw: [0, 0, 0, 1]}
+provenance:
+  kind: estimated
+  source: REPLACE_WITH_OBJECT_RESET_REFERENCE
+  note: Record frame, metric scale, fit uncertainty and any occluded object faces.

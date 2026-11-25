@@ -1,1 +1,0 @@
-"""Adapters robots components."""

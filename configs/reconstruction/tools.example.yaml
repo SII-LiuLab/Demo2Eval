@@ -1,0 +1,9 @@
+raster_profile: ${project}/configs/rendering/gsplat.yaml
+actions:
+- id: local-flashworld
+  operation: flashworld
+  target: background
+  reference: ${project}/workbench/example/background-packet.yaml
+  environment: ${project}/configs/reconstruction/flashworld.example.yaml
+  aim: Check the local single-image Gaussian prior at measured scale and translated held views.
+  auto: true

@@ -1,0 +1,14 @@
+episode: example-recording
+instruction: Put the object on the support
+provenance: Describe the source export, hardware ordering and shared original clock.
+state:
+  arm:
+    positions: source/joints.npy
+    gripper: source/gripper-opening.npy
+    timestamps_ns: source/feedback-unix-ns.npy
+    joint_unit: rad
+# Optional action mapping has the same structure and includes every declared arm.
+cameras:
+  exterior:
+    rgb: source/exterior.mp4
+    timestamps_ms: source/exterior-unix-ms.npy

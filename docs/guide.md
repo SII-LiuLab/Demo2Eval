@@ -1,0 +1,389 @@
+# demo2eval user guide
+
+[简体中文](guide.zh-CN.md) · [Environment setup](setup.md) · [Replay gallery](../README.md)
+
+Run the commands from the checkout root. This guide follows one case from a
+recording to an accepted replay. Install the base Python host for the first
+example. For native replay, complete the Isaac Sim and robot bundle steps in
+[environment setup](setup.md).
+
+## Run the CPU example
+
+```sh
+uv run --no-sync demo2eval doctor
+uv run --no-sync python examples/offline.py workbench/first
+uv run --no-sync demo2eval adapt workbench/first/mapping.yaml --output workbench/first/synthetic
+uv run --no-sync demo2eval ingest workbench/first/synthetic --replay-source state --output workbench/first/ingest.json
+```
+
+The example creates `workbench/first/preview.glb` in metres, a synthetic source
+export and a mapping file. `adapt` copies the RGB video, converts the declared
+joint angles from degrees to radians, and records input hashes in
+`synthetic/adaptation.json`. In `ingest.json`, expect one arm, one camera and 24
+frames over about 1.92 seconds. Use a fresh output root to repeat the example.
+
+## Select a real recording
+
+Keep the recording and calibration files in a local directory. The following
+examples use `workbench/example` for case inputs, results and the GPU ledger.
+
+| Recording | Input to `ingest` | What to check first |
+| --- | --- | --- |
+| NPY/MP4 schema 1 | Episode directory | The metadata, camera MP4s, capture timestamps and arm arrays have matching identities and lengths. |
+| RoboDojo HDF5 | Episode file | Use `--bindings` for channel names, units or timing choices that the export omits. Record the source of each choice. |
+| DROID raw | Episode directory | Retain `trajectory.h5` and the declared MP4s. Check view serials, camera clock mappings and the arm channel order in the bindings. |
+| Another numeric export | Mapping YAML | Use the adapter template to bind original arrays, clocks and one MP4 per camera into the NPY/MP4 layout. |
+
+For an unfamiliar export, copy the mapping example and edit its paths and
+episode before starting. Set its output directory name to the declared episode.
+Use real integer Unix nanoseconds for the arm and real Unix milliseconds for
+the camera. Keep gripper opening in [0, 1] under the declared mapping.
+[Recording mapping example](../configs/adapt.example.yaml)
+
+```sh
+mkdir -p workbench/example
+cp configs/adapt.example.yaml workbench/example/mapping.yaml
+# Fill in the mapping. Use example-episode as its episode if you keep the path below.
+uv run --no-sync demo2eval adapt workbench/example/mapping.yaml --output workbench/example/example-episode
+uv run --no-sync demo2eval ingest workbench/example/example-episode --replay-source state \
+  --output workbench/example/ingest.json
+```
+
+For a supported recording with explicit bindings, point `RECORDING` and
+`BINDINGS` to your files. Drop the bindings flag for a self-contained export.
+
+```sh
+uv run --no-sync demo2eval ingest "$RECORDING" --bindings "$BINDINGS" \
+  --replay-source action --output workbench/example/ingest.json
+```
+
+Read the receipt before constructing the scene. Check the episode ID, camera
+samples, arm names and available controls. Choose a source that exists in the
+recording. `wire` refers to sent commands, `action` to recorded action targets,
+and `state` to recorded feedback. In the native case, `state-trajectory`
+interpolates measured arm state for servo targets. Set `gripper_source` in the
+case if the gripper uses a different channel source. Record that choice with
+the result. Keep capture timestamps when video presentation FPS differs.
+
+## Prepare the seed scene
+
+Save the initial scene as `workbench/example/scene.yaml`. Its `case` must equal
+the episode reported by intake. Use one right-handed metric world frame.
+Translations and dimensions are in metres, quaternions use XYZW, and camera
+optical axes use right, down and forward. Provide `[fx, fy, cx, cy]`, image
+dimensions and the calibrated camera pose or mount.
+
+Bind the robot's initial joint and gripper state to the recording and match it
+to the USD bundle and embodiment. Give each physical object an instance, pose,
+visual and collision representation. Check contact surfaces, mass and friction.
+Set the task object names and success predicate from the task definition. Record
+the provenance of geometry or poses that you estimated. `source_start` is
+optional source and seed provenance with SHA256 hashes.
+
+For a YAM recording in the NPY/MP4 layout, `seed-yam` assembles a seed from
+your model source, object catalog, initial state, priors and task definition.
+The scaffold below is for `stack_blocks` or `stack_blocks_medium`. Replace
+the example IDs, hashes, observations and priors with your recording's values.
+Set `EPISODE` to the recording directory and `YAM_MODELS` to the matching
+i2rt checkout. In the catalog, identify each object by its observed camera
+and frame and record the source video's SHA256. Copy the measured first
+feedback row into the robot reset in `initial.yaml`. Use the same object names
+in the catalog, initial state and task. Record the basis for estimated poses,
+camera calibration and hardware priors. [YAM templates](../cases/yam-stack/)
+
+```sh
+mkdir -p workbench/example
+cp cases/yam-stack/*.yaml workbench/example/
+# Fill the four copied YAML files using your recording before invoking seed-yam.
+uv run --no-sync demo2eval seed-yam "$EPISODE" \
+  --model-source "$YAM_MODELS" \
+  --catalog workbench/example/catalog.yaml \
+  --initial-state workbench/example/initial.yaml \
+  --priors workbench/example/priors.yaml \
+  --task workbench/example/task.yaml \
+  --output workbench/example/scene.yaml
+```
+
+On success the command writes `scene.yaml`. For input errors, correct the
+identified field in the copied YAML or underlying recording binding. For
+another task, match the shape, context and predicate to that task. The built-in
+YAM initializer also accepts `put_the_coin_into_the_bin2` and
+`put bottles in bin`. Other recordings can supply a case-specific scene.
+
+For another embodiment, supply its matching robot description, USD bundle and
+finger transmission in the scene. The environment guide covers robot asset
+preparation and runtime paths. [Native runtime and robot assets](setup.md#native-runtime)
+
+## Configure a case and a budget
+
+Create local copies of these templates. Keep an existing `configs/local.yaml`
+if your installation is already configured.
+
+```sh
+mkdir -p workbench/example
+cp -n configs/local.example.yaml configs/local.yaml
+cp -n configs/refine.example.yaml workbench/example/case.yaml
+cp -n configs/budget.yaml workbench/example/budget.yaml
+```
+
+1. Set `isaac_python`, `robodojo` and `robot_asset` in `configs/local.yaml` to
+   the installed paths. The case template reads those aliases.
+2. In `case.yaml`, set `scene`, `recording` and `budget` to the real files or
+   recording directory. `${project}` is the checkout root. Plain relative case
+   paths resolve from the case file's directory.
+3. Set `replay_source` and any separate `gripper_source` based on intake. Add
+   `bindings` if required. Enter task and contact subject names from the scene
+   when you supply `contact_subjects`.
+4. Set `agents: null` for edits and review from the CLI. Choose a small
+   `max_rounds` for the first run, such as three. A started native replay uses a
+   round even if it fails. The GPU ledger also records queueing and preparation.
+5. In `budget.yaml`, give native replay a finite positive `gpu_hours` based on
+   episode length and candidate count. The example budget starts at zero for the
+   CPU path. Set `artifacts_gb` according to the capture storage available.
+
+Use `source_outcome: unknown` if you have no label for the original episode.
+This field records the source outcome and leaves the native predicate responsible
+for each replay's outcome. Set `early_stop: null` when you want the explicit
+round budget to control the run.
+
+## Check the bindings and replay the seed
+
+```sh
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --check
+
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --until-round 1
+```
+
+The first command reports the task, episode, cameras, control sources,
+round budget and watchdog bounds. Fix mismatches in the case or scene before
+starting the second command. The second command runs the seed and checkpoints
+after the first round when another round remains in the budget.
+
+Keep the case, its output directory and the ledger together. A typical run contains:
+
+```text
+workbench/example/
+  case.yaml                  Local input case
+  budget.yaml                Native replay allowance
+  ledger.sqlite              Jobs, GPU usage, and status
+  run/
+    inputs.json              Frozen paths and content hashes
+    run.json                 Rounds, checkpoints, and selection
+    rounds/001/
+      scene.yaml             Scene used by this round
+      replay.yaml            Native outcome and physics audit
+      replay.npz             Clocks, control, motion, and contacts
+      visual.yaml            Scores when matched frames are available
+      top.mp4                One replay video per captured camera
+      pairs/                 Saved matching source and replay frames
+```
+
+Only the files reached in a round are present. Use the round status and native
+report together to tell a preparation or simulator failure from a completed
+task failure.
+
+## Review in the replay workbench
+
+Both `refine` and `dashboard` register runs in the same local viewer for this
+checkout. By default it listens on `http://127.0.0.1:8768/`. The workbench
+continues to serve saved runs after a command exits. The printed link selects
+the newly registered run.
+
+```sh
+uv run --no-sync demo2eval dashboard workbench/example/run --open
+uv run --no-sync demo2eval dashboard workbench/example/run workbench/another-case/run
+uv run --no-sync demo2eval dashboard
+```
+
+Use the tabs to switch runs. Each tab shows a task and its run directory
+label, so two reconstructions of the same episode remain identifiable.
+Choose a round, a camera and a comparison source. The left view can show the
+original, the baseline, the previous round, the adopted scene or the SSIM
+leader when that comparison exists. Use synchronized playback and open the
+matched frames to inspect precise moments. Review the artifacts beside the
+view when you need the scene, trace, visual scores or tool diagnostics.
+
+For adoption, start with the native task and physics audits. Compare at reset,
+contact, release and from a displaced view. Read SSIM and PSNR alongside the
+failure modes visible in the image, such as missing room coverage or a
+misregistered tabletop edge. A high metric and the recorded adoption can
+refer to different rounds.
+
+Pass `--open-dashboard` to `refine` to open the browser as replay starts.
+Use `--no-dashboard` for a replay command that runs without a viewer.
+`dashboard --remove workbench/example/run` removes a tab and preserves the run
+files and the URLs of other runs. A damaged record shows an error on its own
+tab. Use `dashboard --stop` to close the viewer and retain its saved run list. When
+the default port is occupied, choose another with `dashboard --port 8770`
+and use `refine --dashboard-port 8770` for the corresponding replay. The
+viewer code and layout are the same on either port.
+
+## Refine the scene
+
+Use a structured proposal or a declared tool to make one interpretable
+change against a measured round. Keep the recording and physics inputs fixed
+for an appearance comparison.
+
+### Submit a local proposal
+
+Add new local assets to `assets` in the case before referencing them. Save
+the proposal as `workbench/example/edit.json`. This example assumes round 1
+has a `table` asset with an existing material.
+
+```json
+{
+  "parent": 1,
+  "change": "Adjust table roughness",
+  "evidence": "Compare the overhead view at reset and left wrist at release",
+  "edits": [
+    {"path": "/assets/table/material/roughness", "value_json": "0.42"}
+  ]
+}
+```
+
+`value_json` is the replacement value serialized as a JSON string. Supply the
+complete material object if the asset has none. Protected geometry and
+unregistered assets are checked before replay.
+
+```sh
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --proposal workbench/example/edit.json --until-round 2
+```
+
+### Try a background
+
+Install [FlashWorld and its renderer](setup.md#flashworld-and-the-rasterizer).
+Copy the [background packet](../configs/reconstruction/background.example.yaml)
+and fill in a clean 704×480 RGB image and calibrated query cameras in the
+scene's metric frame. Specify independent audit views and camera-Z depth where
+available. Bind the [tool profile](../configs/reconstruction/tools.example.yaml)
+in the case. After a successful seed replay, request the configured candidate.
+
+```sh
+cp -n configs/reconstruction/background.example.yaml workbench/example/background-packet.yaml
+# Fill in the packet and set tool_profile in the case before continuing.
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --tool local-flashworld --until-round 2
+```
+
+Use one candidate source per round. Use `background depth` with at least two
+calibrated fitting views for a depth-based candidate. Check any proposed field
+against the original views and the native task and physics reports.
+
+#### Import an existing Atlas field
+
+Use `demo2eval atlas import --help` to bind your saved plan and state, downloaded
+SPZ, and local decoder. For a first Gaussian background, specify a raster
+profile and the static classes it may replace. Run
+`demo2eval atlas audit PLAN STAGED_DIR` on the imported field. Bind the resulting local manifest in
+the case and compare the next native replay against the source recording.
+
+### Save the adoption decision
+
+Copy the measured round's `number` and `scene_sha256` from `run.json`. Save
+the following fields as `workbench/example/review.json` and replace the
+example findings with the evidence from your run.
+
+```json
+{
+  "round_number": 2,
+  "scene_sha256": "<copy the measured scene hash>",
+  "assessment": "The tabletop finish is closer in the overhead and wrist views.",
+  "evidence": "Checked reset and release frames. The native task and physical audits passed.",
+  "priority": "Inspect room coverage in the displaced wrist view.",
+  "remaining_gain": "meaningful",
+  "preference": "candidate"
+}
+```
+
+Use `incumbent` to retain the previous selection and
+`insufficient_evidence` if the comparison is incomplete. For
+`remaining_gain`, use `meaningful`, `marginal` or `unknown`. Record a local
+review when `agents: null`.
+
+```sh
+uv run --no-sync demo2eval --workbench workbench/example refine workbench/example/case.yaml \
+  --output workbench/example/run --review workbench/example/review.json --until-round 2
+```
+
+This saves the decision at the checkpoint. You can also include
+`--review` with the next proposal or tool when you are ready to continue.
+
+## Run a closed-loop policy
+
+Prepare the native runtime, an independently obtained controller runtime, and
+a running XPolicyLab-compatible policy server. [Policy runtime setup](setup.md#optional-asyncsim-controller)
+
+```sh
+cp configs/policy-endpoint.example.yaml workbench/example/policy-endpoint.yaml
+cp configs/async-evaluation.example.yaml workbench/example/async-evaluation.yaml
+# Replace the paths, policy URL, camera names, instruction and rates for your case.
+uv run --no-sync demo2eval evaluate \
+  --scene workbench/example/scene.yaml \
+  --robodojo "$ROBODOJO" --python "$RUNTIME_PYTHON" --robot-asset "$ROBOT_USD" \
+  --policy-config workbench/example/policy-endpoint.yaml \
+  --async-config workbench/example/async-evaluation.yaml \
+  --output workbench/example/eval-async/report.yaml
+```
+
+Set `ROBODOJO`, `RUNTIME_PYTHON` and `ROBOT_USD` to absolute paths. Use the
+reviewed shared scene with its policy task predicate and reset. In the endpoint
+file, map the server's camera aliases to this scene's sensor names. Serve
+joint-position targets in radians and normalized gripper openings in a
+bounded action chunk. Use direct target transport and set the recorded policy
+action rate in the endpoint file. The AsyncSim file sets the separate
+controller tick rate. `algorithm: serial` allows one outstanding plan, with
+physics advancing during inference. Record the actual rates and policy
+checkpoint with your run.
+
+Inspect `report.yaml` for `complete`, `interface_accepted`, the native task
+outcome, and the `timing` audit. The NPZ holds the servo trace and the output
+directory holds controller logs and camera videos. To run the synchronous
+condition, use the same endpoint and reviewed scene, omit `--async-config`,
+and choose a separate output directory. The paper's checkpoints, trial inputs
+and deployment conditions must be obtained separately.
+
+## Export a scene bundle
+
+Bind the reviewed scene, robot USD and deployment clock sources in the
+[bundle example](../configs/bundle.example.yaml). Keep the output outside the
+source robot directory. Use relative robot mesh and texture paths inside the
+robot bundle.
+
+```sh
+cp configs/bundle.example.yaml workbench/example/bundle-source.yaml
+# Fill in the case, resource paths and timing before exporting.
+uv run --no-sync demo2eval bundle create workbench/example/bundle-source.yaml \
+  --output workbench/example/deployment-bundle
+uv run --no-sync demo2eval bundle check workbench/example/deployment-bundle
+```
+
+Use OpenUSD for dependency discovery, or declare the reviewed relative sidecars
+under `robot_dependencies`. The check verifies the packaged resource hashes
+and scene layout.
+
+## Pause, resume, and investigate
+
+Reusing the same case, workbench and output directory resumes the recorded
+study. To request a checkpoint at a specific round, use `--until-round N`
+with the absolute round number. During a running replay, create
+`workbench/example/PAUSE` to request a safe pause after its current work.
+Remove the marker before resuming.
+
+Earlier admitted inputs retain their content hashes. At a checkpoint, you can
+add new candidate assets while retaining the previous bytes. Create a new run
+directory for a changed recording, native configuration, scoring protocol or
+budget. Keep measured replay artifacts read-only.
+
+| Situation | Where to look |
+| --- | --- |
+| The plan cannot read a recording or asset | Check intake, the path alias in `configs/local.yaml`, and the explicit episode and scene bindings. |
+| A queued job has not started | Read the queue reason in the workbench. Check the shared ledger, available GPU memory and remaining allowance. |
+| Replay stops during startup or dynamics | Review the job log, `progress.json` when present, and `replay.yaml`. Start with the first failed preparation or physical readback. |
+| The scene looks wrong with successful physics | Inspect the matched frames by phase and camera. Use calibration overlays, native labels, renderer coverage and the optional depth diagnostics to isolate which asset needs work. |
+| A completed run is missing from the viewer | Add that exact output directory through `demo2eval dashboard RUN_DIR`. Its ledger can live in a different workbench. |
+
+For individual exports and diagnostics, use `demo2eval export-video --help`
+and `demo2eval diagnose --help`.

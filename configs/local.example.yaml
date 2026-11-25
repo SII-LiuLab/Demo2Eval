@@ -1,7 +1,17 @@
 paths:
   python: ${project}/.venv/bin/python
-  isaac_python: /configure/isaac_python
-  codex: /configure/codex
-  robodojo: /configure/robodojo
+  isaac_python: /configure/robodojo-env/bin/python
+  robodojo: /configure/RoboDojo
   robot_asset: /configure/robot_bundle/robot.usd
   tool_root: /configure/local_tools
+  codex: /configure/codex
+  # Uncomment optional paths used by the profiles you enable.
+  # perception_python: /configure/gsplat-env/bin/python
+  # gsplat_source: /configure/gsplat
+  # gsplat_toolkit: /configure/cuda-toolkit-root
+  # gsplat_cache: ${project}/workbench/cache/gsplat
+  # flashworld_python: /configure/flashworld-env/bin/python
+  # flashworld_source: /configure/FlashWorld
+  # flashworld_checkpoint: /configure/weights/model.ckpt
+  # flashworld_hf_home: /configure/huggingface
+  # flashworld_cache: ${project}/workbench/cache/flashworld

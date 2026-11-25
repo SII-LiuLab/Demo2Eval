@@ -1,0 +1,57 @@
+version: rigid-camera-assembly-2
+name: yam-d405-human-assembly-20261026
+parent_link: gripper
+human_assembly: ${project}/workbench/assets/hardware/yam-d405-manual-20261026/sources/assembly-m.stl
+source_units: m
+clipping_range_m: [0.01, 10.0]
+robot_urdf: ${project}/workbench/assets/hardware/yam-d405-manual-20261026/robot/yam.urdf
+robot_usd: ${project}/workbench/assets/hardware/yam-d405-manual-20261026/robot/yam.usd
+parent_to_bracket:
+  position_m:
+  - -0.023748103097081183
+  - 0.025999976077407595
+  - -0.044999831975996496
+  quaternion_xyzw:
+  - 0.0
+  - 0.7071067811865475
+  - 0.0
+  - -0.7071067811865475
+bracket_to_camera_cad:
+  position_m:
+  - -0.03200597461789609
+  - -0.01700000085633358
+  - 0.04668706029109925
+  quaternion_xyzw:
+  - -0.5963678095961072
+  - 0.5963678110522435
+  - 0.37992819805529227
+  - -0.3799281957696158
+camera_cad_to_nominal_color_optical:
+  position_m:
+  - 0.009
+  - 0.0
+  - -0.0038
+  quaternion_xyzw:
+  - 0.0
+  - 0.0
+  - 1.0
+  - 0.0
+optical_residual_rotvec_deg:
+  left:
+  - 0.00759883333581609
+  - -0.12081429830581478
+  - -0.09727040625514755
+  right:
+  - 0.007284387124712845
+  - -0.8707570981982529
+  - 0.8959902136440747
+provenance:
+  kind: estimated
+  source: ${project}/workbench/experiments/yam-d405-manual-20261026/registration.json
+  scope: Solid installation from supplied manual assembly; coordinate recovery is
+    numerical registration, not hardware metrology. Optional optical residuals from
+    source images are bounded1degree per axis. Intrinsics unchanged. Same physical
+    mount applies to both wrists as confirmed by user.
+  physics: Reuse current rigid links, inertia and colliders; no accessory mass assumptions.
+  clipping: 10mm near distance excludes the camera's own simplified front glass. It is
+    a rendering setting, not a change to camera pose, robot geometry or measured range.

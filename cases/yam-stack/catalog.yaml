@@ -1,0 +1,21 @@
+version: object-catalog-1
+episode: REPLACE_WITH_EPISODE_DIRECTORY
+source_sha256:
+  top: REPLACE_WITH_SHA256_OF_TOP_IMAGES_RGB_MP4
+provenance:
+  kind: derived
+  source: REPLACE_WITH_OBSERVATION_REFERENCE
+  note: Annotate the actual RGB source frame for each identity and record occlusion.
+task_objects:
+  - name: block_0
+    semantic_class: block
+    observations:
+      - {sensor: top, frame: 0, visibility: visible}
+  - name: block_1
+    semantic_class: block
+    observations:
+      - {sensor: top, frame: 0, visibility: visible}
+  - name: block_2
+    semantic_class: block
+    observations:
+      - {sensor: top, frame: 0, visibility: visible}
