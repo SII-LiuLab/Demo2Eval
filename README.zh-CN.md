@@ -15,16 +15,11 @@
 
 ## 重建场景
 
-[![瓶子入桶三视角对照，上排真机录制，下排 Isaac Sim 重放](docs/media/bottle-comparison.gif)](docs/media/bottle-comparison.mp4)
+![DROID 甜甜圈三视角同帧对照，从上到下是真机原片、上一版 Atlas 重放和前景修订后的重放](docs/media/atlas-droid-room.jpg)
 
-**瓶子入桶。** 上排是真机原片，下排是 Isaac Sim 重放。左腕、顶部、右腕三路逐帧对齐，
-可以看到重新拟合的瓶身贴图、透明 PET 瓶体和桶的卷边。重放完成了放置任务。
-[观看完整 24 秒对照](docs/media/bottle-comparison.mp4)
-
-![DROID 同一源帧的基线和 Atlas 房间](docs/media/atlas-droid-room.jpg)
-
-**DROID 重建中的 Atlas 背景。** 图中两张画面来自同一外部相机和同一源帧。三路相机的平均 PSNR
-由 12.475 提升到 13.312 dB。两次重放均通过放置任务和物理审计。
+**DROID 甜甜圈搬运。** 三排分别是真机原片、初版 Atlas 重放和当前细化版，均取同一源帧。
+细化版校正了木桌与印刷纸箱的颜色，补齐桌下支架，更新了披萨切片、甜甜圈淋酱、橙盘和两件绿色道具。
+近处的设备台按深度遮住桌下层板。完整原生重放通过了搬运任务与物理检查。
 
 ## 从演示到评估
 

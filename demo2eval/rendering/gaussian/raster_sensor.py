@@ -1,7 +1,8 @@
 """Current-camera gsplat background worker, sharing the bounded sensor transport.
 
-This preserves the reviewed static-context composition, including its limitations:
-native foreground is unchanged; Gaussian clutter has no physical shadow/refraction.
+Static context is the default composition. A recipe can also declare a bounded
+foreground occluder with supported depth. Gaussian clutter supplies no physical
+shadows or refraction.
 """
 
 from __future__ import annotations
@@ -16,9 +17,9 @@ from typing import ClassVar, Literal
 
 import numpy as np
 import yaml
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from demo2eval.domain.contracts import Contract
+from demo2eval.domain.contracts import Contract, Finite, Vec3
 from demo2eval.rendering.gaussian.sensor import (
     DEPTH,
     OfficialSensor,
@@ -26,6 +27,23 @@ from demo2eval.rendering.gaussian.sensor import (
     _send,
     _UnixEndpoint,
 )
+
+
+class RasterOcclusion(Contract):
+    """Admit closer Gaussian radiance from a documented metric region."""
+
+    occluder_bounds_m: tuple[Vec3, Vec3]
+    native_classes: tuple[str, ...] = Field(min_length=1)
+    native_max_z_m: Finite
+    min_alpha: Finite = Field(default=0.9, gt=0, le=1)
+    min_depth_separation_m: Finite = Field(default=0.05, gt=0)
+
+    @model_validator(mode="after")
+    def ordered_bounds(self):
+        lower, upper = self.occluder_bounds_m
+        if any(a >= b for a, b in zip(lower, upper, strict=True)):
+            raise ValueError("raster occluder bounds must be ordered metres")
+        return self
 
 
 class RasterRecipe(Contract):
@@ -42,6 +60,7 @@ class RasterRecipe(Contract):
     world_frame: str
     rasterize_mode: Literal["classic", "antialiased"] = "classic"
     transition_px: int = Field(default=4, ge=0, le=16)
+    foreground_occlusion: RasterOcclusion | None = None
     startup_timeout_s: float = Field(default=180, gt=0, le=600)
     render_timeout_s: float = Field(default=30, gt=0, le=120)
     memory_gib: float = Field(default=12, gt=0)
@@ -50,6 +69,38 @@ class RasterRecipe(Contract):
 
 def read_recipe(path: Path) -> RasterRecipe:
     return RasterRecipe.model_validate(yaml.safe_load(path.read_text()))
+
+
+def depth_occlusion_mask(native_z, receiver, gaussian, to_world, intrinsics, rule):
+    """Check depth order and the near surface's world-space ownership."""
+    depth = np.asarray(gaussian["depth_z_m"])
+    candidate = (
+        receiver
+        & np.isfinite(native_z)
+        & (native_z > 0)
+        & np.isfinite(depth)
+        & (depth > 0)
+        & (gaussian["alpha"] >= rule.min_alpha)
+        & (depth + rule.min_depth_separation_m < native_z)
+    )
+    y, x = np.nonzero(candidate)
+    rays = np.column_stack(
+        (
+            (x - intrinsics[0, 2]) / intrinsics[0, 0],
+            (y - intrinsics[1, 2]) / intrinsics[1, 1],
+            np.ones_like(x),
+        )
+    ) @ to_world[:3, :3].T
+    origin = to_world[:3, 3]
+    near = origin + depth[y, x, None] * rays
+    native_height = origin[2] + native_z[y, x] * rays[:, 2]
+    lower, upper = rule.occluder_bounds_m
+    candidate[y, x] = (
+        (native_height <= rule.native_max_z_m)
+        & np.all(near >= lower, axis=1)
+        & np.all(near <= upper, axis=1)
+    )
+    return candidate
 
 
 def render_inputs(path: Path, background) -> tuple[Path, ...]:
@@ -78,6 +129,10 @@ class RasterSensor(OfficialSensor):
                 "No Gaussian collision, relighting, shadow or refraction fidelity claim.",
             ],
         )
+        if self.recipe.foreground_occlusion:
+            self.report["foreground_occlusion"] = self.recipe.foreground_occlusion.model_dump()
+            self.report["depth"] = "gsplat opacity-weighted camera-Z for scoped foreground occlusion"
+            self.report["limitations"][0] = "Native foreground retained outside declared occlusion."
 
 
 def _renderer(recipe: RasterRecipe):

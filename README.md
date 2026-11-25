@@ -17,20 +17,15 @@ and uses AsyncSim to evaluate policies under deployment timing.
 
 ## Reconstructed scenes
 
-[![Bottles into a bin, with the real robot above the reconstructed replay in three matched views](docs/media/bottle-comparison.gif)](docs/media/bottle-comparison.mp4)
+![Three matching DROID camera views of the real scene, the previous Atlas replay and the renewed foreground](docs/media/atlas-droid-room.jpg)
 
-**Bottles into a bin.** The real demonstration is above the Isaac Sim replay.
-Each column pairs the same left-wrist, overhead or right-wrist frame. The
-reconstruction includes refitted bottle labels, transparent PET and the
-bucket's rolled rim. The replay completed the placement task.
-[Watch the full 24-second comparison](docs/media/bottle-comparison.mp4)
-
-![Baseline and Atlas versions of the same DROID exterior frame](docs/media/atlas-droid-room.jpg)
-
-**Atlas on a DROID reconstruction.** The paired exterior views show the same
-source frame in the baseline and Atlas rooms. Across all three cameras, mean
-PSNR rose from 12.475 to 13.312 dB. Both replays passed placement and the native
-physical audits.
+**DROID donut transfer with Atlas.** The three rows show the recorded scene, the
+initial Atlas replay and the foreground refinement at the same source frame.
+The latest replay includes calibrated tabletop and cardboard colors, a
+textured pizza slice, a source-fitted glaze outline, both table supports,
+a glossy plate and rounded props. The near equipment platform occludes the
+lower shelf by depth. The complete transfer passed the native task and physics
+checks.
 
 ## From demonstration to evaluation
 

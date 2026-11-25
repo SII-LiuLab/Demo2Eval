@@ -293,8 +293,15 @@ class DirectCapture:
         to_world[:3, :3] = Rotation.from_quat(pose[3:]).as_matrix()
         to_world[:3, 3] = pose[:3]
         background = self.scene.render.neural_background
+        audit_root = os.environ.get("DEMO2EVAL_SENSOR_AUDIT_ROOT")
+        scoped = (
+            self.sensor.recipe.foreground_occlusion
+            if background.backend == "isolated-gsplat"
+            else None
+        )
+        use_depth = background.backend != "isolated-gsplat" or audit_root
         native_z = None
-        if background.backend != "isolated-gsplat" or os.environ.get("DEMO2EVAL_SENSOR_AUDIT_ROOT"):
+        if use_depth or scoped:
             native_z = np.asarray(self.depth[cam_id][env_id].get_data(device="cpu"))
             if native_z.shape == (height, width, 1):
                 native_z = native_z[..., 0]
@@ -302,7 +309,7 @@ class DirectCapture:
         labels = np.asarray(semantics["data"])
         if labels.shape != (height, width):
             raise RuntimeError("current semantic pixels differ from SDK camera resolution")
-        if background.backend != "isolated-gsplat" or os.environ.get("DEMO2EVAL_SENSOR_AUDIT_ROOT"):
+        if use_depth:
             ids = [
                 int(identity)
                 for identity, description in semantics["info"]["idToLabels"].items()
@@ -317,6 +324,7 @@ class DirectCapture:
         if background.backend == "isolated-gsplat":
             from demo2eval.rendering.gaussian.composite import background_transition
             from demo2eval.rendering.gaussian.field import blend_static_appearance
+            from demo2eval.rendering.gaussian.raster_sensor import depth_occlusion_mask
 
             static_ids = [
                 int(identity)
@@ -324,13 +332,26 @@ class DirectCapture:
                 if description.get("class") in background.background_classes
             ]
             static = np.isin(labels, static_ids)
+            admitted = static
+            if scoped:
+                receiver_ids = [
+                    int(identity)
+                    for identity, description in semantics["info"]["idToLabels"].items()
+                    if description.get("class") in scoped.native_classes
+                ]
+                occluded = depth_occlusion_mask(
+                    native_z, np.isin(labels, receiver_ids), gaussian, to_world, k, scoped
+                )
+                admitted = static | occluded
             previous = self._transition_cache.get((cam_id, env_id))
-            if previous is not None and np.array_equal(previous[0], static):
+            if previous is not None and np.array_equal(previous[0], admitted):
                 transition = previous[1]
             else:
-                transition = background_transition(static, self.sensor.recipe.transition_px)
-                self._transition_cache[cam_id, env_id] = (static, transition)
-            supported = static & np.isfinite(gaussian["depth_z_m"]) & (gaussian["depth_z_m"] > 0)
+                transition = background_transition(admitted, self.sensor.recipe.transition_px)
+                self._transition_cache[cam_id, env_id] = (admitted, transition)
+            if scoped:
+                transition = np.where(occluded, 1.0, transition)
+            supported = admitted & np.isfinite(gaussian["depth_z_m"]) & (gaussian["depth_z_m"] > 0)
             mixed = blend_static_appearance(
                 rgb.astype(np.float32) / 255,
                 gaussian["rgb"],
@@ -339,18 +360,20 @@ class DirectCapture:
                 transition=transition,
             )
             image = np.uint8(np.rint(np.clip(mixed, 0, 1) * 255))
-            if not np.array_equal(image[~static], rgb[~static]):
-                raise RuntimeError("background raster modified native foreground")
+            if not np.array_equal(image[~admitted], rgb[~admitted]):
+                raise RuntimeError("background raster modified protected native foreground")
             diagnostic = {
                 "static_background_pixels": int(static.sum()),
                 "gaussian_opaque_supported_pixels": int(
                     (supported & (gaussian["alpha"] > 0.9)).sum()
                 ),
-                "native_foreground_preserved_pixels": int((~static).sum()),
+                "native_foreground_preserved_pixels": int((~admitted).sum()),
             }
+            if scoped:
+                diagnostic["native_foreground_occluded_pixels"] = int((occluded & ~static).sum())
         else:
             image, diagnostic = compose(rgb, native_z, foreground, gaussian)
-        if audit_root := os.environ.get("DEMO2EVAL_SENSOR_AUDIT_ROOT"):
+        if audit_root:
             # Keep one current-state depth diagnostic per camera, outside policy observations.
             path = Path(audit_root)
             path.mkdir(parents=True, exist_ok=True)
