@@ -27,6 +27,12 @@ a glossy plate and rounded props. The near equipment platform occludes the
 lower shelf by depth. The complete transfer passed the native task and physics
 checks.
 
+[![Bottles into a bin, with real footage above the Isaac Sim replay in three matched views](docs/media/bottle-comparison.gif)](docs/media/bottle-comparison.mp4)
+
+**Bottles into a bin.** The wrist and overhead views pair the same source
+frames across the recording and replay. The reconstructed bottles use refitted
+labels and transparent PET materials. [Full 24-second comparison](docs/media/bottle-comparison.mp4)
+
 ## From demonstration to evaluation
 
 ### Scene reconstruction
