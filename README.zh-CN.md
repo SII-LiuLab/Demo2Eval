@@ -62,6 +62,8 @@
 
 ## 运行自己的用例
 
+根目录的 `RoboDojo` 子模块固定了原生重放运行时的版本。`AsyncSim` 子模块固定了可选的闭环评估控制端版本。
+
 使用指南从 CPU 接入示例讲到原生重放、评审和续跑。另一条瓶子录制展示了本地 FlashWorld 的背景改进。
 [使用指南](docs/guide.zh-CN.md) · [环境配置](docs/setup.zh-CN.md) ·
 [模型、权重和工具下载清单](docs/setup.zh-CN.md#下载清单与模型权重) ·

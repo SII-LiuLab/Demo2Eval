@@ -74,15 +74,13 @@ through NVIDIA under its software terms. [Isaac Sim 5.1 requirements](https://do
    replay with the native report verifies initialization and physics. The host
    prepares its own RoboDojo snapshot and reads the supplied installation.
 
-Use the following commands to get the validated source revision. Run the fork's
-installer from its directory, then return to the project.
+Initialize the `RoboDojo` submodule at the recorded revision and run the
+installer in its directory.
 
 ```sh
-mkdir -p workbench/tools
-git clone https://github.com/Melatonin-Amos/RoboDojo.git workbench/tools/RoboDojo
-git -C workbench/tools/RoboDojo checkout f19887ead70a12349bd11121c498dbc61cb3965f
-git -C workbench/tools/RoboDojo submodule update --init --recursive
-(cd workbench/tools/RoboDojo && bash scripts/install.sh)
+git submodule update --init RoboDojo
+git -C RoboDojo submodule update --init --recursive
+(cd RoboDojo && bash scripts/install.sh)
 ```
 
 Use the runtime interpreter installed at the previous step.
@@ -101,7 +99,7 @@ resolve on the runtime machine.
 paths:
   python: ${project}/.venv/bin/python
   isaac_python: /path/to/robodojo-environment/bin/python
-  robodojo: ${project}/workbench/tools/RoboDojo
+  robodojo: ${project}/RoboDojo
   robot_asset: /path/to/robot-bundle/robot.usd
 ```
 
@@ -259,20 +257,21 @@ uv pip install --python .venv/bin/python --target workbench/tools/spz-site workb
 
 Closed-loop asynchronous evaluation runs Isaac in the native Python, ManiMux
 in a separate controller Python, and the model in an existing XPolicyLab
-compatible service. Obtain the AsyncSim checkout and its pinned submodules
-from the runtime maintainers. Access to each repository and permission to use
+compatible service. The `AsyncSim` submodule records the controller source.
+Access to each repository and permission to use
 your policy checkpoint are separate requirements. The bridge expects
 `async_runtime`, `async_server`, `async_benchmark` and the `manimux/manimux`
 package tree. Use the controller environment and submodule revisions supplied
 with that checkout. Record their full commits for each study. The manuscript's
 exact runtime snapshot and model assets are separate from this release.
 
-From an authorized AsyncSim checkout that contains the upstream controller
-setup script, point the installer to your native interpreter and choose an
-independent target environment.
+Initialize AsyncSim when you need closed-loop evaluation and have repository
+access. To use an existing authorized checkout, point `ASYNC_SOURCE` to its
+directory. Set the native interpreter and the controller environment separately.
 
 ```sh
-ASYNC_SOURCE=/path/to/AsyncSim
+git submodule update --init AsyncSim
+ASYNC_SOURCE="$PWD/AsyncSim"
 export ROBODOJO_PYTHON=/path/to/robodojo-environment/bin/python
 export RUNNER_VENV=/path/to/asyncsim-controller
 git -C "$ASYNC_SOURCE" submodule update --init --recursive

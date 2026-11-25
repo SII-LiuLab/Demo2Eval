@@ -81,6 +81,9 @@ synchronous reference by 26.2%.
 
 ## Run a study
 
+The root `RoboDojo` submodule pins the native replay runtime. The `AsyncSim`
+submodule pins the optional controller for closed-loop evaluation.
+
 The user guide starts with a CPU intake example and follows a recording through
 native replay, review and checkpointing. A separate bottle run shows local
 FlashWorld background reconstruction. [User guide](docs/guide.md) ·

@@ -1,0 +1,6 @@
+[submodule "AsyncSim"]
+	path = AsyncSim
+	url = https://github.com/SII-LiuLab/AsyncSim.git
+[submodule "RoboDojo"]
+	path = RoboDojo
+	url = https://github.com/Melatonin-Amos/RoboDojo.git

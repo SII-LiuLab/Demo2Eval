@@ -43,17 +43,16 @@ NumPy、SciPy、Pydantic、Pillow、PyYAML、h5py、trimesh、pycollada 和 Open
 RTX 5090 和驱动 580.178.04。Isaac Sim 采用 NVIDIA 软件条款。
 [Isaac Sim 5.1 系统要求](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html)
 
-从项目根目录取得 RoboDojo 参考 fork，检出固定提交并安装 Isaac Sim 5.1.0、Isaac Lab
-及 CUDA 依赖。对应 XPolicyLab 子模块提交为 `34d6135d609d46a10ccb81da24d5ddad0b4c1f7a`。
+在项目根目录初始化 `RoboDojo` 子模块，再安装 Isaac Sim 5.1.0、Isaac Lab 及 CUDA 依赖。
+RoboDojo 固定在 `f19887ead70a12349bd11121c498dbc61cb3965f`，对应的 XPolicyLab 提交为
+`34d6135d609d46a10ccb81da24d5ddad0b4c1f7a`。
 RoboDojo 源码为 MIT，机器人和基准资产按各自的上游条款获取。
 [RoboDojo 上游](https://github.com/RoboDojo-Benchmark/RoboDojo)
 
 ```sh
-mkdir -p workbench/tools
-git clone https://github.com/Melatonin-Amos/RoboDojo.git workbench/tools/RoboDojo
-git -C workbench/tools/RoboDojo checkout f19887ead70a12349bd11121c498dbc61cb3965f
-git -C workbench/tools/RoboDojo submodule update --init --recursive
-(cd workbench/tools/RoboDojo && bash scripts/install.sh)
+git submodule update --init RoboDojo
+git -C RoboDojo submodule update --init --recursive
+(cd RoboDojo && bash scripts/install.sh)
 ```
 
 将 `RUNTIME_PYTHON` 换成上一步安装的解释器绝对路径。原生环境使用 NumPy 1.26 系列。
@@ -71,7 +70,7 @@ cp -n configs/local.example.yaml configs/local.yaml
 paths:
   python: ${project}/.venv/bin/python
   isaac_python: /path/to/robodojo-environment/bin/python
-  robodojo: ${project}/workbench/tools/RoboDojo
+  robodojo: ${project}/RoboDojo
   robot_asset: /path/to/robot-bundle/robot.usd
 ```
 
@@ -206,15 +205,16 @@ uv pip install --python .venv/bin/python --target workbench/tools/spz-site workb
 ## 可选的 AsyncSim 控制端
 
 异步闭环有三个环境。原生 Python 运行 Isaac，独立 Python 运行 ManiMux，已有的
-XPolicyLab 兼容服务加载模型。向维护者取得配套 AsyncSim 和子模块提交。策略权重与访问
+XPolicyLab 兼容服务加载模型。`AsyncSim` 子模块记录控制端源码的版本。策略权重与访问
 条件由对应模型提供方给出。适配器读取 `async_runtime`、`async_server`、
 `async_benchmark` 和 `manimux/manimux`。记录各仓库的提交，供评测复核。
 
-把下面的路径换成已取得的 AsyncSim 检出、RoboDojo 解释器和控制端目标环境，再运行
-随检出提供的安装脚本。
+需要闭环评估且有仓库访问权限时，再初始化 AsyncSim。也可将 `ASYNC_SOURCE` 指向已有的
+授权检出。分别填写 RoboDojo 解释器和控制端环境。
 
 ```sh
-ASYNC_SOURCE=/path/to/AsyncSim
+git submodule update --init AsyncSim
+ASYNC_SOURCE="$PWD/AsyncSim"
 export ROBODOJO_PYTHON=/path/to/robodojo-environment/bin/python
 export RUNNER_VENV=/path/to/asyncsim-controller
 git -C "$ASYNC_SOURCE" submodule update --init --recursive
