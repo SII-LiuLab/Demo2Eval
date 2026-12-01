@@ -596,6 +596,13 @@ def main(argv=None):
                 inputs += resolve_document(args.async_config)[1]
                 inputs += (args.async_config.resolve(),)
                 inputs += source_inputs(settings)
+                if settings.yam_station_profile is not None:
+                    outputs += (
+                        args.output.with_name(f"{args.output.stem}-station-scene.yaml"),
+                        args.output.with_name("policy-actuation.npz"),
+                    )
+                if settings.audit_native_timing and settings.response_timing == "fixed":
+                    outputs += (args.output.with_name("physics-intervals-ns.npy"),)
             if args.layout_check:
                 from demo2eval.reconstruction.layout import LayoutCheck
 

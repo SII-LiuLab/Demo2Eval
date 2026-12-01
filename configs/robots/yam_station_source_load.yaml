@@ -1,0 +1,110 @@
+name: yam-i2rt-source-load
+sdk_revision: 5d47b358bafb30c65e397f2ece506550a0db4594
+update_hz: 150.0
+arm:
+  kp:
+  - 80
+  - 80
+  - 80
+  - 10
+  - 10
+  - 10
+  kd:
+  - 5
+  - 5
+  - 5
+  - 1.5
+  - 1.5
+  - 1.5
+  firmware_velocity_rad_s:
+  - 10
+  - 10
+  - 10
+  - 30
+  - 30
+  - 30
+  firmware_effort_nm:
+  - 28
+  - 28
+  - 28
+  - 10
+  - 10
+  - 10
+  drive_effort_nm:
+  - 28
+  - 28
+  - 28
+  - 10
+  - 10
+  - 10
+  joint_velocity_rad_s: 5.0
+  gravity_scale:
+    left: [1, 1.1, 0.89, 0.9857589090684684, 1, 1]
+    right: [1, 1.1, 1.1, 0.9528392208367595, 1, 1]
+  command_limits_rad:
+  - - -2.76799
+    - 3.20433
+  - - -0.15
+    - 3.81519
+  - - -0.15
+    - 3.81519
+  - - -1.84297
+    - 1.7208
+  - - -1.7208
+    - 1.7208
+  - - -2.2444
+    - 2.2444
+  passive:
+    left_friction_nm:
+    - 0
+    - 0
+    - 1.3
+    - 0
+    - 0
+    - 0
+    right_friction_nm:
+    - 0
+    - 0
+    - 0
+    - 0
+    - 0
+    - 0
+    armature_kg_m2:
+    - 0.032
+    - 0.032
+    - 0.032
+    - 0.0018
+    - 0.0018
+    - 0.0018
+gripper:
+  kp: 20.0
+  kd: 0.5
+  motor_effort_limit_nm: 0.730593607305936
+  finger_velocity_m_s: 0.209
+  left:
+    closed_rad: 6.474593728542004
+    open_rad: 1.2090867475394997
+    hold_torque_nm: 0.09171157078367326
+  right:
+    closed_rad: 6.473830777447198
+    open_rad: 1.2308308537422645
+    hold_torque_nm: 0.08910505836576349
+provenance:
+  sdk: Nominal gains, motor field ranges and factory gravity factors from the pinned
+    i2rt audit.
+  clock: Archived stack demonstration host-send median is 149.85 Hz. This constant
+    is a shared reference, not a measured policy deployment clock.
+  armature: Existing YAM reflected armature from bottles plant, with the shared joint3
+    resistance prior from the stack plant.
+  grip: Preserve the measured calibration endpoints and the source-derived blocked
+    effort proxy from the stack plant. Use its nominal 50 N derived motor-space drive
+    budget as a reference, not measured torque or normal force.
+  joint4: Effective simulation multipliers fitted once by arm from 10 stack/conveyor
+    training recordings per arm. Signed position error uses causal host wire samples
+    at stationary open-gripper periods. Evaluate the held-out split and all tasks,
+    not a task-specific fit. See validation/policy-servo-r5/station-j4-gravity-audit.json.
+  joint3: The archived bidirectional free-motion fit identified 0.89 together with
+    the already retained 1.3 N m passive resistance for the left arm. Grouped
+    held-out torque-proxy MAE was 0.326 N m for joint estimation of resistance
+    and gravity scale, compared with 1.438 N m for resistance alone. Applied to
+    the same left arm on every task. No ground-truth success rate enters the fit.

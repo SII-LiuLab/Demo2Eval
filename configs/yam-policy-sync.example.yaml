@@ -1,0 +1,14 @@
+version: asyncsim-evaluation-1
+source: ${asyncsim_source}
+controller_python: ${controller_python}
+manimux_source: ${manimux_source}
+yam_station_profile: ${project}/configs/robots/yam_station_source_load.yaml
+algorithm: serial
+control_hz: 100
+chunk_steps: 32
+response_timing: synchronous_wait
+inference_only_vision: true
+cache_snapshot_payloads: true
+executor:
+  type: direct
+  motion_limits: null

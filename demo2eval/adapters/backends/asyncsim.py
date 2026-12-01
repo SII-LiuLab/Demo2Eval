@@ -31,10 +31,14 @@ class AsyncEvaluation(Contract):
     version: Literal["asyncsim-evaluation-1"] = "asyncsim-evaluation-1"
     source: Path
     controller_python: Path
+    manimux_source: Path | None = None
     algorithm: Literal["serial", "async", "rtc"] = "serial"
+    response_timing: Literal["fixed", "synchronous_wait"] = "fixed"
     response_delay_frames: Literal[0, 1] = 0
     response_delay_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     camera_delay_frames: Literal[0, 1] = 0
+    camera_delay_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    camera_capture_phase_s: dict[str, float] = Field(default_factory=dict)
     command_delay_frames: Literal[0, 1] = 0
     command_delay_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     control_hz: float = Field(default=100, gt=0, allow_inf_nan=False)
@@ -49,6 +53,8 @@ class AsyncEvaluation(Contract):
     inference_only_vision: bool = False
     preview_interval_s: float = Field(default=0, ge=0, allow_inf_nan=False)
     contact_subjects: tuple[str, ...] = ()
+    yam_station_profile: Path | None = None
+    audit_native_timing: bool = False
     # Validated by ManiMux's existing configuration loader, which owns executor semantics.
     executor: dict = Field(default_factory=lambda: {"type": "direct"})
 
@@ -63,6 +69,15 @@ class AsyncEvaluation(Contract):
             values.pop("response_delay_s", None)
         if self.command_delay_s is None:
             values.pop("command_delay_s", None)
+        for name in ("yam_station_profile", "camera_delay_s", "manimux_source"):
+            if getattr(self, name) is None:
+                values.pop(name, None)
+        if not self.camera_capture_phase_s:
+            values.pop("camera_capture_phase_s", None)
+        if self.response_timing == "fixed":
+            values.pop("response_timing", None)
+        if not self.audit_native_timing:
+            values.pop("audit_native_timing", None)
         return values
 
     @model_validator(mode="after")
@@ -71,17 +86,41 @@ class AsyncEvaluation(Contract):
             raise ValueError("declare response delay in seconds or frames, never both")
         if self.command_delay_s is not None and self.command_delay_frames:
             raise ValueError("declare command delay in seconds or frames, never both")
+        if self.camera_delay_s is not None and self.camera_delay_frames:
+            raise ValueError("declare camera delay in seconds or frames, never both")
         if self.executor.get("type", "direct") not in {"direct", "smooth"}:
             raise ValueError("the AsyncSim bridge supports only Direct and Smooth executors")
         if len(set(self.contact_subjects)) != len(self.contact_subjects):
             raise ValueError("contact subjects must be unique body identities")
+        if self.uses_native_timing and (
+            self.algorithm != "serial" or self.executor.get("type", "direct") != "direct"
+        ):
+            raise ValueError("Paired native timing uses ManiMux Serial with Direct execution")
+        if self.response_timing == "synchronous_wait" and (
+            self.response_seconds(1.0)
+            or self.camera_seconds(1.0)
+            or self.command_seconds(1.0)
+            or self.camera_capture_phase_s
+        ):
+            raise ValueError("Synchronous wait needs zero simulated delay and aligned cameras")
         return self
+
+    @property
+    def uses_native_timing(self) -> bool:
+        return self.audit_native_timing or self.response_timing == "synchronous_wait"
 
     def response_seconds(self, policy_hz: float) -> float:
         return (
             self.response_delay_s
             if self.response_delay_s is not None
             else self.response_delay_frames / policy_hz
+        )
+
+    def camera_seconds(self, policy_hz: float) -> float:
+        return (
+            self.camera_delay_s
+            if self.camera_delay_s is not None
+            else self.camera_delay_frames / policy_hz
         )
 
     def command_seconds(self, policy_hz: float) -> float:
@@ -99,13 +138,19 @@ def read_configuration(path: Path) -> AsyncEvaluation:
 
 def source_inputs(settings: AsyncEvaluation) -> tuple[Path, ...]:
     """Freeze imported runtime code and the defaults merged by ManiMux's loader."""
-    roots = ("async_runtime", "async_server", "async_benchmark", "manimux/manimux")
-    return tuple(
+    roots = [
+        settings.source / path for path in ("async_runtime", "async_server", "async_benchmark")
+    ]
+    roots.append((settings.manimux_source or settings.source / "manimux") / "manimux")
+    runtime_files = tuple(
         path
-        for name in roots
-        for path in (settings.source / name).rglob("*")
+        for directory in roots
+        for path in directory.rglob("*")
         if path.suffix in {".py", ".yaml", ".yml"} and "__pycache__" not in path.parts
     )
+    if settings.yam_station_profile is None:
+        return runtime_files
+    return (*runtime_files, settings.yam_station_profile.resolve(strict=True))
 
 
 def controller_configuration(
@@ -137,9 +182,10 @@ def controller_configuration(
             "delay_buffer_size": 10,
             "initial_delay_policy_steps": None,
         }
-    return {
+    prompt = "task_prompt" if settings.uses_native_timing else "task"
+    config = {
         "run": {
-            "task": endpoint.instruction,
+            prompt: endpoint.instruction,
             "output_dir": str(directory),
             "max_control_steps": int(np.ceil(spec.task.timeout_s * settings.control_hz)) + 1,
             "skip_unplanned_commands": False,
@@ -189,6 +235,13 @@ def controller_configuration(
         "inference": inference,
         "executor": deepcopy(settings.executor),
     }
+    if settings.uses_native_timing:
+        config["robot"]["options"].update(
+            simulation_response_timing=settings.response_timing,
+            simulation_warmup_before_start=True,
+            simulation_max_realtime_factor=.25,
+        )
+    return config
 
 
 def stream_profile(settings, spec, native_names, policy_hz):
@@ -199,8 +252,8 @@ def stream_profile(settings, spec, native_names, policy_hz):
         StreamProfile,
     )
 
-    def stream(rate, frames=0):
-        return StreamProfile(rate, 1000 * frames / policy_hz, 0.0, 0.0, 2, "drop_old")
+    def stream(rate, delay_s=0.):
+        return StreamProfile(rate, 1000 * delay_s, 0.0, 0.0, 2, "drop_old")
 
     return AsyncProfile(
         1,
@@ -211,7 +264,7 @@ def stream_profile(settings, spec, native_names, policy_hz):
         {
             "proprio.canonical_joint_state": stream(settings.control_hz),
             **{
-                f"camera.{name}.rgb": stream(policy_hz, settings.camera_delay_frames)
+                f"camera.{name}.rgb": stream(policy_hz, settings.camera_seconds(policy_hz))
                 for name in native_names
             },
         },
@@ -282,6 +335,7 @@ def audit_timing(
     servo_hz,
     camera_delay_s=0.0,
     command_delay_s=0.0,
+    camera_phases=None,
 ):
     """Check observed cadence and causal packets, separately from task success."""
     metrics = result["asyncsim_metrics"]["runtime"]
@@ -308,7 +362,9 @@ def audit_timing(
     startup_misses = {}
     startup_ready_s = ready[0]["sim_ts"] if ready else 0.0
     camera_delay_valid = True
-    if camera_delay_s:
+    camera_phases = camera_phases or {}
+    first_arrival = camera_delay_s + max(camera_phases.values(), default=0.)
+    if first_arrival:
         startup_misses = ready[0]["startup_stream_misses"] if len(ready) == 1 else {}
         samples = [
             selection
@@ -318,13 +374,16 @@ def audit_timing(
         ]
         camera_delay_valid = bool(
             len(ready) == 1
-            and camera_delay_s <= startup_ready_s + 1e-9
-            and startup_ready_s <= camera_delay_s + 1 / servo_hz + 2 * physics_dt + 1e-9
+            and first_arrival <= startup_ready_s + 1e-9
+            and startup_ready_s <= first_arrival + 1 / servo_hz + 2 * physics_dt + 1e-9
             and samples
             and all(
                 row["capture_ts"] is not None
                 and row["available_ts"] is not None
                 and abs(row["available_ts"] - row["capture_ts"] - camera_delay_s) < 1e-8
+                and (not camera_phases or abs(
+                    row["capture_ts"] - camera_phases[row["stream"]] - row["seq"] / policy_hz
+                ) <= 1e-7)
                 for row in samples
             )
             and all(not n for name, n in startup_misses.items() if name not in cameras)
@@ -340,7 +399,7 @@ def audit_timing(
         and latency["max"] <= command_delay_s + physics_dt + 1e-8
     )
     pending_limit = int(np.ceil(command_delay_s * servo_hz)) + 1
-    first_slot_limit = int(np.ceil(camera_delay_s * servo_hz)) + 1
+    first_slot_limit = int(np.ceil(first_arrival * servo_hz)) + 1
     accepted = bool(
         metrics["ticks"] == physics_steps
         and cameras
@@ -357,7 +416,7 @@ def audit_timing(
         and all(a < b for a, b in zip(slots, slots[1:], strict=False))
         and missed_slots == 0
         and slots[0] <= first_slot_limit
-        and (not camera_delay_s or acks[0]["issued_sim_ts"] >= startup_ready_s - 1e-9)
+        and (not first_arrival or acks[0]["issued_sim_ts"] >= startup_ready_s - 1e-9)
         and slots[-1] >= expected_slots - 1
         and phase_error < physics_dt + 1e-9
         and commands["expired"] == 0
@@ -494,11 +553,19 @@ def bind_preview(environment, binding, path: Path, interval_s: float):
     binding.sensors.on_vision_snapshot = capture
 
 
-def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_resources):
+def evaluate(
+    app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, settings, station, close_resources
+):
     from demo2eval.simulation.audit import PhysicsAudit
     from demo2eval.simulation.policy import LocalPolicyServer, read_policy
+    from demo2eval.simulation.policy_timing import (
+        CameraDelivery,
+        PhysicalStepIntervals,
+        audit_continuous,
+        audit_synchronous,
+        install_capture_phases,
+    )
 
-    settings = read_configuration(Path(os.environ["DEMO2EVAL_ASYNC_CONFIG"]))
     sys.path.insert(0, str(settings.source))
     from async_benchmark.robodojo_runtime import build_robodojo_runtime
     from async_server.robodojo import create_async_robodojo_env
@@ -543,6 +610,8 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
         "diagnostic_read_s": 0.0,
     }
     physics_steps = 0
+    intervals = camera_delivery = None
+    audit_async = settings.audit_native_timing and settings.response_timing == "fixed"
     thread_settings = None
     previous_threads = None
     physics_interface = None
@@ -580,6 +649,8 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
         physics_interface = omni.physx.get_physx_interface()
         previous_override = physics_interface.get_overwrite_gpu_setting()
         environment = create_async_robodojo_env(cfg, app)
+        if station is not None:
+            environment.policy_actuation_profile = station
         if settings.gpu_override is not None and (
             physics_interface.get_overwrite_gpu_setting() != settings.gpu_override
         ):
@@ -649,6 +720,8 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
                     performance["diagnostic_read_s"] += time.monotonic() - trace_started
 
         environment.sim_step = step
+        if audit_async:
+            intervals = PhysicalStepIntervals(environment)
         original_render = environment.obs_manager.render_for_capture
         original_observation = environment.obs_manager.get_obs
 
@@ -687,6 +760,21 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
         environment.close = close
         binding = build_robodojo_runtime(environment, profile)
         bind_native_targets(environment, binding)
+        cameras = dict(zip((s.name for s in spec.sensors), native_names, strict=True))
+        named_phases = {}
+        if settings.camera_capture_phase_s:
+            named_phases = install_capture_phases(
+                binding.runtime, binding.sensors, cameras, settings.camera_capture_phase_s,
+                endpoint.control_hz,
+            )
+        if audit_async:
+            if set(settings.camera_capture_phase_s) != set(cameras) or len(
+                set(named_phases.values())
+            ) < 2:
+                raise ValueError("Audited asynchronous timing needs independent camera phases")
+            camera_delivery = CameraDelivery(
+                binding.runtime, tuple(f"camera.{name}.rgb" for name in native_names)
+            )
         if settings.preview_interval_s:
             bind_preview(
                 environment, binding, output.parent / "preview.npz", settings.preview_interval_s
@@ -744,6 +832,8 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
                 str(settings.source / "manimux"),
                 os.environ.get("DEMO2EVAL_POLICY_LIBRARIES", ""),
             ]
+            if settings.manimux_source is not None:
+                libraries[1:3] = [str(settings.manimux_source), str(settings.source)]
             controller_env = {**os.environ, "PYTHONPATH": os.pathsep.join(libraries)}
             argv = [
                 str(settings.controller_python),
@@ -759,6 +849,8 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
             ]
             if not record_video:
                 argv.append("--no-video")
+            if audit_async:
+                argv.append("--audit-native-timing")
             if limit := os.environ.get("DEMO2EVAL_POLICY_ACTION_LIMIT"):
                 argv.extend(["--steps", limit])
             process = spawn_process(argv, env=controller_env, stdout=log, stderr=log)
@@ -801,8 +893,10 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
                 physics_dt=spec.physics_dt_s,
                 policy_hz=endpoint.control_hz,
                 servo_hz=settings.control_hz,
-                camera_delay_s=settings.camera_delay_frames / endpoint.control_hz,
+                camera_delay_s=settings.camera_seconds(endpoint.control_hz),
                 command_delay_s=settings.command_seconds(endpoint.control_hz),
+                camera_phases={f"camera.{cameras[name]}.rgb": phase
+                               for name, phase in named_phases.items()},
             ),
             "physics_dt_s": spec.physics_dt_s,
             "physics_steps": physics_steps,
@@ -815,7 +909,9 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
             ),
             "response_delay_s": settings.response_seconds(endpoint.control_hz),
             "camera_delay_frames": settings.camera_delay_frames,
-            "camera_delay_s": settings.camera_delay_frames / endpoint.control_hz,
+            "camera_delay_s": settings.camera_seconds(endpoint.control_hz),
+            "camera_capture_phase_s": named_phases,
+            "response_timing": settings.response_timing,
             "command_delay_frames": (
                 settings.command_delay_frames if settings.command_delay_s is None else None
             ),
@@ -921,6 +1017,25 @@ def evaluate(app, cfg, runtime: Path, spec: SceneSpec, output: Path, *, close_re
                 },
                 "trace": "target_joint_position is requested; drive_joint_position is delivered",
             }
+        if station is not None:
+            if environment.policy_actuation is None:
+                raise RuntimeError("Native reset did not activate the YAM station controller")
+            actuation = environment.policy_actuation.save(output)
+            report["policy_actuation"] = actuation
+            report["accepted"] &= actuation["native_verified"] and all(
+                arm["updates"] > 0 and arm["skipped_ticks"] == 0
+                for arm in actuation["arms"].values()
+            )
+        if audit_async:
+            timing_proof = audit_continuous(result, intervals, camera_delivery, spec.physics_dt_s)
+            np.save(output.with_name("physics-intervals-ns.npy"),
+                    np.asarray(intervals.rows, dtype=np.int64).reshape(-1, 2))
+            report["continuous_timing"] = timing_proof
+            report["accepted"] &= timing_proof["passed"]
+        elif settings.response_timing == "synchronous_wait":
+            timing_proof = audit_synchronous(result)
+            report["synchronous_timing"] = timing_proof
+            report["accepted"] &= timing_proof["passed"]
         output.write_text(yaml.safe_dump(report, sort_keys=False))
     finally:
         if profiler is not None and profiler.getstats():
@@ -964,6 +1079,7 @@ def _controller():
     parser.add_argument("--timeout", type=float, required=True)
     parser.add_argument("--steps", type=int)
     parser.add_argument("--no-video", action="store_true")
+    parser.add_argument("--audit-native-timing", action="store_true")
     args = parser.parse_args()
     config = load_config(args.controller)
     args.controller.write_text(
@@ -976,12 +1092,19 @@ def _controller():
         temporary.write_text(json.dumps(value))
         temporary.replace(path)
 
-    result = AsyncSimRuntime(config).run_policy(
+    runtime = AsyncSimRuntime(config)
+    if args.audit_native_timing:
+        from demo2eval.simulation.policy_timing import RequestAudit
+
+        request_audit = RequestAudit(runtime)
+    result = runtime.run_policy(
         max_steps=args.steps,
         timeout_s=args.timeout,
         recording_directory=None if args.no_video else args.output.parent,
         on_progress=progress,
     )
+    if args.audit_native_timing:
+        request_audit.attach(result)
     # Images remain in videos; the compact controller record retains causal timestamps.
     result.pop("packets", None)
     result.pop("command_acks", None)

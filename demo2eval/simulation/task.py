@@ -47,6 +47,8 @@ class Demo2EvalTask(TaskEnv):
         self._neural_background_binding = None
         self.elapsed_s = 0.0
         self.commanded_joint_position = {}
+        self.policy_actuation_profile = None
+        self.policy_actuation = None
         self.episode_active = False
         self.source_arm_targets_post_sdk = False
         self.source_gripper_targets_post_sdk = False
@@ -200,6 +202,7 @@ class Demo2EvalTask(TaskEnv):
 
     def reset(self, seed=None, options=None):
         self.episode_active = False
+        self.policy_actuation = None
         if self.sim is None:
             super().reset(seed=seed or [0] * self.num_envs, options=options)
         else:
@@ -421,8 +424,11 @@ class Demo2EvalTask(TaskEnv):
             self.mechanism_readback = create_mechanisms(self)
         if self.episode_active:
             self.external_motion.step(self.elapsed_s + self.dt)
-            self._apply_gripper_limits()
-            self._apply_compensation()
+            if self.policy_actuation is not None:
+                self.policy_actuation.advance(self.elapsed_s)
+            else:
+                self._apply_gripper_limits()
+                self._apply_compensation()
         super().sim_step(render=render)
         from demo2eval.simulation.progress import advance
 
@@ -586,6 +592,8 @@ class Demo2EvalTask(TaskEnv):
 
     def policy_state(self, env_id: int):
         """Measured source-contract state, without camera rendering."""
+        if self.policy_actuation is not None:
+            return self.policy_actuation.observe(self.spec.task.observation)
         protocol = set(self.spec.task.observation)
         state = {}
         for index, (key, native) in enumerate(
@@ -618,6 +626,10 @@ class Demo2EvalTask(TaskEnv):
         self.evaluator.reset()
         self.elapsed_s = 0.0
         self.episode_active = True
+        if self.policy_actuation_profile is not None:
+            from demo2eval.simulation.yam_actuation import NativeActuation
+
+            self.policy_actuation = NativeActuation(self, *self.policy_actuation_profile)
 
     def observation(self):
         with self.policy_capture_guard():
@@ -638,6 +650,9 @@ class Demo2EvalTask(TaskEnv):
         velocity: dict[str, np.ndarray] | None = None,
     ):
         """Apply declared targets; physics and task checks have independent clocks."""
+        if self.policy_actuation is not None:
+            self.policy_actuation.submit(action, velocity)
+            return
         control = {}
         for index, spec in enumerate(self.spec.robots):
             key = self.robot_manager.robot_key[index]

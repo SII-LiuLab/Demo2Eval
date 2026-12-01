@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from demo2eval.domain.contracts import SceneSpec, read_contract
+from demo2eval.domain.contracts import SceneSpec, read_contract, write_contract
 from demo2eval.runtime.provenance import digest
 from demo2eval.simulation.assets import write_all
 from demo2eval.simulation.registration import register
@@ -67,9 +67,24 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
         raise ValueError(
             "policy evaluation cannot consume a replay-servo scene; select the plant/policy profile"
         )
+    settings = station = None
+    execution_scene = source
+    async_config = os.environ.get("DEMO2EVAL_ASYNC_CONFIG") if mode == "evaluate" else None
+    if async_config:
+        from demo2eval.adapters.backends.asyncsim import read_configuration
+
+        settings = read_configuration(Path(async_config))
+        if settings.yam_station_profile is not None:
+            from demo2eval.adapters.robots.description import describe
+            from demo2eval.adapters.robots.yam_station import bind_profile, read_profile
+
+            station = read_profile(settings.yam_station_profile)
+            spec = bind_profile(spec, station[0], describe)
+            execution_scene = output.with_name(f"{output.stem}-station-scene.yaml")
+            write_contract(execution_scene, spec)
     runtime = Path(os.environ.get("DEMO2EVAL_RUNTIME_ROOT", output.parent / "runtime"))
     os.environ["DEMO2EVAL_RUNTIME_ROOT"] = str(runtime.resolve())
-    os.environ["DEMO2EVAL_SCENE"] = str(source)
+    os.environ["DEMO2EVAL_SCENE"] = str(execution_scene)
     sys.path.insert(0, str(runtime / "XPolicyLab"))
     sys.path.insert(0, str(runtime))
     import importlib.util
@@ -86,10 +101,13 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
 
     name, task = load_task_class(spec.task.name)
     cfg = configuration(runtime, spec)
-    if mode == "evaluate" and os.environ.get("DEMO2EVAL_ASYNC_CONFIG"):
+    if settings is not None:
         from demo2eval.adapters.backends.asyncsim import evaluate
 
-        evaluate(app, cfg, runtime, spec, output, close_resources=_close_resources)
+        evaluate(
+            app, cfg, runtime, spec, output, settings=settings, station=station,
+            close_resources=_close_resources,
+        )
         return
     server = None
     if mode == "evaluate":
