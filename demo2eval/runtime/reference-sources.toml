@@ -1,0 +1,25 @@
+# Reference reconstruction resources. None are needed for replay of prepared assets.
+[flashworld]
+source = "https://github.com/imlixinyang/FlashWorld"
+source_revision = "424db4487de308a39e5137afbe85e7568a96193f"
+repository = "imlixinyang/FlashWorld"
+revision = "6a8e88c6f88678ac098e4c82675f0aee555d6e5d"
+
+[wan]
+repository = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+revision = "b8fff7315c768468a5333511427288870b2e9635"
+
+[da3]
+source = "https://github.com/ByteDance-Seed/Depth-Anything-3"
+repository = "depth-anything/DA3-LARGE"
+revision = "c54c26b16ec04d218e8d584ecf4bce082a9fcc20"
+
+[vggt_omega]
+source = "https://github.com/facebookresearch/vggt-omega"
+source_revision = "39a0cb8af88554f15ddcb5354cd52bde588fa014"
+repository = "facebook/VGGT-Omega"
+revision = "f4fe2040e400351980060e5391e12f00a6c037b2"
+
+[three_dgrut]
+source = "https://github.com/nv-tlabs/3dgrut"
+source_revision = "e6f4552b408af020a96de09ab5757f9b57430aaa"

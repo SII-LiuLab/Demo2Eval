@@ -13,8 +13,9 @@ from scipy.spatial.transform import Rotation
 
 from demo2eval.rendering.gaussian.field import GaussianCloud
 from demo2eval.rendering.gaussian.registration import Sim3, _cameras
+from demo2eval.runtime.config import REFERENCE_SOURCES
 
-SOURCE_COMMIT = "424db4487de308a39e5137afbe85e7568a96193f"
+SOURCE_COMMIT = REFERENCE_SOURCES["flashworld"]["source_revision"]
 
 
 def query_cameras(

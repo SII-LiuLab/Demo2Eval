@@ -1,4 +1,4 @@
-"""CPU-only fitting-data export for official 3DGRUT e6f4552 (3DGUT renderer).
+"""CPU-only fitting-data export for the reference 3DGRUT / 3DGUT renderer.
 
 No inference, image discovery, gauge fitting, resampling or upstream imports occur here.
 Callers supply only fitting RGB; the complete frozen role inventory contains IDs only.
@@ -23,8 +23,9 @@ from demo2eval.domain.protocol import ImageFitPlan
 from demo2eval.rendering.gaussian.field import GaussianCloud
 from demo2eval.rendering.gaussian.ply import TrainedPLY, inspect_ply
 from demo2eval.rendering.gaussian.registration import _array, _cameras
+from demo2eval.runtime.config import REFERENCE_SOURCES
 
-UPSTREAM_COMMIT = "e6f4552b408af020a96de09ab5757f9b57430aaa"
+UPSTREAM_COMMIT = REFERENCE_SOURCES["three_dgrut"]["source_revision"]
 
 
 @dataclass(frozen=True, kw_only=True)

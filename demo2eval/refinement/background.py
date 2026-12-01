@@ -15,7 +15,7 @@ from demo2eval.domain.contracts import Contract, Pose, SceneSpec
 from demo2eval.rendering.gaussian.field import GaussianCloud
 from demo2eval.rendering.gaussian.partition import partition_cloud, workspace_from_scene
 from demo2eval.rendering.gaussian.raster_sensor import RasterSensor, read_recipe
-from demo2eval.runtime.config import resolve_document
+from demo2eval.runtime.config import REFERENCE_SOURCES, resolve_document
 from demo2eval.runtime.jobs import JobSpec, Runner
 from demo2eval.runtime.layout import atomic_json
 from demo2eval.runtime.provenance import digest
@@ -66,7 +66,7 @@ class FlashWorldProfile(Contract):
     checkpoint_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     hf_home: Path
     wan_revision: str = Field(
-        default="b8fff7315c768468a5333511427288870b2e9635", pattern=r"^[0-9a-f]{40}$"
+        default=REFERENCE_SOURCES["wan"]["revision"], pattern=r"^[0-9a-f]{40}$"
     )
     cuda_toolkit: Path
     renderer_cache: Path

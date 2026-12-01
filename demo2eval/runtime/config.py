@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import tomllib
+from importlib.resources import files
 from pathlib import Path
 
 import yaml
@@ -10,6 +12,9 @@ import yaml
 from demo2eval.runtime.provenance import digest
 
 TOKEN = re.compile(r"\$\{([a-z][a-z0-9_]*)\}")
+REFERENCE_SOURCES = tomllib.loads(
+    files("demo2eval.runtime").joinpath("reference-sources.toml").read_text(encoding="utf-8")
+)
 
 
 def resolve_document(
