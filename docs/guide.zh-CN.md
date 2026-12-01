@@ -253,32 +253,48 @@ uv run --no-sync demo2eval --workbench workbench/example refine workbench/exampl
 
 ## 运行闭环策略
 
-准备原生环境、单独取得的 AsyncSim 控制端和已启动的 XPolicyLab 兼容策略服务。
-[控制端安装与访问条件](setup.zh-CN.md#可选的-asyncsim-控制端)
+准备经复核的场景、合法复位和任务判据，再提供兼容的关节策略端点。按[控制端安装说明](setup.zh-CN.md#可选的-asyncsim-控制端)配好三个环境。将 `RUNTIME_PYTHON` 和 `ROBOT_USD` 设为本地绑定中对应的实际路径。
+
+### 选择仿真时钟
+
+| 配置 | 推理与物理 | 相机 |
+| --- | --- | --- |
+| [YAM 同步](../configs/yam-policy-sync.example.yaml) | `synchronous_wait` 等待模型回复时冻结物理。 | 同相采集，配置延迟为零。 |
+| [YAM 异步](../configs/yam-policy-async.example.yaml) | `fixed` 使用声明的响应延迟，推理时 PhysX 继续步进。 | 各路分相采集，独立交付 RGB。 |
+
+两种模式都使用 ManiMux Serial + Direct 和[同一份 YAM 站点配置](../configs/robots/yam_station_source_load.yaml)。Serial 决定何时发出下一个动作块请求，仿真时钟决定等待请求时环境怎么走。直接运行 `evaluate` 可以用 `--fixture-mode probe` 检查另一条原生入口。
+
+### 各跑一个配对回合
+
+复制端点模板，填写 URL、策略动作频率、任务指令和各机位映射。端点按弧度返回绝对关节角，每臂附一个 `[0, 1]` 的夹爪开度。保持 `target_interpolation: direct`。场景两臂的 `left`、`right` 标识和校准后的指轴需匹配站点配置。100 Hz 控制、150 Hz 模拟 SDK、策略动作和场景物理步进各有自己的时钟。
 
 ```sh
-cp configs/policy-endpoint.example.yaml workbench/example/policy-endpoint.yaml
-cp configs/async-evaluation.example.yaml workbench/example/async-evaluation.yaml
-# 按用例替换路径、服务 URL、相机名、指令和频率。
-uv run --no-sync demo2eval evaluate \
-  --scene workbench/example/scene.yaml \
-  --robodojo "$ROBODOJO" --python "$RUNTIME_PYTHON" --robot-asset "$ROBOT_USD" \
-  --policy-config workbench/example/policy-endpoint.yaml \
-  --async-config workbench/example/async-evaluation.yaml \
-  --output workbench/example/eval-async/report.yaml
+cp -n configs/policy-endpoint.example.yaml workbench/example/policy-endpoint.yaml
 ```
 
-将 `ROBODOJO`、`RUNTIME_PYTHON` 和 `ROBOT_USD` 指向本机的绝对路径，
-提供经过复核的共享场景、策略任务判据和复位条件。端点配置把服务端相机名映射到场景中的
-传感器名。服务应返回有长度上限的动作块，关节目标用弧度，夹爪目标用归一化开度。
-端点把传输设为 `direct`，并填写策略动作频率。AsyncSim 文件另填控制端频率。
-`algorithm: serial` 同时只允许一个推理请求，期间物理继续推进。记录本次使用的
-策略检查点与实际频率。
+```sh
+for mode in sync async; do
+  uv run --no-sync demo2eval --workbench workbench/example evaluate \
+    --scene workbench/example/scene.yaml --robodojo "$PWD/RoboDojo" \
+    --python "$RUNTIME_PYTHON" --robot-asset "$ROBOT_USD" \
+    --policy-config workbench/example/policy-endpoint.yaml \
+    --async-config "configs/yam-policy-$mode.example.yaml" \
+    --output "workbench/example/eval-$mode/report.yaml"
+done
+```
 
-查看 `report.yaml` 中的 `complete`、`interface_accepted`、原生任务结果和
-`timing`。旁边的 NPZ 保存伺服轨迹，目录内还有控制端日志与相机视频。同步条件使用
-同一个策略端点与场景，省略 `--async-config` 并另存输出目录。论文中的检查点、试验
-输入和部署条件需要另行取得。
+异步模板里的延迟与三个传感器名用于示范。正式评测时把模板复制到检出目录下，填入实测响应延迟、相机延迟及场景对应的采集相位，再传入本地文件。每项延迟统一用秒或帧数。两种模式配对使用同一端点、资产、复位、布局、种子、判据和控制配置。保存每次实际使用的检查点、软件版本及解析后的配置。
+
+### 查看结果
+
+| 检查项 | 到哪里看 |
+| --- | --- |
+| 评测完成且接口契约成立 | `report.yaml` 的 `complete` 和 `interface_accepted`。再单独查看原生任务是否成功。 |
+| 同步等待冻结了物理 | `synchronous_timing.passed` 和 `frozen_waits` 覆盖每个已交付响应。 |
+| 异步推理时有物理步和独立 RGB | `continuous_timing.passed` 检查相机线程、实际帧时间差及每次已交付推理与物理步的重叠。`physics-intervals-ns.npy` 保存实测步进。 |
+| 两种模式用了同一套底层控制 | 核对解析后的站点配置、`*-station-scene.yaml` 和 `policy-actuation.npz`。后者记录实际反馈和下发驱动目标。 |
+
+闭环入口是 [`adapters/backends/asyncsim.py`](../demo2eval/adapters/backends/asyncsim.py)。[`policy_timing.py`](../demo2eval/simulation/policy_timing.py) 核验时序，[`yam_actuation.py`](../demo2eval/simulation/yam_actuation.py) 执行站点控制。用 `replay --source state-trajectory` 重放时，重放配置用真机已达到的轨迹驱动手臂，检查 PhysX 接触和任务结果。[录制与重放](#预检并重放第一轮)
 
 ## 导出场景包
 

@@ -1,171 +1,132 @@
 # Environment setup
 
-[简体中文](setup.zh-CN.md) · [Downloads and model weights](#downloads-and-model-weights) ·
-[User guide](guide.md) · [Replay gallery](../README.md)
+[简体中文](setup.zh-CN.md) · [User guide](guide.md) · [Downloads and model weights](#downloads-and-model-weights)
 
-Keep the Python host, the simulator, and optional reconstruction models in
-separate environments. Each tool needs a compatible version of its dependencies
-and an explicit local executable in the case or tool profile.
+Run the commands from the Demo2Eval checkout root. Pick the workflow first so each Python environment has only the dependencies it uses.
 
-| Goal | What to install or obtain |
+| I want to… | I need… |
 | --- | --- |
-| Intake, CPU preview, and reading a saved replay | Project `.venv` with Python 3.11, FFmpeg and ffprobe. No model weights. |
-| Native replay and task audits | Project host plus the separate RoboDojo/Isaac Sim Python and a matching robot bundle |
-| Render a prepared Gaussian background | A scene-specific field, a gsplat environment with CUDA for NPZ fields, or the matching Isaac/NuRec runtime for native USDZ |
-| Generate a new Gaussian background locally | [FlashWorld and its weights](#flashworld-and-the-rasterizer) plus a registered gsplat renderer |
-| Prepare masks, depth or camera priors | Choose an offline model only if you need to produce new inputs. Existing evidence can be reused through the same file contracts. |
-| Import or generate with Atlas | SPZ decoder, local plan, and registered renderer for import. A new provider job requires API access and credits. |
-| Evaluate a learned policy | Native runtime, a compatible policy service and its task checkpoint. Add the separate AsyncSim controller for asynchronous evaluation. |
+| Run intake, preview, or the CPU example | Demo2Eval, Python 3.11, `uv`, FFmpeg and ffprobe. |
+| Replay a recording or inspect physics | The project host, RoboDojo with Isaac Sim and Isaac Lab, and the matching robot description and scene assets. |
+| Compare synchronous and asynchronous policy rollouts | The native environment, AsyncSim and ManiMux, and a running compatible policy endpoint. |
+| Render or generate a Gaussian background | A registered field and its renderer, or the [optional tools and weights](#downloads-and-model-weights) needed to produce the field. |
 
 ## Install the project host
 
-The commands below are for Ubuntu 22.04 or 24.04. Run them at the project root.
-If `uv` is already available, start with `uv sync`.
+Install Git, FFmpeg and [uv](https://docs.astral.sh/uv/getting-started/installation/). On Ubuntu, the `ffmpeg` package supplies both `ffmpeg` and `ffprobe`. If you already have a checkout, start at `uv sync`.
 
 ```sh
-sudo apt-get update
-sudo apt-get install git ffmpeg pipx
-pipx install uv==0.12.23
-pipx ensurepath
-```
-
-Start a new shell after updating PATH, then install the locked Python environment.
-
-```sh
+git clone https://github.com/SII-LiuLab/Demo2Eval.git
+cd Demo2Eval
 uv sync --python 3.11 --locked --extra vision
 uv run --no-sync demo2eval doctor
 ```
 
-The `vision` extra supplies OpenCV for RGB scores and depth image I/O. The host
-uses the NumPy, SciPy, Pydantic, Pillow, PyYAML, h5py, trimesh and pycollada
-versions in the lockfile. `doctor` prints entries for `ffmpeg` and `ffprobe`.
-Use the [CPU example](guide.md#run-the-cpu-example) once the host is ready.
-[Other uv install options](https://docs.astral.sh/uv/getting-started/installation/)
+`vision` adds OpenCV for RGB scores and depth-image I/O. Add `--extra dev` for tests. [The CPU example](guide.md#run-the-cpu-example) creates its own inputs and works without GPU, accounts, weights, or submodules. `pyproject.toml` declares host packages and `uv.lock` resolves them.
+
+## Source repositories and versions
+
+| Component | Role in Demo2Eval | Source of the version |
+| --- | --- | --- |
+| [RoboDojo fork](https://github.com/Melatonin-Amos/RoboDojo) | Native task environment, robot state and PhysX. Demo2Eval uses its reset, observation timing and device interfaces. | The root `RoboDojo` Git link. This maintenance fork carries interfaces used by Demo2Eval. [Benchmark upstream](https://github.com/RoboDojo-Benchmark/RoboDojo) |
+| [AsyncSim](https://github.com/SII-LiuLab/AsyncSim) | Simulation clock, sensor streams and command transport. | The root `AsyncSim` Git link to a revision on `yiyang`. Demo2Eval uses its own top-level RoboDojo and ManiMux pins. |
+| [ManiMux fork](https://github.com/Melatonin-Amos/manimux) | Inference scheduling, action chunks and the Direct executor. | The root `ManiMux` Git link to a revision on `asyncsim-yiyang`. Demo2Eval adds the paired clock support when it prepares the controller. [ManiMux upstream](https://github.com/SII-LiuLab/manimux) |
+| [Isaac Lab fork](https://github.com/yuechen0614/IsaacLab) and [CuRobo fork](https://github.com/yuechen0614/curobo) | Native RoboDojo environment and robot/planner support. | `RoboDojo/third_party` Git links and the native installer. |
+| [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) | RoboDojo imports its transport code at native startup. Running a model server adds the corresponding model environment and weights. | The native path uses `RoboDojo/XPolicyLab`. ManiMux records a separate model-serving checkout. See [policy services](#policy-servers-and-checkpoints). |
+
+Git records exact source revisions for each Demo2Eval checkout. Run `git submodule status --recursive` for the revisions in use. Initialize the documented paths with `--checkout`. `--remote` follows moving branches and changes the experiment. Access to a private source repository must be granted by its maintainer before Git can fetch it. Package versions and third-party licenses come from each project's own files.
 
 ## Native runtime
 
-The validated native path uses Python 3.11 and Isaac Sim 5.1.0 on Ubuntu with RTX
-graphics. NVIDIA lists the supported operating systems and driver minimums for
-that release. Plan for at least 32 GB RAM and 16 GB VRAM, with space for
-simulator caches and captures. Use `nvidia-smi` to read the GPU and driver details.
-The reference run used an RTX 5090 and driver 580.178.04. Isaac Sim is available
-through NVIDIA under its software terms. [Isaac Sim 5.1 requirements](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html)
+The validated stack uses Ubuntu, Python 3.11, Isaac Sim 5.1.0 and NumPy 1.26. The RoboDojo installer pins the PyTorch 2.7 CUDA 12.8 family and installs the checked-out Isaac Lab and CuRobo. Use an RTX GPU and check NVIDIA's driver, memory and OS requirements before setup. [Isaac Sim 5.1 requirements and terms](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html)
 
-1. Obtain the [RoboDojo fork](https://github.com/Melatonin-Amos/RoboDojo) at
-   `f19887ead70a12349bd11121c498dbc61cb3965f` with its XPolicyLab submodule at
-   `34d6135d609d46a10ccb81da24d5ddad0b4c1f7a`. The baseline uses the native fork
-   contracts for reset, state reads, per-actor devices and policy clocks. Use its
-   `scripts/install.sh` for the Python 3.11 RoboDojo environment, Isaac Sim,
-   Isaac Lab and CUDA dependencies. The benchmark's code is MIT licensed.
-   Obtain its robot/benchmark assets independently where their use is permitted.
-   [RoboDojo upstream](https://github.com/RoboDojo-Benchmark/RoboDojo)
-2. Install demo2eval into the separate runtime Python. Set `RUNTIME_PYTHON` to
-   the absolute path of the RoboDojo environment's Python. Use the NumPy 1.26
-   series for the native runtime.
-3. In `configs/local.yaml` set `isaac_python`, `robodojo` and `robot_asset` to the
-   real local paths. Bind the actual robot bundle. For YAM use the vendor's
-   [i2rt models](https://github.com/i2rt-robotics/i2rt) from the hardware revision
-   used by the recording, and compile/inspect through
-   `demo2eval robot-source` and the native asset tool. Treat meshes and drivers
-   under their upstream terms. DROID or other robots need a matching URDF/USD
-   description and calibrated transmission. Exported USD references must resolve.
-4. Run `demo2eval doctor --tools configs/tools.yaml` for dependency readiness and
-   `refine --check` for data and exact case configuration. A completed actual
-   replay with the native report verifies initialization and physics. The host
-   prepares its own RoboDojo snapshot and reads the supplied installation.
-
-Initialize the `RoboDojo` submodule at the recorded revision and run the
-installer in its directory.
+Install CMake and a C++ toolchain (`cmake` and `build-essential` on Ubuntu). The following uses an existing Conda installation. Run `conda create` once and reuse the environment on later runs. Install the recorded native submodules before invoking the `isaacsim` stage. The full RoboDojo installer has a submodule-update stage that follows remote heads.
 
 ```sh
-git submodule update --init RoboDojo
-git -C RoboDojo submodule update --init --recursive
-(cd RoboDojo && bash scripts/install.sh)
-```
-
-Use the runtime interpreter installed at the previous step.
-
-```sh
-RUNTIME_PYTHON=/path/to/robodojo-environment/bin/python
-"$RUNTIME_PYTHON" -m pip install -e .
+git submodule update --init --checkout RoboDojo
+git -C RoboDojo submodule update --init --checkout third_party/IsaacLab third_party/curobo XPolicyLab
+conda create --name RoboDojo python=3.11 pip
+conda run -n RoboDojo python -m pip install -r RoboDojo/scripts/requirements.txt
+(cd RoboDojo && bash scripts/install.sh --from isaacsim)
+RUNTIME_PYTHON="$(conda run -n RoboDojo python -c 'import sys; print(sys.executable)')"
+"$RUNTIME_PYTHON" -m pip install -e '.[policy-client]'
 cp -n configs/local.example.yaml configs/local.yaml
 ```
 
-Fill in the three native aliases in `configs/local.yaml`. Paths in a checkout
-can use `${project}` for its root. The robot file and any USD references need to
-resolve on the runtime machine.
+This checks out XPolicyLab's transport sources for use by the native runtime. Model-specific submodules and checkpoints are needed only for the policy service you choose. In `configs/local.yaml`, set `isaac_python` to the resolved interpreter and `robot_asset` to the actual robot USD. The template points `robodojo` at the checkout via `${project}`. `configs/local.yaml` is ignored by Git. RoboDojo benchmark assets, robot meshes and recordings have their own terms and paths. Follow the [native case preflight](guide.md#check-the-bindings-and-replay-the-seed) before starting a replay.
 
-```yaml
-paths:
-  python: ${project}/.venv/bin/python
-  isaac_python: /path/to/robodojo-environment/bin/python
-  robodojo: ${project}/RoboDojo
-  robot_asset: /path/to/robot-bundle/robot.usd
-```
-
-Retain existing aliases for other capabilities. The probe
-`uv run --no-sync demo2eval doctor --tools configs/tools.yaml` lists which
-declared capabilities are available. Configure the optional aliases needed
-for your case. Use the case preflight in the [user guide](guide.md#check-the-bindings-and-replay-the-seed)
-to verify bindings for a particular recording.
-
-To author a fresh YAM robot bundle, set `YAM_MODELS` to the original i2rt model
-directory. Compile the URDF and validate the resulting USD with the native case.
+For YAM, obtain the matching [i2rt robot model](https://github.com/i2rt-robotics/i2rt). Set `YAM_MODELS` to its model directory, compile the URDF and verify the USD and sidecars. Simulated YAM control comes from Demo2Eval's [station profile](../configs/robots/yam_station_source_load.yaml).
 
 ```sh
+mkdir -p workbench/example/robot
 uv run --no-sync demo2eval robot-source "$YAM_MODELS" workbench/example/robot/yam.urdf
-"$RUNTIME_PYTHON" -m demo2eval.simulation.worker robot --source workbench/example/robot/yam.urdf --output workbench/example/robot/yam.usd
+"$RUNTIME_PYTHON" -m demo2eval.simulation.worker robot \
+  --source workbench/example/robot/yam.urdf --output workbench/example/robot/yam.usd
 ```
+
+## Optional AsyncSim controller
+
+Both paired conditions use AsyncSim and the same ManiMux controller. The AsyncSim checkout requires repository access. Fetch the two top-level pins, then prepare a local ManiMux copy with Demo2Eval's [clock compatibility patch](../patches/manimux-paired-clocks.patch). The patch adds synchronous waiting and timing receipts to the existing runtime. The preparation script writes its output under the ignored `workbench/` directory. See the [closed-loop walkthrough](guide.md#run-a-closed-loop-policy) for the paired configs and timing checks.
+
+```sh
+git submodule update --init --checkout AsyncSim ManiMux
+uv run --no-sync python scripts/prepare_manimux.py
+uv sync --project workbench/dependencies/manimux --python 3.11 --locked --extra xpolicylab
+cp -n configs/local.example.yaml configs/local.yaml
+```
+
+Enable `asyncsim_source`, `manimux_source` and `controller_python` in `configs/local.yaml`. Point `manimux_source` and `controller_python` at the prepared copy and its Python. After updating the source pin or patch, prepare a fresh directory. You can set the same aliases to an existing compatible controller for archived experiments. Model servers manage their own source and weights. The controller's `xpolicylab` extra supplies the WebSocket codec.
+
+```sh
+uv run --no-sync demo2eval doctor --async-config configs/yam-policy-sync.example.yaml
+```
+
+`doctor` checks imports in the selected controller Python. For a complete check, run one trial per mode and read the timing reports. The native Python owns Isaac and serves AsyncSim, the controller Python runs ManiMux, and the endpoint loads weights in its own environment. The `policy-client` extra supports the `websockets` 12.x version used by RoboDojo's native installer. ManiMux uses the transport version in its own lockfile. Keep the controller environment isolated from Isaac.
+
+The prepared controller includes CPU tests for transport, scheduling and the synchronous wait. They use a local WebSocket and synthetic inputs.
+
+```sh
+uv run --project workbench/dependencies/manimux --no-sync python -m pytest -q \
+  workbench/dependencies/manimux/tests/unit/test_asyncsim_runtime.py
+```
+
+## Policy servers and checkpoints
+
+| Route | Get and verify |
+| --- | --- |
+| Compatible joint endpoint | Run a service that speaks the XPolicyLab WebSocket protocol and returns chunks of absolute joint angles and normalized gripper openings. Configure its URL, action rate, camera aliases and instruction in the [endpoint template](../configs/policy-endpoint.example.yaml). |
+| YAM π0.5 or XR1 benchmark | Obtain the specific task checkpoint, model-server revision, camera preprocessing and normalization from the experiment provider. For π0.5, use the matching tokenizer and OpenPI/JAX environment. The [public OpenPI checkpoints](https://github.com/Physical-Intelligence/openpi#model-checkpoints) include separate base and DROID models. [ManiMux model recipes](https://github.com/SII-LiuLab/manimux#feature-matrix) |
+| RoboDojo / OpenWAM | Follow the matching model-server recipe. Model code, checkpoint and trial inputs have independent versions. [OpenWAM releases](https://github.com/OpenWAM-Official/OpenWAM) |
+
+RoboDojo's `XPolicyLab` Git link follows its [upstream project](https://github.com/XPolicyLab/XPolicyLab). The ManiMux integration records the [batch-serving fork](https://github.com/2306nian/XPolicyLab) for its recipes. [StarVLA](https://github.com/GuHaomingcs/starVLA) and [PRM-as-a-Judge](https://github.com/YuyangLiu2003/PRM-as-a-Judge) are other ManiMux submodules for their own workflows. Initialize the model submodule your service uses. If using the optional `pi05-yam` tool, bind the runtime, checkpoint, normalizer and tokenizer listed in the [native tool catalog](../configs/tools.native.yaml).
+
+To repeat the reported YAM trials, obtain the scene and its Gaussian, foreground and robot assets, task predicate, reset and layout inputs, checkpoint and measured delays. The CPU example and native smoke fixture exercise the software independently of those study inputs.
 
 ## FlashWorld and the rasterizer
 
-Use the [FlashWorld upstream commit](https://github.com/imlixinyang/FlashWorld/tree/424db4487de308a39e5137afbe85e7568a96193f)
-`424db4487de308a39e5137afbe85e7568a96193f` and its requirements. Install in a
-dedicated Python environment, with a PyTorch/CUDA combination that supports the
-host GPU. Use CUDA 12.8 or compatible for RTX 5090. The observed local loader
-used PyTorch 2.10.0 and CUDA 12.8. For the standard author loader allow at least
-64 GB of host RAM and 30 GB of GPU headroom for offloaded inference. Actual
-memory depends on the loader and resolution. Use the model environment for
-`flashworld_python` and use either the same environment or another compatible
-one for `perception_python`. Install the main project's dependencies in the
-tool environment and provide Ninja and a CUDA toolkit with `bin/nvcc`.
+Generation uses [FlashWorld](https://github.com/imlixinyang/FlashWorld), its checkpoint and the Wan 2.2 TI2V-5B Diffusers snapshot. Source and weight revisions are in [the reference manifest](../demo2eval/runtime/reference-sources.toml). Set up FlashWorld in its own Python environment with the upstream requirements and a GPU-compatible PyTorch/CUDA stack. The recorded run used PyTorch 2.10 and CUDA 12.8. Allow about 64 GB RAM and 30 GB GPU headroom for the reference offloaded loader. The source and Wan model use Apache-2.0. The FlashWorld checkpoint uses CC BY-NC-SA 4.0.
 
-- Install [gsplat](https://github.com/nerfstudio-project/gsplat/tree/32f2a54d21c7ecb135320bb02b136b7407ae5712)
-  at `32f2a54d21c7ecb135320bb02b136b7407ae5712`. It rasterizes the static
-  Gaussian field. Set `gsplat_source` to the source checkout, `gsplat_toolkit`
-  to the CUDA toolkit, and `gsplat_cache` to a writable local extension cache.
-  gsplat uses Apache-2.0. A matched native image or `background audit` verifies
-  the installed renderer. Allow extra time for the first kernel build.
-The FlashWorld loader reads the Wan 2.2 TI2V-5B Diffusers transformer,
-text encoder, tokenizer, VAE and scheduler before applying the FlashWorld
-checkpoint. Download both for local generation. Rendering a prepared field
-uses its registered renderer. The FlashWorld code and Wan snapshot use
-Apache-2.0. The FlashWorld checkpoint uses CC BY-NC-SA 4.0.
-[FlashWorld weights](https://huggingface.co/imlixinyang/FlashWorld) ·
-[Wan snapshot](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers/tree/b8fff7315c768468a5333511427288870b2e9635) ·
-[Pinned loader](https://github.com/imlixinyang/FlashWorld/blob/424db4487de308a39e5137afbe85e7568a96193f/app.py#L139-L170)
+Install [gsplat](https://github.com/nerfstudio-project/gsplat) at the version in [the renderer recipe](../configs/rendering/gsplat.yaml), with compatible PyTorch, CUDA Toolkit including NVCC, and Ninja. Use `perception_python`, `gsplat_source`, `gsplat_toolkit` and a writable `gsplat_cache`. A prepared field needs its registered renderer and scene bindings.
 
-Install the Hugging Face CLI if needed and download the pinned resources.
-Plan for tens of GB on disk.
+Install the Hugging Face CLI if needed. Keep the snapshots in the local workbench. The `ref` helper reads the release data used by the application.
 
 ```sh
 uv tool install huggingface_hub
+ref() {
+  uv run --no-sync python -c 'import sys; from demo2eval.runtime.config import REFERENCE_SOURCES as refs; print(refs[sys.argv[1]][sys.argv[2]])' "$@"
+}
 export HF_HOME="$PWD/workbench/tools/huggingface"
-hf download imlixinyang/FlashWorld model.ckpt --revision 6a8e88c6f88678ac098e4c82675f0aee555d6e5d --local-dir workbench/tools/flashworld-weights
-wan_revision=b8fff7315c768468a5333511427288870b2e9635
-hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --revision "$wan_revision"
-wan_ref="$HF_HOME/hub/models--Wan-AI--Wan2.2-TI2V-5B-Diffusers/refs"
+hf download "$(ref flashworld repository)" model.ckpt \
+  --revision "$(ref flashworld revision)" --local-dir workbench/tools/flashworld-weights
+wan_revision="$(ref wan revision)"
+wan_repo="$(ref wan repository)"
+hf download "$wan_repo" --revision "$wan_revision"
+wan_ref="$HF_HOME/hub/models--${wan_repo//\//--}/refs"
 mkdir -p "$wan_ref"
-printf '%s' "$wan_revision" > "$wan_ref/main"
-sha256sum workbench/tools/flashworld-weights/model.ckpt
+printf '%s\n' "$wan_revision" > "$wan_ref/main"
 ```
 
-Set `flashworld_source`, `flashworld_checkpoint`, `flashworld_hf_home`,
-`flashworld_cache` and the Python paths in your ignored local config. The example
-profile records the expected checkpoint hash. `background flashworld` verifies
-the checkout and checkpoint, generates with the local cache and writes a
-generation receipt. Verify metric registration and held views as described in
-the [background workflow](guide.md#try-a-background).
+For the shell block use Bash. Check out the manifest's `flashworld.source_revision`. Bind the source, Python interpreter, checkpoint and cache using the [FlashWorld profile](../configs/reconstruction/flashworld.example.yaml). Compare generated fields on held-out views with the [background workflow](guide.md#try-a-background).
 
 ## Downloads and model weights
 
@@ -183,8 +144,8 @@ page and run `hf auth login` locally. [Hugging Face CLI](https://huggingface.co/
 | --- | --- | --- |
 | **FlashWorld**, local Gaussian generation | Download `model.ckpt` (CC BY-NC-SA 4.0) and its pinned Wan 2.2 TI2V-5B Diffusers base (Apache-2.0) together. | [FlashWorld setup](#flashworld-and-the-rasterizer) gives the versions, paths and verification steps for both. |
 | **SAM 3**, offline foreground, table and object masks | Original Meta SAM 3 with `facebook/sam3` → `sam3.pt` (~3.45 GB). Request access, accept the SAM License and sign in to download. The upstream setup uses Python 3.12+, PyTorch 2.7+ and CUDA 12.6+. [Setup](https://github.com/facebookresearch/sam3#installation) · [Weights](https://huggingface.co/facebook/sam3/tree/main) · [License](https://huggingface.co/facebook/sam3/blob/main/LICENSE) | Run SAM in its own environment and export reviewed masks at the source resolution. Set `visual_evidence.masks` and `regions` for regional scores. For a room packet, derive a static keep mask from the reviewed masks and inspect boundaries and occlusions. [Export format](#use-offline-masks-and-geometry) |
-| **Depth Anything 3 (DA3) Large**, offline pose-conditioned depth and joint camera/depth priors | The archived bottle input used `depth-anything/DA3-LARGE`, revision `c54c26b16ec0`. Fetch `model.safetensors` and `config.json` (~1.64 GB). The code uses Apache-2.0 and these weights use CC BY-NC 4.0. [Setup](https://github.com/ByteDance-Seed/Depth-Anything-3) · [Pinned weights](https://huggingface.co/depth-anything/DA3-LARGE/tree/c54c26b16ec04d218e8d584ecf4bce082a9fcc20) | Export registered camera-Z depth and set `fit_views[].depth_npy` and `depth_basis`. Preserve input poses, confidence and scale provenance. Inspect `background depth`, then `background audit` on displaced source views. |
-| **VGGT-Ω 1B/512**, offline multiview camera and depth candidate | Meta source at `39a0cb8af885` and `vggt_omega_1b_512.pt` (~4.58 GB) at `f4fe2040e400`. The weights are gated under the FAIR Noncommercial Research License. [Pinned source](https://github.com/facebookresearch/vggt-omega/tree/39a0cb8af88554f15ddcb5354cd52bde588fa014) · [Weights and access](https://huggingface.co/facebook/VGGT-Omega/tree/main) · [License](https://huggingface.co/facebook/VGGT-Omega/blob/main/LICENSE.txt) | Export poses, intrinsics, depths and confidence from the upstream runner. Align them to the scene's metric frame and pass only registered exports to the same camera/depth interface. Check held-view reprojection and depth before replay. |
+| **Depth Anything 3 (DA3) Large**, offline pose-conditioned depth and joint camera/depth priors | The archived bottle input used `depth-anything/DA3-LARGE` at the revision in the [reference manifest](../demo2eval/runtime/reference-sources.toml). Fetch `model.safetensors` and `config.json` (~1.64 GB). The code uses Apache-2.0 and these weights use CC BY-NC 4.0. [Setup](https://github.com/ByteDance-Seed/Depth-Anything-3) · [Weight repository](https://huggingface.co/depth-anything/DA3-LARGE) | Export registered camera-Z depth and set `fit_views[].depth_npy` and `depth_basis`. Preserve input poses, confidence and scale provenance. Inspect `background depth`, then `background audit` on displaced source views. |
+| **VGGT-Ω 1B/512**, offline multiview camera and depth candidate | Meta code and `vggt_omega_1b_512.pt` (~4.58 GB), at the revisions listed in the [reference manifest](../demo2eval/runtime/reference-sources.toml). The weights are gated under the FAIR Noncommercial Research License. [Pinned source](https://github.com/facebookresearch/vggt-omega) · [Weights and access](https://huggingface.co/facebook/VGGT-Omega/tree/main) · [License](https://huggingface.co/facebook/VGGT-Omega/blob/main/LICENSE.txt) | Export poses, intrinsics, depths and confidence from the upstream runner. Align them to the scene's metric frame and pass only registered exports to the same camera/depth interface. Check held-view reprojection and depth before replay. |
 | **LPIPS AlexNet v0.1**, optional perceptual scoring | Download both torchvision `alexnet-owt-7be5be79.pth` (ImageNet `IMAGENET1K_V1`) and the official LPIPS v0.1 linear `alex.pth`. Follow the respective publisher terms. [AlexNet weights](https://download.pytorch.org/models/alexnet-owt-7be5be79.pth) · [LPIPS linear weights](https://github.com/richzhang/PerceptualSimilarity/blob/master/lpips/weights/v0.1/alex.pth) · [LPIPS license](https://github.com/richzhang/PerceptualSimilarity/blob/master/LICENSE) | Set `visual_evidence.executable` to an environment with compatible `torch`, `torchvision` and `lpips`. Set `lpips_weights: [ALEXNET_PATH, LPIPS_ALEX_PATH]` in that order. Check `visual.yaml` for the weight paths under `perceptual` and numeric per-view LPIPS. |
 
 ### Use offline masks and geometry
@@ -196,11 +157,11 @@ depth and camera calibration files.
 
 ```sh
 hf download facebook/sam3 sam3.pt --local-dir workbench/models/sam3
-hf download depth-anything/DA3-LARGE model.safetensors config.json \
-  --revision c54c26b16ec04d218e8d584ecf4bce082a9fcc20 \
+hf download "$(ref da3 repository)" model.safetensors config.json \
+  --revision "$(ref da3 revision)" \
   --local-dir workbench/models/da3-large
-hf download facebook/VGGT-Omega vggt_omega_1b_512.pt \
-  --revision f4fe2040e400351980060e5391e12f00a6c037b2 \
+hf download "$(ref vggt_omega repository)" vggt_omega_1b_512.pt \
+  --revision "$(ref vggt_omega revision)" \
   --local-dir workbench/models/vggt-omega-512
 ```
 
@@ -228,67 +189,20 @@ hf download facebook/VGGT-Omega vggt_omega_1b_512.pt \
 | --- | --- | --- |
 | **Blender**, optional procedural shells and GLB material preparation | Blender **5.2.2 LTS** is the reference release. Install the Linux build or use a compatible 5.2 LTS patch. GNU GPL, software only. [Blender 5.2 downloads](https://www.blender.org/releases/5-2/) · [License](https://www.blender.org/about/license/) | Set `blender` in the tool profile to the binary, or bind `paths.blender` and reference that alias. Use `operation: blender-shell` with a declared box asset and local texture. Check `blender.log`, the exported GLB material and the output mesh in metres. |
 | **Gmsh**, STEP conversion | Install `gmsh==4.14.1` and NumPy in the CAD Python environment. GPL-2.0-or-later with upstream exceptions. [Gmsh downloads and licensing](https://gmsh.info/) | `step-cad` in [the tool catalog](../configs/tools.native.yaml) expects `tool_root/cad/.venv/bin/python`. Check the capability with `doctor --tools`, then inspect the metric bounds produced by `asset step`. |
-| **OpenUSD**, USD dependency discovery and mesh export | Use compatible `pxr` bindings. The tested mesh adapter used Isaac-compatible `usd-libs-1.0.1-69cbf6ad`. Follow the OpenUSD software terms. [OpenUSD](https://openusd.org/) | Bind `usd_libraries` and `python_library` for `usd-mesh`. Check the probe, inspect export units and use `bundle check` for packaged dependencies. A reviewed explicit dependency list also works for a bundle. [Export setup](guide.md#export-a-scene-bundle) |
+| **OpenUSD**, USD dependency discovery and mesh export | Use compatible `pxr` bindings. With Isaac, use its matching USD libraries. Follow the OpenUSD software terms. [OpenUSD](https://openusd.org/) | Bind `usd_libraries` and `python_library` for `usd-mesh`. Check the probe, inspect export units and use `bundle check` for packaged dependencies. A reviewed explicit dependency list also works for a bundle. [Export setup](guide.md#export-a-scene-bundle) |
 | **NVIDIA Warp**, optional GPU geometry queries | Install matching `warp-lang` (archived geometry profiles used 1.11.0) into the selected CUDA-compatible environment. Apache-2.0, software only. [Installation](https://github.com/NVIDIA/warp/blob/main/docs/user_guide/installation.rst) | Use `backend: warp` in a contact experiment or `--rasterizer warp` for camera-fit diagnostics. Verify the resulting mesh-distance or held-view report. The default geometry query uses the CPU. |
-| **gsplat**, registered Gaussian rendering | Use commit `32f2a54d21c7` (Apache-2.0) with compatible PyTorch, CUDA toolkit/NVCC and Ninja. [Pinned checkout](https://github.com/nerfstudio-project/gsplat/tree/32f2a54d21c7ecb135320bb02b136b7407ae5712) | Bind `perception_python`, `gsplat_source`, `gsplat_toolkit` and `gsplat_cache`. First use builds the CUDA extension. Confirm `background audit` renders the expected views. |
-| **3DGRUT / 3DGUT and Isaac NuRec**, scene-specific Gaussian fitting and native USDZ playback | The optional offline fitter uses 3DGRUT at `e6f4552b408a` (Apache-2.0). A native replay takes a scene-specific fitted USDZ and the Isaac 5.1 NuRec runtime. [Pinned fitter](https://github.com/nv-tlabs/3dgrut/tree/e6f4552b408af020a96de09ab5757f9b57430aaa) · [Isaac NuRec](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/assets/usd_assets_nurec.html) | Retain the fitting manifest and metric registration. Bind the USDZ hash and world frame in `render.neural_background`. For the isolated official renderer use its registered PLY recipe. Check native rendering, camera layout and the replay audit. |
-| **World Labs Atlas and Niantic SPZ**, import of prepared fields | Use SPZ v3.0.0 Python bindings at `5bf2945de1a0` (MIT) and your saved SPZ and plan. [SPZ v3.0.0](https://github.com/nianticlabs/spz/tree/v3.0.0) | Use `--spz-site` for the decoder. Confirm plan, imported field and displaced-view audit. [Local Atlas import](guide.md#import-an-existing-atlas-field) |
+| **gsplat**, registered Gaussian rendering | Use the [renderer recipe](../configs/rendering/gsplat.yaml) version (Apache-2.0) with compatible PyTorch, CUDA toolkit/NVCC and Ninja. [Source](https://github.com/nerfstudio-project/gsplat) | Bind `perception_python`, `gsplat_source`, `gsplat_toolkit` and `gsplat_cache`. First use builds the CUDA extension. Confirm `background audit` renders the expected views. |
+| **3DGRUT / 3DGUT and Isaac NuRec**, scene-specific Gaussian fitting and native USDZ playback | The offline fitter uses [the reference manifest](../demo2eval/runtime/reference-sources.toml) version of 3DGRUT (Apache-2.0). A native replay takes a scene-specific fitted USDZ and the Isaac 5.1 NuRec runtime. [Fitter source](https://github.com/nv-tlabs/3dgrut) · [Isaac NuRec](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/assets/usd_assets_nurec.html) | Retain the fitting manifest and metric registration. Bind the USDZ hash and world frame in `render.neural_background`. For the isolated official renderer use its registered PLY recipe. Check native rendering, camera layout and the replay audit. |
+| **World Labs Atlas and Niantic SPZ**, import of prepared fields | Use SPZ v3.0.0 Python bindings (MIT) and your saved SPZ and plan. [SPZ v3.0.0](https://github.com/nianticlabs/spz/tree/v3.0.0) | Use `--spz-site` for the decoder. Confirm plan, imported field and displaced-view audit. [Local Atlas import](guide.md#import-an-existing-atlas-field) |
 | **Codex CLI and ImageGen**, optional hosted review and texture generation | Install Codex CLI and sign in with an account that provides the chosen model and tools. The reference role profile used CLI 0.170.0 and `gpt-6.2-sol`. Hosted services supply the model weights. [Codex CLI](https://developers.openai.com/codex/cli/) | Set `agents.executable` and `agents.model`. For `imagegen-surface`, authorize the selected source crop. Inspect the structured review or tool receipt and texture checksum. The default case uses manual review. |
 
 To install SPZ into a local import directory, obtain the pinned tag and use the
 same Python version as the project. A native build needs a C++ toolchain and CMake.
-| Policy clients and checkpoints | Use `evaluate` for an explicit policy endpoint or the local fixture, and `--async-config` for the supported AsyncSim/ManiMux transport. Install `--extra policy-client` where needed. The optional YAM pi0.5 entry requires a compatible OpenPI/JAX, XPolicyLab and authorized YAM checkpoint, normalizer and tokenizer. Set `pi05_python`, `pi05_checkpoint`, `pi05_norm_stats`, `pi05_tokenizer` and the capability's runtime paths. `doctor --tools` probes imports and files. A native evaluation separately measures success. [OpenPI](https://github.com/Physical-Intelligence/openpi) |
 
 ```sh
 git clone --branch v3.0.0 --depth 1 https://github.com/nianticlabs/spz.git workbench/tools/spz
 uv pip install --python .venv/bin/python --target workbench/tools/spz-site workbench/tools/spz
 ```
-
-### Policy weights and transports
-
-| Path | Download or access | Configuration and verification |
-| --- | --- | --- |
-| **Local policy fixture** | The `policy-client` extra and the WebSocket runtime listed in the [tool catalog](../configs/tools.native.yaml). The fixture is a deterministic action source. | Bind the `policy-server` environment and verify the native interface report. |
-| **π0.5 on YAM** | Obtain the task-trained checkpoint directory, normalization statistics, tokenizer and `SHA256SUMS` for the same snapshot. The reference transport uses ManiMux/XPolicyLab `9146663` with compatible OpenPI/JAX. Public base and DROID checkpoints are listed by [OpenPI](https://github.com/Physical-Intelligence/openpi#model-checkpoints). Obtain the YAM checkpoint and usage terms from its provider. | Bind `pi05_python`, `pi05_yam_runtime`, `yam_pi05_inputs`, `pi05_checkpoint`, `pi05_norm_stats` and `pi05_tokenizer`. Confirm the `pi05-yam` dependency probe and the policy report's transport and timing audit. |
-| **XR1 and OpenWAM study policies** | Obtain the revision, task-specific checkpoint and preprocessing bundle for the recorded evaluation from the respective provider. OpenWAM publishes its RoboDojo checkpoints separately. [OpenWAM model releases](https://github.com/OpenWAM-Official/OpenWAM) | Connect a compatible XPolicyLab endpoint and set the camera map, instruction and action rates. Use the local endpoint template and retain the actual checkpoint identity in the evaluation record. [Closed-loop guide](guide.md#run-a-closed-loop-policy) |
-| **AsyncSim / ManiMux** | Obtain the matching controller checkout and its submodules separately. The controller has its own Python environment and uses the policy server's weights. [Controller setup](#optional-asyncsim-controller) | Set `source` and `controller_python` in the local AsyncSim profile. Check `interface_accepted` and the timing audit in the evaluation report. |
-
-## Optional AsyncSim controller
-
-Closed-loop asynchronous evaluation runs Isaac in the native Python, ManiMux
-in a separate controller Python, and the model in an existing XPolicyLab
-compatible service. The `AsyncSim` submodule records the controller source.
-Access to each repository and permission to use
-your policy checkpoint are separate requirements. The bridge expects
-`async_runtime`, `async_server`, `async_benchmark` and the `manimux/manimux`
-package tree. Use the controller environment and submodule revisions supplied
-with that checkout. Record their full commits for each study. The manuscript's
-exact runtime snapshot and model assets are separate from this release.
-
-Initialize AsyncSim when you need closed-loop evaluation and have repository
-access. To use an existing authorized checkout, point `ASYNC_SOURCE` to its
-directory. Set the native interpreter and the controller environment separately.
-
-```sh
-git submodule update --init AsyncSim
-ASYNC_SOURCE="$PWD/AsyncSim"
-export ROBODOJO_PYTHON=/path/to/robodojo-environment/bin/python
-export RUNNER_VENV=/path/to/asyncsim-controller
-git -C "$ASYNC_SOURCE" submodule update --init --recursive
-(cd "$ASYNC_SOURCE" && bash scripts/setup_pi05_eval_env.sh)
-```
-
-Set `source` to that checkout and `controller_python` to
-`$RUNNER_VENV/bin/python` in the local copy of the AsyncSim example. The
-installer sets up the controller and protocol dependencies. Provision the
-model service in its own environment with the checkpoint and preprocessing
-required by your policy. Install the `policy-client` extra for the relevant
-standalone policy clients. For an import failure, compare the controller
-Python and the submodule status with the provided runtime revision. For a
-connection error, check the explicit WebSocket port, service logs, and the
-policy's observation names and action schema. The first full evaluation
-reports the transport and timing audits.
-[Run a closed-loop policy](guide.md#run-a-closed-loop-policy)
 
 ## Troubleshooting
 

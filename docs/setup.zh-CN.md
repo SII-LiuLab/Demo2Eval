@@ -1,131 +1,132 @@
-# 环境配置
+# 环境安装
 
-[English](setup.md) · [下载清单与模型权重](#下载清单与模型权重) ·
-[使用指南](guide.zh-CN.md) · [项目展示](../README.zh-CN.md)
+[English](setup.md) · [使用指南](guide.zh-CN.md) · [下载清单与模型权重](#下载清单与模型权重)
 
-在项目根目录执行以下命令。主项目、仿真器和可选重建工具各用兼容的 Python 环境。
+以下命令从 Demo2Eval 检出根目录运行。先按用途选环境，每个 Python 环境只安装这一路径用到的依赖。
 
-| 要做的事 | 需要准备什么 |
+| 我要做什么 | 需要什么 |
 | --- | --- |
-| 接入录制、跑 CPU 示例、查看已有回放 | Python 3.11 项目环境、FFmpeg 和 ffprobe。无需模型权重。 |
-| 原生重放与物理审计 | 项目环境、独立的 RoboDojo/Isaac Sim 和匹配的机器人资产。 |
-| 渲染已有高斯背景 | 对应场景的高斯文件。NPZ 用 gsplat，原生 USDZ 用匹配的 Isaac/NuRec。 |
-| 本地生成新背景 | [FlashWorld 环境与权重](#flashworld-与光栅化)及已注册的 gsplat。 |
-| 生成新掩膜、深度或相机先验 | 按需求选用离线模型。已有文件可直接接入。 |
-| 导入 Atlas 或发起新任务 | 导入需要本地场文件、计划、SPZ 解码和渲染器。提交新任务需要 API 权限和额度。 |
-| 评测学习策略 | 原生环境、兼容策略服务及任务权重。异步评测再安装独立的 AsyncSim 控制端。 |
+| 读取录制、生成预览、跑 CPU 示例 | Demo2Eval、Python 3.11、`uv`、FFmpeg 和 ffprobe。 |
+| 重放录制、检查物理 | 项目环境、RoboDojo 与 Isaac Sim／Isaac Lab，以及匹配的机器人描述和场景资产。 |
+| 比较同步与异步策略评测 | 原生环境、AsyncSim 与 ManiMux，以及已启动的兼容策略端点。 |
+| 渲染或生成高斯背景 | 已配准的高斯场和对应渲染器。生成新场时再按需安装[可选工具及权重](#下载清单与模型权重)。 |
 
-## 基础 Python 环境
+## 安装基础环境
 
-推荐 Ubuntu 22.04 或 24.04。若已有 FFmpeg、ffprobe 和 `uv`，从 `uv sync` 开始。
-第一次装完 `uv` 后，重新打开终端，让 PATH 生效，再在项目根目录执行其余命令。
+安装 Git、FFmpeg 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。在 Ubuntu 上，`ffmpeg` 软件包同时提供 `ffmpeg` 和 `ffprobe`。已有检出时直接从 `uv sync` 开始。
 
 ```sh
-sudo apt-get update
-sudo apt-get install git ffmpeg pipx
-pipx install uv==0.12.23
-pipx ensurepath
-```
-
-```sh
+git clone https://github.com/SII-LiuLab/Demo2Eval.git
+cd Demo2Eval
 uv sync --python 3.11 --locked --extra vision
 uv run --no-sync demo2eval doctor
 ```
 
-`uv sync` 创建项目内的 `.venv`。`vision` 提供 RGB 评分和深度图像 I/O 所需的 OpenCV。
-NumPy、SciPy、Pydantic、Pillow、PyYAML、h5py、trimesh、pycollada 和 OpenCV 均由锁文件固定。
-确认 `doctor` 列出 `ffmpeg` 与 `ffprobe` 的路径后，可继续跑[首个 CPU 示例](guide.zh-CN.md#先在-cpu-上走一遍)。
+`vision` 安装 RGB 评分和深度图读写所需的 OpenCV。运行测试再加 `--extra dev`。[CPU 示例](guide.zh-CN.md#先在-cpu-上走一遍)会自行生成输入，只需基础环境。`pyproject.toml` 声明软件包，`uv.lock` 记录各包版本。
+
+## 源码仓库和版本
+
+| 组件 | 在 Demo2Eval 里负责什么 | 版本从哪里来 |
+| --- | --- | --- |
+| [RoboDojo fork](https://github.com/Melatonin-Amos/RoboDojo) | 原生任务、机器人状态和 PhysX。Demo2Eval 使用该 fork 的复位、观测时序与设备接口。 | 根目录的 `RoboDojo` 子模块指针。[RoboDojo 上游](https://github.com/RoboDojo-Benchmark/RoboDojo) |
+| [AsyncSim](https://github.com/SII-LiuLab/AsyncSim) | 仿真时钟、传感器流和指令传输。 | 根目录的 `AsyncSim` 指针固定 `yiyang` 上的版本。Demo2Eval 用根目录单独固定的 RoboDojo 和 ManiMux。 |
+| [ManiMux fork](https://github.com/Melatonin-Amos/manimux) | 推理调度、动作块接续和 Direct 执行。 | 根目录的 `ManiMux` 指针固定 `asyncsim-yiyang` 上的版本。准备控制端时由 Demo2Eval 加入配对时序支持。[ManiMux 上游](https://github.com/SII-LiuLab/manimux) |
+| [Isaac Lab fork](https://github.com/yuechen0614/IsaacLab) 与 [CuRobo fork](https://github.com/yuechen0614/curobo) | RoboDojo 的原生环境和机器人／规划器支持。 | `RoboDojo/third_party` 的子模块指针及原生安装脚本。 |
+| [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) | RoboDojo 原生启动时导入它的通信代码。运行模型服务时再加对应环境和权重。 | 原生路径用 `RoboDojo/XPolicyLab`，ManiMux 另记录一份模型服务源码。见[策略服务](#策略服务与检查点)。 |
+
+每版 Demo2Eval 的 Git 树都记录了源码版本。用 `git submodule status --recursive` 核对当前版本，按下文用 `--checkout` 初始化所需路径。`--remote` 会追远端分支，改变实验版本。Git 访问私有依赖时需要仓库维护者开通权限。Python 包和第三方许可分别以各项目自己的锁文件、安装入口和许可文件为准。
 
 ## 原生环境
 
-使用 Ubuntu、Python 3.11 和 RTX GPU。按 Isaac Sim 5.1 的要求准备至少 32 GB 内存、
-16 GB 显存以及足够的缓存与录像空间。用 `nvidia-smi` 核对驱动。原生回放的参考环境为
-RTX 5090 和驱动 580.178.04。Isaac Sim 采用 NVIDIA 软件条款。
-[Isaac Sim 5.1 系统要求](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html)
+已验证的组合使用 Ubuntu、Python 3.11、Isaac Sim 5.1.0 和 NumPy 1.26。RoboDojo 安装器固定 PyTorch 2.7 CUDA 12.8 系列，并安装检出的 Isaac Lab 和 CuRobo。安装前按 NVIDIA 的要求核对 RTX GPU、驱动、内存和系统版本。[Isaac Sim 5.1 环境要求及条款](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/requirements.html)
 
-在项目根目录初始化 `RoboDojo` 子模块，再安装 Isaac Sim 5.1.0、Isaac Lab 及 CUDA 依赖。
-RoboDojo 固定在 `f19887ead70a12349bd11121c498dbc61cb3965f`，对应的 XPolicyLab 提交为
-`34d6135d609d46a10ccb81da24d5ddad0b4c1f7a`。
-RoboDojo 源码为 MIT，机器人和基准资产按各自的上游条款获取。
-[RoboDojo 上游](https://github.com/RoboDojo-Benchmark/RoboDojo)
+安装 CMake 和 C++ 工具链，在 Ubuntu 上对应 `cmake` 和 `build-essential`。以下命令使用已安装的 Conda。环境建一次即可复用。先按 Git 记录检出原生子模块，再从 `isaacsim` 阶段开始安装。RoboDojo 全量安装器里的子模块更新阶段会追远程分支。
 
 ```sh
-git submodule update --init RoboDojo
-git -C RoboDojo submodule update --init --recursive
-(cd RoboDojo && bash scripts/install.sh)
-```
-
-将 `RUNTIME_PYTHON` 换成上一步安装的解释器绝对路径。原生环境使用 NumPy 1.26 系列。
-
-```sh
-RUNTIME_PYTHON=/path/to/robodojo-environment/bin/python
-"$RUNTIME_PYTHON" -m pip install -e .
+git submodule update --init --checkout RoboDojo
+git -C RoboDojo submodule update --init --checkout third_party/IsaacLab third_party/curobo XPolicyLab
+conda create --name RoboDojo python=3.11 pip
+conda run -n RoboDojo python -m pip install -r RoboDojo/scripts/requirements.txt
+(cd RoboDojo && bash scripts/install.sh --from isaacsim)
+RUNTIME_PYTHON="$(conda run -n RoboDojo python -c 'import sys; print(sys.executable)')"
+"$RUNTIME_PYTHON" -m pip install -e '.[policy-client]'
 cp -n configs/local.example.yaml configs/local.yaml
 ```
 
-把下面的键合并到 `configs/local.yaml`，`robot_asset` 指向和真实硬件匹配的 USD，并保留它
-引用的网格与材质。
+这样会检出原生环境使用的 XPolicyLab 通信源码。模型专用子模块和权重按所选策略服务准备。在 `configs/local.yaml` 中让 `isaac_python` 指向上面解析出的解释器，`robot_asset` 指向实际机器人 USD。模板中的 `robodojo` 通过 `${project}` 找到检出目录。本地配置已被 Git 忽略。RoboDojo 基准资产、机器人网格和录制按各自条款获取。启动前先做[用例检查](guide.zh-CN.md#预检并重放第一轮)。
 
-```yaml
-paths:
-  python: ${project}/.venv/bin/python
-  isaac_python: /path/to/robodojo-environment/bin/python
-  robodojo: ${project}/RoboDojo
-  robot_asset: /path/to/robot-bundle/robot.usd
-```
-
-若需要新建 YAM 机器人包，把 `YAM_MODELS` 设为对应硬件版本的 i2rt 模型目录，再从 URDF
-生成 USD。DROID 和其他机器人需要匹配的 URDF、USD 与夹爪传动标定。
-[i2rt 模型](https://github.com/i2rt-robotics/i2rt)
+YAM 使用与录制匹配的 [i2rt 模型](https://github.com/i2rt-robotics/i2rt)。将 `YAM_MODELS` 设为模型目录，编译 URDF，并检查 USD 和它引用的文件。仿真中的 YAM 控制由 Demo2Eval 的[站点配置](../configs/robots/yam_station_source_load.yaml)提供。
 
 ```sh
+mkdir -p workbench/example/robot
 uv run --no-sync demo2eval robot-source "$YAM_MODELS" workbench/example/robot/yam.urdf
-"$RUNTIME_PYTHON" -m demo2eval.simulation.worker robot --source workbench/example/robot/yam.urdf --output workbench/example/robot/yam.usd
+"$RUNTIME_PYTHON" -m demo2eval.simulation.worker robot \
+  --source workbench/example/robot/yam.urdf --output workbench/example/robot/yam.usd
 ```
 
-用 `uv run --no-sync demo2eval doctor --tools configs/tools.yaml` 查看工具可用情况。
-再按回放指南做预检，核对实际录制、资产与 case 的绑定。
-[原生预检与首轮回放](guide.zh-CN.md#预检并重放第一轮)
+## 可选的 AsyncSim 控制端
+
+配对的同步、异步模式都走 AsyncSim 和同一套 ManiMux 控制器。检出 AsyncSim 需要仓库访问权限。初始化两个根目录子模块后，准备一份本地 ManiMux 副本，并应用 Demo2Eval 的[时序兼容补丁](../patches/manimux-paired-clocks.patch)。补丁为现有运行时加入同步等待和时序回执。准备脚本输出到 Git 忽略的 `workbench/` 目录。[闭环使用指南](guide.zh-CN.md#运行闭环策略)列出了配对配置和验收项。
+
+```sh
+git submodule update --init --checkout AsyncSim ManiMux
+uv run --no-sync python scripts/prepare_manimux.py
+uv sync --project workbench/dependencies/manimux --python 3.11 --locked --extra xpolicylab
+cp -n configs/local.example.yaml configs/local.yaml
+```
+
+启用 `configs/local.yaml` 中的 `asyncsim_source`、`manimux_source` 和 `controller_python`。后两个字段分别指向生成的副本和它的 Python。更新源码指针或补丁后，选择新目录准备。复核旧实验时也可用这些字段绑定已有的兼容控制端。模型服务单独管理源码和权重，控制端的 `xpolicylab` extra 提供 WebSocket 编解码。
+
+```sh
+uv run --no-sync demo2eval doctor --async-config configs/yam-policy-sync.example.yaml
+```
+
+`doctor` 在指定的控制端 Python 中验证导入。完整检查还需各跑一次并读回时序报告。原生 Python 运行 Isaac 和 AsyncSim 服务，控制端 Python 运行 ManiMux，模型端点在自己的环境加载权重。`policy-client` 支持 RoboDojo 原生安装器使用的 `websockets` 12.x。ManiMux 使用自己锁文件里的通信依赖，和 Isaac 环境隔离。
+
+生成的控制端带有 CPU 测试，使用合成输入和本机 WebSocket 检查通信、调度和同步等待。
+
+```sh
+uv run --project workbench/dependencies/manimux --no-sync python -m pytest -q \
+  workbench/dependencies/manimux/tests/unit/test_asyncsim_runtime.py
+```
+
+## 策略服务与检查点
+
+| 路径 | 获取并核对 |
+| --- | --- |
+| 兼容的关节策略端点 | 服务需遵循 XPolicyLab 的 WebSocket 协议，返回绝对关节角与归一化夹爪开度组成的动作块。用[端点模板](../configs/policy-endpoint.example.yaml)绑定 URL、动作频率、相机映射和任务指令。 |
+| YAM π0.5 或 XR1 基准 | 向实验提供者取得任务检查点、模型服务版本、相机预处理与归一化规则。π0.5 还要同版本的 tokenizer 和 OpenPI/JAX 环境。[OpenPI 公共权重](https://github.com/Physical-Intelligence/openpi#model-checkpoints)提供基础和 DROID 模型。[ManiMux 模型配方](https://github.com/SII-LiuLab/manimux#feature-matrix) |
+| RoboDojo／OpenWAM | 按配套模型服务配方启动，分别记录模型代码、检查点和试验输入的版本。[OpenWAM 发布页](https://github.com/OpenWAM-Official/OpenWAM) |
+
+RoboDojo 的 `XPolicyLab` 指向[上游项目](https://github.com/XPolicyLab/XPolicyLab)。ManiMux 集成版的模型配方记录了[批量推理 fork](https://github.com/2306nian/XPolicyLab)。[StarVLA](https://github.com/GuHaomingcs/starVLA) 与 [PRM-as-a-Judge](https://github.com/YuyangLiu2003/PRM-as-a-Judge) 是 ManiMux 其他工作流的子模块。按模型服务初始化所需子模块。若使用 `pi05-yam` 工具，按[原生工具清单](../configs/tools.native.yaml)绑定运行时、检查点、归一化统计和 tokenizer。
+
+复现论文中的 YAM 回合还需取得高斯、前景和机器人资产、任务判据、复位布局、检查点和实测延迟。CPU 示例及无模型原生试跑可以独立检验软件。
 
 ## FlashWorld 与光栅化
 
-在本地生成新背景时，给 FlashWorld 准备独立的 Python 环境。安装固定提交
-`424db4487de308a39e5137afbe85e7568a96193f` 的源码及其依赖，同时安装 Demo2Eval 的依赖。
-参考加载环境使用 PyTorch 2.10.0 与 CUDA 12.8。标准上游加载器建议准备 64 GB 内存与
-30 GB 可用显存，实际开销取决于加载器和分辨率。
-[FlashWorld 固定源码](https://github.com/imlixinyang/FlashWorld/tree/424db4487de308a39e5137afbe85e7568a96193f)
+生成新场需要 [FlashWorld](https://github.com/imlixinyang/FlashWorld)、对应检查点和 Wan 2.2 TI2V-5B Diffusers 快照。源码和权重版本见[参考清单](../demo2eval/runtime/reference-sources.toml)。按上游要求在独立 Python 中安装 FlashWorld，选用兼容 GPU 的 PyTorch／CUDA。存档环境使用 PyTorch 2.10 和 CUDA 12.8，参考卸载加载器需要约 64 GB 内存和 30 GB 显存余量。源码和 Wan 模型采用 Apache-2.0，FlashWorld 检查点采用 CC BY-NC-SA 4.0。
 
-安装 gsplat 的固定提交 `32f2a54d21c7ecb135320bb02b136b7407ae5712`，准备带
-`bin/nvcc` 的 CUDA Toolkit、Ninja 和可写的扩展缓存。已有 NPZ 高斯场可以直接用
-gsplat 渲染。[gsplat 固定源码](https://github.com/nerfstudio-project/gsplat/tree/32f2a54d21c7ecb135320bb02b136b7407ae5712)
+按[渲染配置](../configs/rendering/gsplat.yaml)的版本安装 [gsplat](https://github.com/nerfstudio-project/gsplat)，配套安装 PyTorch、含 NVCC 的 CUDA Toolkit 和 Ninja。填写 `perception_python`、`gsplat_source`、`gsplat_toolkit` 和可写的 `gsplat_cache`。使用已有场时，配好登记过的渲染器和场景绑定即可。
 
-当前 FlashWorld 加载器会先读 Wan 2.2 TI2V-5B Diffusers 的 Transformer、文本编码器、
-tokenizer、VAE 和调度配置，再加载 FlashWorld 检查点。本地生成需要这两份下载。
-FlashWorld 源码和 Wan 快照使用 Apache-2.0，FlashWorld 权重使用 CC BY-NC-SA 4.0。
-[FlashWorld 权重](https://huggingface.co/imlixinyang/FlashWorld) ·
-[Wan 快照](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers/tree/b8fff7315c768468a5333511427288870b2e9635) ·
-[固定版本的加载代码](https://github.com/imlixinyang/FlashWorld/blob/424db4487de308a39e5137afbe85e7568a96193f/app.py#L139-L170)
-
-按需安装 Hugging Face CLI，并下载固定权重。预留数十 GB 磁盘空间。
+按需安装 Hugging Face CLI，把快照放入本地工作目录。`ref` 读取程序所用的参考版本数据。
 
 ```sh
 uv tool install huggingface_hub
+ref() {
+  uv run --no-sync python -c 'import sys; from demo2eval.runtime.config import REFERENCE_SOURCES as refs; print(refs[sys.argv[1]][sys.argv[2]])' "$@"
+}
 export HF_HOME="$PWD/workbench/tools/huggingface"
-hf download imlixinyang/FlashWorld model.ckpt --revision 6a8e88c6f88678ac098e4c82675f0aee555d6e5d --local-dir workbench/tools/flashworld-weights
-wan_revision=b8fff7315c768468a5333511427288870b2e9635
-hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers --revision "$wan_revision"
-wan_ref="$HF_HOME/hub/models--Wan-AI--Wan2.2-TI2V-5B-Diffusers/refs"
+hf download "$(ref flashworld repository)" model.ckpt \
+  --revision "$(ref flashworld revision)" --local-dir workbench/tools/flashworld-weights
+wan_revision="$(ref wan revision)"
+wan_repo="$(ref wan repository)"
+hf download "$wan_repo" --revision "$wan_revision"
+wan_ref="$HF_HOME/hub/models--${wan_repo//\//--}/refs"
 mkdir -p "$wan_ref"
-printf '%s' "$wan_revision" > "$wan_ref/main"
-sha256sum workbench/tools/flashworld-weights/model.ckpt
+printf '%s\n' "$wan_revision" > "$wan_ref/main"
 ```
 
-在 `configs/local.yaml` 填 `flashworld_python`、`flashworld_source`、
-`flashworld_checkpoint`、`flashworld_hf_home`、`flashworld_cache`、
-`perception_python`、`gsplat_source`、`gsplat_toolkit` 和 `gsplat_cache`。
-两种工具可共用兼容的解释器。核对示例配置中的 checkpoint SHA256，再检查
-`background flashworld` 的生成回执、独立视角与原生重放。
-[生成和验证步骤](guide.zh-CN.md#换一版背景)
+以上下载块使用 Bash。按清单的 `flashworld.source_revision` 检出源码，再用 [FlashWorld 配置](../configs/reconstruction/flashworld.example.yaml)绑定解释器、权重与缓存。用[背景流程](guide.zh-CN.md#换一版背景)检查留出视角。
 
 ## 下载清单与模型权重
 
@@ -141,8 +142,8 @@ sha256sum workbench/tools/flashworld-weights/model.ckpt
 | --- | --- | --- |
 | **FlashWorld**，本地生成高斯背景 | 启用生成时下载 FlashWorld `model.ckpt`（CC BY-NC-SA 4.0）和配套的 Wan 2.2 TI2V-5B Diffusers 快照（Apache-2.0）。 | [安装步骤](#flashworld-与光栅化)列出固定版本、配置路径与核验方法。 |
 | **SAM 3**，离线分割机器人、桌面和物体 | Meta 原版 `facebook/sam3` 的 `sam3.pt`（约 3.45 GB）。按 SAM License 申请并登录下载。上游环境要求 Python 3.12+、PyTorch 2.7+、CUDA 12.6+。[安装](https://github.com/facebookresearch/sam3#installation) · [权重](https://huggingface.co/facebook/sam3/tree/main) · [许可](https://huggingface.co/facebook/sam3/blob/main/LICENSE) | 单独运行 SAM，按原始机位、源帧号和分辨率导出审阅过的掩膜。区域评分填 `visual_evidence.masks` 和 `regions`。准备房间背景时从掩膜获得静态区域，再复核边沿与遮挡。[掩膜格式](#离线掩膜深度和相机怎么接入) |
-| **Depth Anything 3（DA3）Large**，离线深度与相机先验 | 存档瓶子用 `depth-anything/DA3-LARGE` 的 `c54c26b16ec0` 版本，下载 `model.safetensors` 与 `config.json`（约 1.64 GB）。源码 Apache-2.0，此版权重 CC BY-NC 4.0。[安装](https://github.com/ByteDance-Seed/Depth-Anything-3) · [固定权重](https://huggingface.co/depth-anything/DA3-LARGE/tree/c54c26b16ec04d218e8d584ecf4bce082a9fcc20) | 记录输入相机位姿、深度置信度和尺度来源，导出米制 camera-Z 深度后填 `fit_views[].depth_npy` 与 `depth_basis`。用 `background depth` 融合，再以 `background audit` 核对独立机位。 |
-| **VGGT-Ω 1B/512**，离线多视角相机与深度候选 | Meta 代码 `39a0cb8af885`，`vggt_omega_1b_512.pt`（约 4.58 GB）权重版本 `f4fe2040e400`。FAIR 非商业研究许可，需申请访问。[固定源码](https://github.com/facebookresearch/vggt-omega/tree/39a0cb8af88554f15ddcb5354cd52bde588fa014) · [权重与访问申请](https://huggingface.co/facebook/VGGT-Omega/tree/main) · [许可](https://huggingface.co/facebook/VGGT-Omega/blob/main/LICENSE.txt) | 由上游程序输出内外参、深度和置信度。先用独立尺度证据对齐到场景米制坐标，再接入同一相机与深度接口。复核留出视角的重投影与深度后再重放。 |
+| **Depth Anything 3（DA3）Large**，离线深度与相机先验 | 存档瓶子使用[参考清单](../demo2eval/runtime/reference-sources.toml)中的 `depth-anything/DA3-LARGE` 版本，下载 `model.safetensors` 与 `config.json`（约 1.64 GB）。源码 Apache-2.0，此版权重 CC BY-NC 4.0。[安装](https://github.com/ByteDance-Seed/Depth-Anything-3) · [权重仓库](https://huggingface.co/depth-anything/DA3-LARGE) | 记录输入相机位姿、深度置信度和尺度来源，导出米制 camera-Z 深度后填 `fit_views[].depth_npy` 与 `depth_basis`。用 `background depth` 融合，再以 `background audit` 核对独立机位。 |
+| **VGGT-Ω 1B/512**，离线多视角相机与深度候选 | 源码和 `vggt_omega_1b_512.pt` 权重（约 4.58 GB）版本见[参考清单](../demo2eval/runtime/reference-sources.toml)。FAIR 非商业研究许可，需申请访问。[源码](https://github.com/facebookresearch/vggt-omega) · [权重与访问申请](https://huggingface.co/facebook/VGGT-Omega/tree/main) · [许可](https://huggingface.co/facebook/VGGT-Omega/blob/main/LICENSE.txt) | 由上游程序输出内外参、深度和置信度。先用独立尺度证据对齐到场景米制坐标，再接入同一相机与深度接口。复核留出视角的重投影与深度后再重放。 |
 | **LPIPS AlexNet v0.1**，可选感知评分 | 两份都需要。下载 torchvision 的 `alexnet-owt-7be5be79.pth`（ImageNet `IMAGENET1K_V1`）和 LPIPS v0.1 的线性层 `alex.pth`，分别遵守发布方条款。[AlexNet 权重](https://download.pytorch.org/models/alexnet-owt-7be5be79.pth) · [LPIPS 线性层](https://github.com/richzhang/PerceptualSimilarity/blob/master/lpips/weights/v0.1/alex.pth) · [LPIPS 许可](https://github.com/richzhang/PerceptualSimilarity/blob/master/LICENSE) | `visual_evidence.executable` 指向含兼容 `torch`、`torchvision`、`lpips` 的 Python。`lpips_weights` 按 AlexNet、LPIPS 线性层顺序填绝对路径。查看 `visual.yaml` 里的 `perceptual` 和每路 LPIPS 数值。 |
 
 ### 离线掩膜、深度和相机怎么接入
@@ -152,11 +153,11 @@ SAM 3、DA3 和 VGGT-Ω 在各自的上游环境生成输入，Demo2Eval 读取�
 
 ```sh
 hf download facebook/sam3 sam3.pt --local-dir workbench/models/sam3
-hf download depth-anything/DA3-LARGE model.safetensors config.json \
-  --revision c54c26b16ec04d218e8d584ecf4bce082a9fcc20 \
+hf download "$(ref da3 repository)" model.safetensors config.json \
+  --revision "$(ref da3 revision)" \
   --local-dir workbench/models/da3-large
-hf download facebook/VGGT-Omega vggt_omega_1b_512.pt \
-  --revision f4fe2040e400351980060e5391e12f00a6c037b2 \
+hf download "$(ref vggt_omega repository)" vggt_omega_1b_512.pt \
+  --revision "$(ref vggt_omega revision)" \
   --local-dir workbench/models/vggt-omega-512
 ```
 
@@ -178,11 +179,11 @@ hf download facebook/VGGT-Omega vggt_omega_1b_512.pt \
 | --- | --- | --- |
 | **Blender**，可选外壳建模和 GLB 材质 | 参考版本 **5.2.2 LTS**，下载 Linux 构建或同系列兼容补丁。GNU GPL，无需模型权重。[下载](https://www.blender.org/releases/5-2/) · [许可](https://www.blender.org/about/license/) | 工具配置的 `blender` 填可执行文件路径，也可在本地 `paths.blender` 配别名。给盒形资产与本地纹理启用 `operation: blender-shell`。核对 `blender.log`、GLB 材质和米制网格尺寸。 |
 | **Gmsh**，STEP 转三角网格 | 在 CAD Python 环境安装 `gmsh==4.14.1` 和 NumPy。GPL-2.0-or-later 及上游例外。[下载和许可](https://gmsh.info/) | [工具配置](../configs/tools.native.yaml)的 `step-cad` 使用 `tool_root/cad/.venv/bin/python`。通过 `doctor --tools` 检查，再查看 `asset step` 输出的米制包围盒。 |
-| **OpenUSD**，USD 依赖检查与网格导出 | 使用兼容的 `pxr`。参考导出环境是与 Isaac 匹配的 `usd-libs-1.0.1-69cbf6ad`。遵循 OpenUSD 条款。[OpenUSD](https://openusd.org/) | `usd-mesh` 绑定 `usd_libraries`、`python_library`。核对导出单位和路径，用 `bundle check` 检查场景包。也可以在包配置中声明依赖文件清单。[场景包导出](guide.zh-CN.md#导出场景包) |
+| **OpenUSD**，USD 依赖检查与网格导出 | 使用兼容的 `pxr`。与 Isaac 一起使用时，选择其配套 USD 库。遵循 OpenUSD 条款。[OpenUSD](https://openusd.org/) | `usd-mesh` 绑定 `usd_libraries`、`python_library`。核对导出单位和路径，用 `bundle check` 检查场景包。也可以在包配置中声明依赖文件清单。[场景包导出](guide.zh-CN.md#导出场景包) |
 | **NVIDIA Warp**，可选 GPU 几何查询 | 安装与 CUDA 环境匹配的 `warp-lang`，存档几何任务使用 1.11.0。Apache-2.0，无需模型权重。[安装](https://github.com/NVIDIA/warp/blob/main/docs/user_guide/installation.rst) | 接触实验填 `backend: warp`，相机拟合诊断可用 `--rasterizer warp`。核对点到网格距离或留出视角误差。默认几何查询使用 CPU。 |
-| **gsplat**，高斯光栅化 | 代码固定 `32f2a54d21c7`（Apache-2.0），需匹配的 PyTorch、CUDA Toolkit（含 NVCC）和 Ninja。[固定源码](https://github.com/nerfstudio-project/gsplat/tree/32f2a54d21c7ecb135320bb02b136b7407ae5712) | 填 `perception_python`、`gsplat_source`、`gsplat_toolkit`、`gsplat_cache`。首次构建扩展后，用 `background audit` 查看预期视角。 |
-| **3DGRUT / 3DGUT、Isaac NuRec**，可选逐场景拟合和原生 USDZ 回放 | 拟合固定 `e6f4552b408a`（Apache-2.0）。原生回放使用 Isaac 5.1 的 NuRec 渲染环境和该场景的高斯 USDZ。[固定源码](https://github.com/nv-tlabs/3dgrut/tree/e6f4552b408af020a96de09ab5757f9b57430aaa) · [Isaac NuRec](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/assets/usd_assets_nurec.html) | 保存拟合清单和度量配准。将 USDZ 哈希与世界坐标绑定在 `render.neural_background`，独立渲染路径使用已注册的 PLY 配方。查看原生画面、相机布局及回放审计。 |
-| **World Labs Atlas、Niantic SPZ**，导入已准备的高斯场 | 使用已有 SPZ、原计划和 MIT 许可的 SPZ v3.0.0 Python 绑定 `5bf2945de1a0`。[SPZ 版本](https://github.com/nianticlabs/spz/tree/v3.0.0) | 用 `--spz-site` 指向解码器，核对计划、导入场和移位视角。[Atlas 本地导入](guide.zh-CN.md#导入已有的-atlas-背景) |
+| **gsplat**，高斯光栅化 | 版本见[渲染配置](../configs/rendering/gsplat.yaml)（Apache-2.0），需匹配的 PyTorch、CUDA Toolkit（含 NVCC）和 Ninja。[源码](https://github.com/nerfstudio-project/gsplat) | 填 `perception_python`、`gsplat_source`、`gsplat_toolkit`、`gsplat_cache`。首次构建扩展后，用 `background audit` 查看预期视角。 |
+| **3DGRUT / 3DGUT、Isaac NuRec**，可选逐场景拟合和原生 USDZ 回放 | 拟合版本见[参考清单](../demo2eval/runtime/reference-sources.toml)（Apache-2.0）。原生回放使用 Isaac 5.1 的 NuRec 渲染环境和该场景的高斯 USDZ。[源码](https://github.com/nv-tlabs/3dgrut) · [Isaac NuRec](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/assets/usd_assets_nurec.html) | 保存拟合清单和度量配准。将 USDZ 哈希与世界坐标绑定在 `render.neural_background`，独立渲染路径使用已注册的 PLY 配方。查看原生画面、相机布局及回放审计。 |
+| **World Labs Atlas、Niantic SPZ**，导入已准备的高斯场 | 使用已有 SPZ、原计划和 MIT 许可的 SPZ v3.0.0 Python 绑定。[SPZ 版本](https://github.com/nianticlabs/spz/tree/v3.0.0) | 用 `--spz-site` 指向解码器，核对计划、导入场和移位视角。[Atlas 本地导入](guide.zh-CN.md#导入已有的-atlas-背景) |
 | **Codex CLI、ImageGen**，可选在线评审与源片纹理生成 | 参考角色配置使用 Codex CLI 0.170.0 和 `gpt-6.2-sol`。安装后登录具备相应模型与工具的账户，权重由服务提供。[Codex CLI](https://developers.openai.com/codex/cli/) | 填 `agents.executable`、`agents.model`。启用 `imagegen-surface` 前授权来源裁剪，再查看结构化回执及纹理哈希。默认用人工评审。 |
 
 在本地安装 SPZ Python 绑定后，用 `--spz-site workbench/tools/spz-site` 指向它。构建需要
@@ -192,38 +193,6 @@ hf download facebook/VGGT-Omega vggt_omega_1b_512.pt \
 git clone --branch v3.0.0 --depth 1 https://github.com/nianticlabs/spz.git workbench/tools/spz
 uv pip install --python .venv/bin/python --target workbench/tools/spz-site workbench/tools/spz
 ```
-
-### 策略权重与通信
-
-| 路径 | 下载与访问 | 配置与核验 |
-| --- | --- | --- |
-| **本地策略夹具** | 安装 `policy-client` 和[工具配置](../configs/tools.native.yaml)的 WebSocket 运行时。夹具提供确定性的动作，无需学习权重。 | 绑定 `policy-server`，查看原生接口报告。 |
-| **YAM π0.5** | 取得同一快照的任务检查点目录、归一化统计、tokenizer 与 `SHA256SUMS`。参考传输用 ManiMux/XPolicyLab `9146663` 及兼容的 OpenPI/JAX。YAM 任务权重及使用条款向提供方取得。[OpenPI 公共基础与 DROID 权重](https://github.com/Physical-Intelligence/openpi#model-checkpoints) | 填 `pi05_python`、`pi05_yam_runtime`、`yam_pi05_inputs`、`pi05_checkpoint`、`pi05_norm_stats`、`pi05_tokenizer`。检查 `pi05-yam` 依赖探测、收发和时序审计。 |
-| **论文中的 XR1、OpenWAM** | 向各自提供方取得对应任务、版本、检查点与预处理规则。OpenWAM 的 RoboDojo 权重可从其发布页取得。[OpenWAM 权重发布](https://github.com/OpenWAM-Official/OpenWAM) | 使用兼容 XPolicyLab 策略端点，填写相机映射、任务指令和动作频率。记录评估实际使用的检查点身份。[闭环评估指南](guide.zh-CN.md#运行闭环策略) |
-| **AsyncSim / ManiMux** | 单独取得兼容的控制端与子模块。策略权重在模型服务所在环境加载。[控制端配置](#可选的-asyncsim-控制端) | 本地配置填 `source`、`controller_python`。核对评估报告的 `interface_accepted` 和时序审计。 |
-
-## 可选的 AsyncSim 控制端
-
-异步闭环有三个环境。原生 Python 运行 Isaac，独立 Python 运行 ManiMux，已有的
-XPolicyLab 兼容服务加载模型。`AsyncSim` 子模块记录控制端源码的版本。策略权重与访问
-条件由对应模型提供方给出。适配器读取 `async_runtime`、`async_server`、
-`async_benchmark` 和 `manimux/manimux`。记录各仓库的提交，供评测复核。
-
-需要闭环评估且有仓库访问权限时，再初始化 AsyncSim。也可将 `ASYNC_SOURCE` 指向已有的
-授权检出。分别填写 RoboDojo 解释器和控制端环境。
-
-```sh
-git submodule update --init AsyncSim
-ASYNC_SOURCE="$PWD/AsyncSim"
-export ROBODOJO_PYTHON=/path/to/robodojo-environment/bin/python
-export RUNNER_VENV=/path/to/asyncsim-controller
-git -C "$ASYNC_SOURCE" submodule update --init --recursive
-(cd "$ASYNC_SOURCE" && bash scripts/setup_pi05_eval_env.sh)
-```
-
-本地 AsyncSim 配置的 `source` 指向该检出，`controller_python` 指向
-`$RUNNER_VENV/bin/python`。配置模型服务的权重、预处理和端点，再检查评估报告中的
-`interface_accepted` 和时序审计。[闭环运行步骤](guide.zh-CN.md#运行闭环策略)
 
 ## 常见故障
 

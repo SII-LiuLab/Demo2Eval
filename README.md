@@ -81,20 +81,13 @@ synchronous reference by 26.2%.
 
 ## Run a study
 
-The root `RoboDojo` submodule pins the native replay runtime. The `AsyncSim`
-submodule pins the optional controller for closed-loop evaluation.
+1. Install the host environment and run the synthetic CPU example. [Setup](docs/setup.md#install-the-project-host) · [CPU walkthrough](docs/guide.md#run-the-cpu-example)
+2. For a recording, initialize the pinned RoboDojo fork and bind the matching robot and scene. [Native setup](docs/setup.md#native-runtime) · [Replay walkthrough](docs/guide.md)
+3. To compare policy rollouts, add AsyncSim, its pinned ManiMux integration and a compatible endpoint. Both modes use Serial and Direct. [Source versions](docs/setup.md#source-repositories-and-versions) · [Paired evaluation](docs/guide.md#run-a-closed-loop-policy)
 
-The user guide starts with a CPU intake example and follows a recording through
-native replay, review and checkpointing. A separate bottle run shows local
-FlashWorld background reconstruction. [User guide](docs/guide.md) ·
-[Environment setup](docs/setup.md) · [Downloads and weights](docs/setup.md#downloads-and-model-weights) ·
-[Background workflow](docs/guide.md#try-a-background)
-
-The closed-loop adapter takes an independently installed AsyncSim/ManiMux
-runtime and a compatible policy endpoint. The walkthrough includes both
-configuration files and a launch command. The paper experiments require
-separate policy checkpoints, trial inputs and deployment conditions.
-[Run a closed-loop policy](docs/guide.md#run-a-closed-loop-policy)
+The paper experiments also require task checkpoints, trial inputs and deployment
+measurements. [Policy inputs](docs/setup.md#policy-servers-and-checkpoints) ·
+[Reconstruction tools and weights](docs/setup.md#downloads-and-model-weights)
 
 The manuscript *Demo2Eval: From a Single Demonstration to Faithful Real-World
 Robot Policy Evaluation* reports the timing study in Tables I–II and the

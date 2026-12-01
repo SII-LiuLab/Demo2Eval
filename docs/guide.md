@@ -313,37 +313,48 @@ This saves the decision at the checkpoint. You can also include
 
 ## Run a closed-loop policy
 
-Prepare the native runtime, an independently obtained controller runtime, and
-a running XPolicyLab-compatible policy server. [Policy runtime setup](setup.md#optional-asyncsim-controller)
+Start with a reviewed scene, its legal reset and task predicate, and a compatible joint policy endpoint. Configure all three environments using [the runtime setup](setup.md#optional-asyncsim-controller). Set `RUNTIME_PYTHON` and `ROBOT_USD` to the paths in your local bindings.
+
+### Pick the simulation clock
+
+| Configuration | Inference and physics | Cameras |
+| --- | --- | --- |
+| [YAM synchronous](../configs/yam-policy-sync.example.yaml) | `synchronous_wait` holds physical time until the model responds. | Aligned capture, zero configured delay. |
+| [YAM asynchronous](../configs/yam-policy-async.example.yaml) | `fixed` models the declared response delay. PhysX advances during inference. | Independently phased capture and packet delivery. |
+
+Both use ManiMux Serial + Direct and the [same YAM station profile](../configs/robots/yam_station_source_load.yaml). Serial controls when the next action chunk is requested. The simulation clock controls what happens while that request is outstanding. Ordinary `evaluate` without `--async-config` is useful for a native smoke test with `--fixture-mode probe` and has its own execution path.
+
+### Run one bound pair
+
+Copy the endpoint template. Fill in the URL, model action rate, instruction and camera aliases. The endpoint returns absolute joint angles in radians and one opening in `[0, 1]` per arm. Keep `target_interpolation: direct`. Match the scene's `left` and `right` YAM arm identities and calibrated finger axes to the station profile. The 100 Hz controller stream and 150 Hz simulated SDK are separate from the endpoint's action rate and the scene's physics rate.
 
 ```sh
-cp configs/policy-endpoint.example.yaml workbench/example/policy-endpoint.yaml
-cp configs/async-evaluation.example.yaml workbench/example/async-evaluation.yaml
-# Replace the paths, policy URL, camera names, instruction and rates for your case.
-uv run --no-sync demo2eval evaluate \
-  --scene workbench/example/scene.yaml \
-  --robodojo "$ROBODOJO" --python "$RUNTIME_PYTHON" --robot-asset "$ROBOT_USD" \
-  --policy-config workbench/example/policy-endpoint.yaml \
-  --async-config workbench/example/async-evaluation.yaml \
-  --output workbench/example/eval-async/report.yaml
+cp -n configs/policy-endpoint.example.yaml workbench/example/policy-endpoint.yaml
 ```
 
-Set `ROBODOJO`, `RUNTIME_PYTHON` and `ROBOT_USD` to absolute paths. Use the
-reviewed shared scene with its policy task predicate and reset. In the endpoint
-file, map the server's camera aliases to this scene's sensor names. Serve
-joint-position targets in radians and normalized gripper openings in a
-bounded action chunk. Use direct target transport and set the recorded policy
-action rate in the endpoint file. The AsyncSim file sets the separate
-controller tick rate. `algorithm: serial` allows one outstanding plan, with
-physics advancing during inference. Record the actual rates and policy
-checkpoint with your run.
+```sh
+for mode in sync async; do
+  uv run --no-sync demo2eval --workbench workbench/example evaluate \
+    --scene workbench/example/scene.yaml --robodojo "$PWD/RoboDojo" \
+    --python "$RUNTIME_PYTHON" --robot-asset "$ROBOT_USD" \
+    --policy-config workbench/example/policy-endpoint.yaml \
+    --async-config "configs/yam-policy-$mode.example.yaml" \
+    --output "workbench/example/eval-$mode/report.yaml"
+done
+```
 
-Inspect `report.yaml` for `complete`, `interface_accepted`, the native task
-outcome, and the `timing` audit. The NPZ holds the servo trace and the output
-directory holds controller logs and camera videos. To run the synchronous
-condition, use the same endpoint and reviewed scene, omit `--async-config`,
-and choose a separate output directory. The paper's checkpoints, trial inputs
-and deployment conditions must be obtained separately.
+The async template uses illustrative delays and three example sensor names. For a benchmark, copy it under the checkout, set the measured response and camera delays and the scene's sensor phases, then pass that file. Use either seconds or frames for each delay. Keep the endpoint, assets, reset, layout, seed, task predicate and control profile paired across modes. Save each trial's actual checkpoint, software revisions and resolved configuration.
+
+### Read the result
+
+| Check | Where to look |
+| --- | --- |
+| Rollout finished and met the interface contract | `complete` and `interface_accepted` in `report.yaml`. Read the native task outcome separately. |
+| Synchronous time stayed frozen | `synchronous_timing.passed` and `frozen_waits` cover every delivered reply. |
+| Async used real physics steps and independent RGB | `continuous_timing.passed` covers the workers, actual image skew and overlap for each delivered inference. `physics-intervals-ns.npy` holds measured step intervals. |
+| Both used the same low-level control | Compare the resolved station profile, the `*-station-scene.yaml` and `policy-actuation.npz`. The trace records actual joint feedback and delivered drive targets. |
+
+The bridge lives in [`adapters/backends/asyncsim.py`](../demo2eval/adapters/backends/asyncsim.py). [`policy_timing.py`](../demo2eval/simulation/policy_timing.py) checks timing, and [`yam_actuation.py`](../demo2eval/simulation/yam_actuation.py) implements the station controller. Demonstration `replay --source state-trajectory` follows the recorded achieved motion using the replay profile and scores the scene's native contacts and task outcome. [Recording and replay](#check-the-bindings-and-replay-the-seed)
 
 ## Export a scene bundle
 
