@@ -1,0 +1,299 @@
+diff --git a/manimux/cli.py b/manimux/cli.py
+index b89d271..7c97f69 100644
+--- a/manimux/cli.py
++++ b/manimux/cli.py
+@@ -476,6 +476,10 @@ def run_parameters(**options) -> dict:
+
+     if "max_steps" in options:
+         raise ValueError("unsupported run field: max_steps")
++    if "task_prompt" in options:
++        if "task" in options:
++            raise ValueError("specify only one of run.task and run.task_prompt")
++        options["task"] = options.pop("task_prompt")
+     values = {
+         "output_dir": Path("data"),
+         "max_control_steps": 500,
+diff --git a/manimux/runtime/asyncsim.py b/manimux/runtime/asyncsim.py
+index c5973fc..a2df1c8 100644
+--- a/manimux/runtime/asyncsim.py
++++ b/manimux/runtime/asyncsim.py
+@@ -44,6 +44,8 @@ from manimux.types import (
+ class AsyncSimRuntime:
+     """Own one AsyncSim session, one timeline, and one canonical command stream."""
+
++    response_modes = frozenset({"fixed", "synchronous_wait"})
++
+     def __init__(
+         self, config: dict, *, client: Any = None, clock: Clock | None = None, worker: Any = None,
+     ) -> None:
+@@ -81,11 +83,24 @@ class AsyncSimRuntime:
+         if options.get("env_index", 0) != 0:
+             raise ValueError("AsyncSim supports only env_index=0")
+         virtual_delay = options.get("simulation_response_delay_s")
++        self._response_timing = options.get("simulation_response_timing", "fixed")
++        if self._response_timing not in self.response_modes:
++            raise ValueError("unsupported simulation_response_timing")
++        if self._response_timing == "synchronous_wait" and virtual_delay != 0:
++            raise ValueError("synchronous_wait requires zero simulation response delay")
+         if virtual_delay is not None and (
+             not math.isfinite(float(virtual_delay)) or float(virtual_delay) < 0 or self._multi_inflight
+         ):
+             raise ValueError("virtual response timing requires nonnegative delay and single-inflight")
+         self._virtual_delay_ns = None if virtual_delay is None else round(float(virtual_delay)*1e9)
++        self._pace_factor = options.get("simulation_max_realtime_factor")
++        if self._pace_factor is not None and not 0 < float(self._pace_factor) <= 1:
++            raise ValueError("simulation_max_realtime_factor must lie in (0, 1]")
++        self._warmup_requests = options.get(
++            "simulation_warmup_requests", 3 if options.get("simulation_warmup_before_start") else 0,
++        )
++        if type(self._warmup_requests) is not int or self._warmup_requests < 0:
++            raise ValueError("simulation_warmup_requests must be a nonnegative integer")
+         self.client = client or AsyncSimClient(
+             options["endpoint"],
+             timeout_s=options.get("rpc_timeout_s", 10.0),
+@@ -471,13 +486,28 @@ class AsyncSimRuntime:
+                     break
+                 if timeout_s is not None and time.monotonic() - started_wall > timeout_s:
+                     raise TimeoutError("AsyncSim initial observation streams did not become available")
+-                if not driveable:
++                if self._virtual_delay_ns is not None:
++                    # A delayed camera packet only becomes visible as the manual clock advances.
++                    self.client.request("advance", {"steps": max(1, self.dt_ns // physics_ns)})
++                elif not driveable:
+                     self.clock.sleep_until_ns(self.clock.now_ns() + self.dt_ns)
++            if self._virtual_delay_ns is not None:
++                streams = self.client.metrics().get("runtime", {}).get("streams", {})
++                events.append({
++                    "kind": "observation_ready", "sim_ts": initial["sim_ts"],
++                    "startup_stream_misses": {name: row["misses"] for name, row in streams.items()},
++                })
++            if self._warmup_requests:
++                from manimux.runtime.simulation_timing import warm_policy
++
++                events.append(warm_policy(self, worker, self._warmup_requests))
+             control_steps = 0
+             loop_ticks = 0
+             last_control_slot: int | None = None
+             last_control_origin: int | None = None
+             health = self.client.health()
++            pace_wall_ns = self.clock.now_ns()
++            pace_sim_s = health["episode"]["sim_ts"]
+
+             def control_origin_ns() -> int:
+                 if self._control_period_alignment == "plan":
+@@ -496,6 +526,12 @@ class AsyncSimRuntime:
+                         due_ns = min(delivery_times.values()) - self._timeline_origin_ns
+                         due_ns = ((due_ns + physics_ns-1)//physics_ns)*physics_ns
+                         if due_ns <= sim_ns and buffered_response is None:
++                            buffered_response = worker.poll()
++                            if buffered_response is None and self._pace_factor is not None:
++                                raise RuntimeError(
++                                    "calibrated_provider_late: policy missed its simulated response "
++                                    "time; remeasure the endpoint or lower the wall pacing factor"
++                                )
+                             while buffered_response is None:
+                                 if not worker.is_alive or (
+                                     timeout_s is not None and time.monotonic()-started_wall > timeout_s
+@@ -516,6 +552,7 @@ class AsyncSimRuntime:
+
+             def submit_if_ready(observation: ObservationSnapshot, now_ns: int) -> bool:
+                 nonlocal request_seq, last_submitted, last_deadline, in_flight, health
++                nonlocal buffered_response
+                 if self._native_chunk_execution and control_steps >= max_steps:
+                     return False
+                 execution_complete = self.native_execution_complete(health)
+@@ -578,6 +615,7 @@ class AsyncSimRuntime:
+                     prepared.deadline_ns = self.clock.now_ns() + round(
+                         self.config["policy"]["timeout_s"] * 1_000_000_000
+                     )
++                request_wall_ns = self.clock.now_ns()
+                 try:
+                     worker.submit_latest(prepared)
+                 except AsyncSimRemoteError as exc:
+@@ -596,6 +634,13 @@ class AsyncSimRuntime:
+                     raise
+                 if self._virtual_delay_ns is not None:
+                     delivery_times[prepared.request_seq] = now_ns + self._virtual_delay_ns
++                    if self._response_timing == "synchronous_wait":
++                        from manimux.runtime.simulation_timing import wait_synchronous_response
++
++                        buffered_response, wait_event = wait_synchronous_response(
++                            worker, self.clock, self.client, prepared, request_wall_ns,
++                        )
++                        events.append(wait_event)
+                 self.scheduler.on_submitted(now_ns)
+                 request_seq = prepared.request_seq
+                 last_submitted = request_seq
+@@ -616,6 +661,7 @@ class AsyncSimRuntime:
+                 in_flight = True
+                 events.append({"kind": "inference_submitted", "request_seq": request_seq,
+                                "request_time_ns": now_ns,
++                               "request_wall_ns": request_wall_ns,
+                                **({"execution_before_inference": deepcopy(health["action_chunk"]),
+                                    "input_snapshot_ts": self._last_wire_snapshot["sim_ts"]}
+                                   if self._native_execution is not None else {}),
+@@ -662,6 +708,10 @@ class AsyncSimRuntime:
+                     continue
+                 observation = self.observe(include_vision=not self._inference_only_vision)
+                 now_ns = self._timeline_now_ns if self._simulation_timeline else self.clock.now_ns()
++                if self._simulation_timeline and self._pace_factor is not None:
++                    elapsed_sim_s = self._last_wire_snapshot["sim_ts"] - pace_sim_s
++                    paced_ns = round(elapsed_sim_s * 1e9 / float(self._pace_factor))
++                    self.clock.sleep_until_ns(pace_wall_ns + paced_ns)
+                 if self._simulation_timeline and not self._native_chunk_execution:
+                     origin_ns = control_origin_ns()
+                     if origin_ns != last_control_origin:
+@@ -736,7 +786,8 @@ class AsyncSimRuntime:
+                             events.append({"kind": "virtual_response", "request_seq": response.request_seq,
+                                            "wall_finished_ns": response.finished_time_ns,
+                                            "simulation_finished_ns": ready_ns,
+-                                           "response_delay_ns": self._virtual_delay_ns})
++                                           "response_delay_ns": self._virtual_delay_ns,
++                                           "timing_mode": self._response_timing})
+                             response = replace(response, finished_time_ns=ready_ns)
+                         try:
+                             chunk = self.adapter.decode_action(
+diff --git a/manimux/runtime/simulation_timing.py b/manimux/runtime/simulation_timing.py
+new file mode 100644
+index 0000000..1f1e78b
+--- /dev/null
++++ b/manimux/runtime/simulation_timing.py
+@@ -0,0 +1,65 @@
++"""Wait for sync policy replies and warm the policy without advancing simulation."""
++
++from __future__ import annotations
++
++from dataclasses import replace
++
++from manimux.policy_adapter import build_policy_adapter
++from manimux.runtime.inference import build_inference_strategy
++from manimux.runtime.warmup import PolicyWarmup
++
++
++def wait_synchronous_response(worker, clock, client, request, request_wall_ns):
++    before = client.health()["episode"]["sim_ts"]
++    response = worker.poll()
++    while response is None:
++        now = clock.now_ns()
++        if not worker.is_alive or now >= request.deadline_ns:
++            raise TimeoutError("policy did not return before the synchronous request deadline")
++        clock.sleep_until_ns(min(now + 1_000_000, request.deadline_ns))
++        response = worker.poll()
++
++    after = client.health()["episode"]["sim_ts"]
++    if before != after:
++        raise RuntimeError("simulation advanced during the synchronous inference wait")
++    if (response.session_id, response.request_seq) != (request.session_id, request.request_seq):
++        raise RuntimeError("synchronous policy response identity mismatch")
++    return response, {
++        "kind": "synchronous_inference_wait", "request_seq": request.request_seq,
++        "simulation_before_wait_s": before, "simulation_after_wait_s": after,
++        "measured_delay_ns": clock.now_ns() - request_wall_ns, "response_delay_ns": 0,
++    }
++
++
++def warm_policy(runtime, worker, count):
++    config = runtime.config
++    adapter = build_policy_adapter(
++        config["robot"], config["policy"], motion_limits=config["executor"]["motion_limits"],
++    )
++    adapter.validate(config["robot"], config["policy"])
++    clock = runtime.clock
++    warmup = PolicyWarmup(
++        config, worker=worker, strategy=build_inference_strategy(config),
++        adapter=adapter, session_id=runtime.session_id, clock=clock,
++    )
++    before = runtime.client.health()["episode"]["sim_ts"]
++    warmup.activate()
++    deadline = clock.now_ns() + round(config["policy"]["startup_timeout_s"] * 1e9)
++    while not warmup.complete:
++        now = clock.now_ns()
++        if now >= deadline:
++            raise TimeoutError("simulation policy warmup exceeded the startup timeout")
++        snapshot = runtime.observe()
++        snapshot = replace(snapshot, state=replace(snapshot.state, monotonic_ns=now))
++        warmup.advance(paused=warmup.completed_requests < count, snapshot=snapshot)
++        if warmup.phase == "error":
++            raise RuntimeError(warmup.error)
++        clock.sleep_until_ns(min(clock.now_ns() + 1_000_000, deadline))
++    after = runtime.client.health()["episode"]["sim_ts"]
++    if before != after:
++        raise RuntimeError("simulation advanced during policy warmup")
++    return {
++        "kind": "pre_rollout_warmup", "metadata": warmup.metadata(),
++        "events": warmup.take_events(), "simulation_time_before_s": before,
++        "simulation_time_after_s": after,
++    }
+diff --git a/tests/unit/test_asyncsim_runtime.py b/tests/unit/test_asyncsim_runtime.py
+index a5bcb11..11097d3 100644
+--- a/tests/unit/test_asyncsim_runtime.py
++++ b/tests/unit/test_asyncsim_runtime.py
+@@ -4,10 +4,12 @@ import time
+ import unittest
+ from dataclasses import replace
+ from pathlib import Path
++from tempfile import TemporaryDirectory
+ from types import SimpleNamespace
+ from unittest.mock import patch
+
+ import numpy as np
++import yaml
+
+ from manimux.cli import load_config
+ from manimux.embodiments.asyncsim import AsyncSimRobot, AsyncSimSensor
+@@ -210,6 +212,20 @@ def config():
+
+
+ class AsyncSimRuntimeTests(unittest.TestCase):
++    def test_synchronous_reply_waits_without_advancing_simulation(self):
++        from manimux.runtime.simulation_timing import wait_synchronous_response
++
++        sim, clock = FakeAsyncSim(), FixedClock()
++        request = SimpleNamespace(session_id="paired", request_seq=1, deadline_ns=1_010_000_000)
++        response = SimpleNamespace(session_id=request.session_id, request_seq=request.request_seq)
++        replies = iter((None, None, response))
++        worker = SimpleNamespace(is_alive=True, poll=lambda: next(replies))
++        result, receipt = wait_synchronous_response(worker, clock, sim, request, clock.now_ns())
++        self.assertIs(result, response)
++        self.assertEqual(receipt["simulation_before_wait_s"], receipt["simulation_after_wait_s"])
++        self.assertEqual(receipt["response_delay_ns"], 0)
++        self.assertEqual(receipt["measured_delay_ns"], 2_000_000)
++
+     def test_retired_environment_slot_is_rejected(self):
+         configured = config()
+         configured["robot"]["options"]["env_index"] = 1
+@@ -1166,16 +1182,26 @@ class AsyncSimRuntimeTests(unittest.TestCase):
+     def test_pi05_station_resolves_read_only_robodojo_checkpoint(self):
+         base = Path(__file__).resolve().parents[2]
+         source = base / "manimux/configs/experiments/asyncsim/robodojo_pi05_insert_key.yaml"
+-        local = base / "manimux/configs/local/asyncsim_pi05.example.yaml"
+-        configured = load_config(source, local=local)
+-        expected = configured["policy"]["expected_backend"]["model"]
+-        self.assertEqual(expected["model_root"], configured["policy_server"]["model_path"])
+-        self.assertEqual(expected["norm_stats_path"], configured["policy_server"]["norm_stats_path"])
+-        self.assertTrue(Path(expected["model_root"]).joinpath("params").is_dir())
+-        self.assertTrue(Path(expected["norm_stats_path"]).joinpath("norm_stats.json").is_file())
+         from manimux.servers.asyncsim_pi05 import resolve_server
+
+-        self.assertEqual(resolve_server(source, local)["model_path"], expected["model_root"])
++        with TemporaryDirectory() as scratch:
++            root = Path(scratch)
++            sample = base / "manimux/configs/local/asyncsim_pi05.example.yaml"
++            bindings = yaml.safe_load(sample.read_text())
++            bindings["paths"]["checkpoints"] = str(root / "checkpoints")
++            local = root / "station.yaml"
++            local.write_text(yaml.safe_dump(bindings))
++            configured = load_config(source, local=local)
++            expected = configured["policy"]["expected_backend"]["model"]
++            model, stats = (Path(expected[key]) for key in ("model_root", "norm_stats_path"))
++            self.assertTrue(model.is_relative_to(root / "checkpoints"))
++            self.assertTrue(stats.is_relative_to(root / "checkpoints"))
++            (model / "params").mkdir(parents=True)
++            stats.mkdir(parents=True, exist_ok=True)
++            (stats / "norm_stats.json").write_text("{}")
++            self.assertEqual(expected["model_root"], configured["policy_server"]["model_path"])
++            self.assertEqual(expected["norm_stats_path"], configured["policy_server"]["norm_stats_path"])
++            self.assertEqual(resolve_server(source, local)["model_path"], expected["model_root"])
+
+     def test_wrong_pi05_checkpoint_aborts_before_command(self):
+         source = Path(__file__).resolve().parents[2] / (

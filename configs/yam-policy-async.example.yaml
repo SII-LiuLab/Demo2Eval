@@ -7,13 +7,14 @@ algorithm: serial
 control_hz: 100
 chunk_steps: 32
 response_timing: fixed
-# Example for a measured 30 Hz endpoint. Use the delay measured for the selected checkpoint.
-response_delay_s: 0.1066074
-camera_delay_s: 0.03333333333333333
+# Illustrative delays for a fixture. Use the measured delays for a benchmark run.
+response_delay_s: 0.1
+camera_delay_frames: 1
 camera_capture_phase_s:
+  # Replace these keys with the scene's sensor names and use distinct capture phases.
   left: 0.0
-  top: 0.0016559604209562357
-  right: 0.016710680816442277
+  top: 0.005
+  right: 0.015
 inference_only_vision: true
 cache_snapshot_payloads: true
 audit_native_timing: true

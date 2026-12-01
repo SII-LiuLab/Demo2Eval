@@ -131,6 +131,11 @@ def _material_config(path: Path, default_restitution: str) -> None:
 
 
 def snapshot(source: Path, runtime: Path, ledger: Path, *, policy_adapters: tuple[str, ...] = ()):
+    if not (source / "XPolicyLab/client_server").is_dir():
+        raise FileNotFoundError(
+            f"RoboDojo at {source} needs its recorded XPolicyLab transport sources. "
+            "Run git -C <RoboDojo> submodule update --init --checkout XPolicyLab."
+        )
     runtime.mkdir(parents=True, exist_ok=True)
     for name in ["env", "utils", "src"]:
         shutil.copytree(

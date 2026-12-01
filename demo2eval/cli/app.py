@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -77,11 +78,14 @@ def main(argv=None):
     dashboard.add_argument("runs", nargs="*", type=Path, help="run directories to add or remove")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT)
     dashboard_mode = dashboard.add_mutually_exclusive_group()
-    dashboard_mode.add_argument("--open", action="store_true", help="open the dashboard in a browser")
+    dashboard_mode.add_argument(
+        "--open", action="store_true", help="open the dashboard in a browser"
+    )
     dashboard_mode.add_argument("--stop", action="store_true", help="stop the local viewer")
     dashboard_mode.add_argument("--remove", action="store_true", help="unregister run directories")
     doctor = sub.add_parser("doctor", help="check the local portable runtime")
     doctor.add_argument("--tools", type=Path)
+    doctor.add_argument("--async-config", type=Path, help="check AsyncSim and ManiMux imports")
     cancel = sub.add_parser("cancel")
     cancel.add_argument("run_id")
     sub.add_parser("status")
@@ -255,6 +259,13 @@ def main(argv=None):
                 name: capability.probe()
                 for name, capability in Registry.load(args.tools).capabilities.items()
             }
+        if args.async_config:
+            from demo2eval.adapters.backends.asyncsim import probe_controller, read_configuration
+
+            try:
+                report["controller"] = probe_controller(read_configuration(args.async_config))
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                parser.error(str(error))
         print(yaml.safe_dump(report, sort_keys=False))
         return int(not report["ffmpeg"] or not report["ffprobe"])
     elif args.command == "asset":
@@ -491,6 +502,17 @@ def main(argv=None):
             return main(bundles.run_arguments(args))
         print(yaml.safe_dump(bundles.dispatch(args), sort_keys=False))
     elif args.command in {"native", "replay", "inspect", "optics", "evaluate"}:
+        settings = None
+        if args.command == "evaluate" and args.async_config:
+            from demo2eval.adapters.backends.asyncsim import check_sources, read_configuration
+
+            if not args.policy_config:
+                parser.error("AsyncSim requires --policy-config")
+            try:
+                settings = read_configuration(args.async_config)
+                check_sources(settings)
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
         if (
             args.command == "replay"
             and args.capture_buffers
@@ -582,12 +604,9 @@ def main(argv=None):
         inputs += runtime_inputs(runtime)
         outputs = (args.output, args.output.with_suffix(".npz"))
         if args.command == "evaluate":
-            if args.async_config:
-                from demo2eval.adapters.backends.asyncsim import read_configuration, source_inputs
+            if settings is not None:
+                from demo2eval.adapters.backends.asyncsim import source_inputs
 
-                if not args.policy_config:
-                    parser.error("AsyncSim requires --policy-config")
-                settings = read_configuration(args.async_config)
                 environment["DEMO2EVAL_ASYNC_CONFIG"] = str(args.async_config.resolve())
                 if settings.contact_subjects:
                     environment["DEMO2EVAL_CONTACT_SUBJECTS"] = json.dumps(

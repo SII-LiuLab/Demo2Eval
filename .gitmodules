@@ -4,3 +4,6 @@
 [submodule "RoboDojo"]
 	path = RoboDojo
 	url = https://github.com/Melatonin-Amos/RoboDojo.git
+[submodule "ManiMux"]
+	path = ManiMux
+	url = https://github.com/Melatonin-Amos/manimux.git

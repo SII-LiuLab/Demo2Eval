@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Reconstruct and evaluate robot demonstrations with reproducible native replay"
 requires-python = ">=3.11"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE"]
+license-files = ["LICENSE", "NOTICE", "licenses/*.txt"]
 readme = "README.md"
 dependencies = ["numpy>=1.26,<2", "scipy>=1.15,<2", "pydantic>=2.11,<3", "PyYAML>=6,<7", "Pillow>=11,<13", "h5py>=3.12,<4", "trimesh>=4,<6", "pycollada>=0.9,<1"]
 
@@ -19,7 +19,7 @@ policy-client = [
     "msgpack>=1,<2",
     "msgpack-numpy>=0.4.8,<0.5",
     "opencv-python-headless>=4.10,<5",
-    "websockets>=14,<17",
+    "websockets>=12,<17",
 ]
 
 [project.scripts]

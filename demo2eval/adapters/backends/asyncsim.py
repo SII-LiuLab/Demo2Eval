@@ -136,12 +136,62 @@ def read_configuration(path: Path) -> AsyncEvaluation:
     return AsyncEvaluation.model_validate(resolve_document(path)[0])
 
 
+def controller_root(settings: AsyncEvaluation) -> Path:
+    return settings.manimux_source or settings.source / "manimux"
+
+
+def check_sources(settings: AsyncEvaluation) -> None:
+    for root, entry, component in (
+        (settings.source, "async_server/server.py", "AsyncSim"),
+        (controller_root(settings), "manimux/runtime/asyncsim.py", "ManiMux"),
+    ):
+        if not (root / entry).is_file():
+            raise ValueError(
+                f"{component} source is missing {entry} under {root}. "
+                "Initialize the recorded submodule or set its path in configs/local.yaml."
+            )
+    python = settings.controller_python
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise ValueError(
+            f"Controller Python is missing or not executable: {settings.controller_python}"
+        )
+
+
+def controller_environment(settings: AsyncEvaluation) -> dict[str, str]:
+    libraries = [Path(__file__).resolve().parents[3], controller_root(settings), settings.source]
+    pythonpath = [str(path) for path in libraries]
+    if extra := os.environ.get("DEMO2EVAL_POLICY_LIBRARIES"):
+        pythonpath.append(extra)
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(pythonpath)}
+
+
+def probe_controller(settings: AsyncEvaluation) -> dict:
+    """Import the configured sources in the isolated controller environment."""
+    check_sources(settings)
+    probe = subprocess.run(
+        [
+            str(settings.controller_python), "-c",
+            "from async_benchmark.robodojo_runtime import build_robodojo_runtime\n"
+            "from async_server.transport import WebSocketTransport\n"
+            "from manimux.cli import load_config\n"
+            "from manimux.runtime.asyncsim import AsyncSimRuntime",
+        ],
+        env=controller_environment(settings), capture_output=True, text=True, timeout=30,
+    )
+    if probe.returncode:
+        raise ValueError(f"Controller imports failed:\n{probe.stderr.strip()}")
+    return {
+        "asyncsim": str(settings.source), "manimux": str(controller_root(settings)),
+        "controller_python": str(settings.controller_python), "imports": "ok",
+    }
+
+
 def source_inputs(settings: AsyncEvaluation) -> tuple[Path, ...]:
     """Freeze imported runtime code and the defaults merged by ManiMux's loader."""
     roots = [
         settings.source / path for path in ("async_runtime", "async_server", "async_benchmark")
     ]
-    roots.append((settings.manimux_source or settings.source / "manimux") / "manimux")
+    roots.append(controller_root(settings) / "manimux")
     runtime_files = tuple(
         path
         for directory in roots
@@ -826,15 +876,6 @@ def evaluate(
                 groups=binding.actions.canonical_mapper.group_dims,
             )
             controller_path.write_text(yaml.safe_dump(config, sort_keys=False))
-            libraries = [
-                str(Path(__file__).resolve().parents[3]),
-                str(settings.source),
-                str(settings.source / "manimux"),
-                os.environ.get("DEMO2EVAL_POLICY_LIBRARIES", ""),
-            ]
-            if settings.manimux_source is not None:
-                libraries[1:3] = [str(settings.manimux_source), str(settings.source)]
-            controller_env = {**os.environ, "PYTHONPATH": os.pathsep.join(libraries)}
             argv = [
                 str(settings.controller_python),
                 "-u",
@@ -853,7 +894,9 @@ def evaluate(
                 argv.append("--audit-native-timing")
             if limit := os.environ.get("DEMO2EVAL_POLICY_ACTION_LIMIT"):
                 argv.extend(["--steps", limit])
-            process = spawn_process(argv, env=controller_env, stdout=log, stderr=log)
+            process = spawn_process(
+                argv, env=controller_environment(settings), stdout=log, stderr=log
+            )
 
             def watch():
                 try:

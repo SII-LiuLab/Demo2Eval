@@ -1,6 +1,7 @@
 version: asyncsim-evaluation-1
-source: /path/to/AsyncSim
-controller_python: /path/to/asyncsim-controller/bin/python
+source: ${asyncsim_source}
+controller_python: ${controller_python}
+manimux_source: ${manimux_source}
 # This runner still advances physics during inference with the serial scheduler.
 algorithm: serial
 control_hz: 100

@@ -5,3 +5,9 @@ Copyright 2026 demo2eval contributors.
 The repository carries forward project-authored code from the research harness
 and related reconstruction work. See the setup guide for upstream runtimes,
 tooling, model checkpoints, and their respective license and access terms.
+
+The YAM gripper control model adapts code from i2rt by I2RT Robotics.
+See licenses/i2rt-MIT.txt for the upstream license.
+
+The optional ManiMux compatibility patch applies to MIT-licensed ManiMux source.
+See licenses/manimux-MIT.txt for the upstream license.

@@ -1,11 +1,14 @@
 paths:
   python: ${project}/.venv/bin/python
   isaac_python: /configure/robodojo-env/bin/python
-  robodojo: /configure/RoboDojo
+  robodojo: ${project}/RoboDojo
   robot_asset: /configure/robot_bundle/robot.usd
   tool_root: /configure/local_tools
   codex: /configure/codex
   # Uncomment optional paths used by the profiles you enable.
+  # asyncsim_source: ${project}/AsyncSim
+  # manimux_source: ${project}/workbench/dependencies/manimux
+  # controller_python: ${manimux_source}/.venv/bin/python
   # perception_python: /configure/gsplat-env/bin/python
   # gsplat_source: /configure/gsplat
   # gsplat_toolkit: /configure/cuda-toolkit-root
