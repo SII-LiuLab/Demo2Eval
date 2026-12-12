@@ -392,6 +392,81 @@ function setupWorkcell() {
   measure();
 }
 
+function setupGallery() {
+  const strip = document.querySelector("#film-strip");
+  const slides = [...strip.querySelectorAll(".film-slide")];
+  const indexNav = document.querySelector(".highlight-index");
+  const indexLinks = [...indexNav.querySelectorAll("a")];
+  indexLinks.forEach(link => {
+    const text = link.textContent;
+    link.title = text;
+    link.setAttribute("aria-label", text);
+  });
+  const previous = document.querySelector("#previous-slide");
+  const next = document.querySelector("#next-slide");
+  const readout = document.querySelector("#slide-readout");
+  let selected = -1;
+  let positions = [];
+  let frame = 0;
+
+  function update() {
+    frame = 0;
+    const left = strip.scrollLeft;
+    let index = 0;
+    for (let i = 1; i < positions.length; i++) {
+      if (Math.abs(positions[i] - left) < Math.abs(positions[index] - left)) index = i;
+    }
+    if (index === selected) return;
+    selected = index;
+    previous.disabled = selected === 0;
+    next.disabled = selected === slides.length - 1;
+    slides.forEach((slide, i) => {
+      for (const item of [slide, indexLinks[i]]) {
+        if (i === index) item.setAttribute("aria-current", "true");
+        else item.removeAttribute("aria-current");
+      }
+    });
+    const count = document.createElement("span");
+    count.textContent = String(index + 1).padStart(2, "0") + " / " + String(slides.length).padStart(2, "0");
+    readout.replaceChildren(count, document.createTextNode(" " + slides[index].dataset.slideTitle));
+  }
+
+  function measure() {
+    const first = slides[0].getBoundingClientRect().left;
+    positions = slides.map(slide => slide.getBoundingClientRect().left - first);
+    update();
+  }
+
+  function go(index) {
+    strip.scrollTo({ left: positions[cap(index, 0, slides.length - 1)], behavior: motion.matches ? "instant" : "smooth" });
+  }
+
+  strip.addEventListener("click", event => {
+    const slide = event.target.closest(".film-slide");
+    if (!slide || event.target.closest("a")) return;
+    if (slides.indexOf(slide) !== selected) go(slides.indexOf(slide));
+    else if (event.target.closest(".slide-media")) slide.querySelector(".slide-play").click();
+  });
+  previous.addEventListener("click", () => go(selected - 1));
+  next.addEventListener("click", () => go(selected + 1));
+  indexLinks.forEach((link, i) => link.addEventListener("click", event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    go(i);
+  }));
+  strip.addEventListener("keydown", event => {
+    const index = { ArrowRight: selected + 1, ArrowLeft: selected - 1, Home: 0, End: slides.length - 1 }[event.key];
+    if (index === undefined) return;
+    event.preventDefault();
+    go(index);
+    if (event.target.closest("a")) slides[cap(index, 0, slides.length - 1)].querySelector(".slide-play").focus({ preventScroll: true });
+  });
+  strip.addEventListener("scroll", () => { if (!frame) frame = requestAnimationFrame(update); }, { passive: true });
+  window.addEventListener("resize", measure);
+  document.querySelector(".gallery-arrows").hidden = false;
+  measure();
+}
+
 function setupFilm() {
   const dialog = document.querySelector("#film-dialog");
   if (typeof dialog.showModal !== "function") return;
@@ -400,6 +475,11 @@ function setupFilm() {
   const caption = dialog.querySelector("#film-description");
   const clips = {
     feature: ["Demo2Eval project film", "Five tasks, from passing a coin between grippers to catching a moving block. Watch how the predictions compare with real trials."],
+    coin: ["Coin insertion", "Real recording above, simulation below. Watch the right wrist as the coin reaches the slot."],
+    clock: ["Rotating alarm clock", "Real recording above, simulation below. The right wrist follows the press on the outer button."],
+    scale: ["Manual resets", "The film illustrates how resetting a physical workbench differs from running many simulated rollouts in parallel."],
+    reconstruction: ["Scene reconstruction", "Three camera views and a recorded trajectory guide the scene build and its replay."],
+    timing: ["Conveyor execution timing", "The same policy runs with synchronous and asynchronous execution while a conveyor moves."],
   };
   const controls = dialog.querySelector(".clip-tools");
   const inspect = dialog.querySelector("#film-inspect");
@@ -529,8 +609,11 @@ function setupContent() {
       else onApproach(host, upgrade, "-58px 0px 460px 0px");
     }
   }
+  loadFor("replay-inspector", "../replay/inspector.js");
+  loadFor("demo-scenes", "../scenes/viewer.js");
   // Upgrading an offscreen chart above a deep link can move the destination on WebKit.
   loadFor("agreement-figure", "../figures/agreement.js", "AgreementFigure");
+  loadFor("fidelity-bench", "../figures/fidelity-bench.js", "FidelityBench");
 }
 
 function setupNavigation() {
@@ -629,6 +712,7 @@ function setupCitation() {
 }
 
 setupWorkcell();
+setupGallery();
 setupFilm();
 setupContent();
 setupNavigation();

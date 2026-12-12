@@ -40,14 +40,14 @@
     <div class="nav-inner measure">
       <a class="wordmark" href="#top">Demo2Eval</a>
       <nav class="wide-nav" aria-label="Research chapters">
-        <a href="#results">Results</a>
+        <a href="#results">Results</a><a href="#highlights">Highlights</a><a href="#reconstruction">Reconstruction</a><a href="#scenes">Scenes</a>
       </nav>
       <div class="nav-tools">
         <details class="small-nav">
           <summary>Explore <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg></summary>
           <nav aria-label="Mobile research chapters">
-            <a href="#results">Results</a>
-            <a href="#resources">Resources</a>
+            <a href="#results">Results</a><a href="#highlights">Highlights</a><a href="#reconstruction">Reconstruction</a><a href="#scenes">Scenes</a>
+            <a href="#fidelity">Scene fidelity</a><a href="#resources">Resources</a>
             <a href="media/video/feature-film.mp4" data-film="feature">Project film</a><a href="https://github.com/SII-LiuLab/Demo2Eval">Code</a>
           </nav>
         </details>
@@ -134,6 +134,140 @@
       </div>
     </section>
 
+    <section class="highlights dark" id="highlights" aria-labelledby="highlights-title">
+      <div class="highlights-head measure">
+        <h2 id="highlights-title">Research highlights.</h2>
+        <a class="action light-action" href="media/video/feature-film.mp4" data-film="feature"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Watch the film <span class="duration">1:35</span></a>
+      </div>
+      <div class="film-strip" id="film-strip" tabindex="0" role="region" aria-roledescription="carousel" aria-label="Study highlights">
+        <article class="film-slide coin" id="film-coin" data-slide-title="Coin insertion" aria-label="Coin insertion">
+          <div class="slide-media">
+            <picture><source media="(max-width: 850px)" data-photo-set="media/precision/coin-cover-mobile.webp?v=7"><img data-photo="media/precision/coin-cover.webp?v=7" width="1440" height="1440" alt="A gripper holds a thin coin over the slot in the blue lid, reconstructed." hidden></picture>
+            <noscript><img src="media/precision/coin-cover-small.webp?v=7" width="420" height="420" alt="A gripper holds a thin coin over the slot in the blue lid, reconstructed." loading="lazy"></noscript>
+          </div>
+          <div class="slide-shade"></div>
+          <div class="slide-content">
+            <span class="detail-label">Coin insertion</span>
+            <h3>A coin on edge.<br> A 4.8 mm slot.</h3><p>After the handoff, the right gripper has to line up the coin’s edge with the slit in the lid.</p>
+            <a class="slide-play" href="media/precision/coin.mp4?v=7" data-film="coin" aria-label="Coin insertion · Compare real and replay"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Real vs. replay <span class="duration">0:15</span></a>
+          </div>
+        </article>
+        <article class="film-slide clock" id="film-clock" data-slide-title="Rotating alarm clock" aria-label="Rotating alarm clock">
+          <div class="slide-media">
+            <picture><source media="(max-width: 850px)" data-photo-set="media/precision/clock-cover-mobile.webp?v=7"><img data-photo="media/precision/clock-cover.webp?v=7" width="1440" height="1440" alt="The gripper tip approaches the outer turquoise button as the clock turns, reconstructed." hidden></picture>
+            <noscript><img src="media/precision/clock-cover-small.webp?v=7" width="420" height="420" alt="The gripper tip approaches the outer turquoise button as the clock turns, reconstructed." loading="lazy"></noscript>
+          </div>
+          <div class="slide-shade"></div>
+          <div class="slide-content">
+            <span class="detail-label">Rotating alarm clock</span>
+            <h3>The button<br> keeps moving.</h3><p>As the clock turns, the gripper tracks the outer button and presses it before it moves out of reach.</p>
+            <a class="slide-play" href="media/precision/clock.mp4?v=7" data-film="clock" aria-label="Rotating alarm clock · Compare real and replay"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Real vs. replay <span class="duration">0:10</span></a>
+          </div>
+        </article>
+        <article class="film-slide resets" id="film-resets" data-slide-title="Manual resets" aria-label="Manual resets">
+          <div class="slide-media">
+            <img data-photo="media/editorial/scale.webp" width="1440" height="810" alt="A real workbench and a nearby operator, beside overhead views of the four YAM tasks." hidden>
+            <noscript><img src="media/editorial/scale-small.webp" width="1440" height="810" alt="A real workbench and a nearby operator, beside overhead views of the four YAM tasks." loading="lazy"></noscript>
+          </div>
+          <div class="slide-shade"></div>
+          <div class="slide-content"><h3>Every trial begins<br> with a reset.</h3><p>A person resets the physical workcell between trials. A simulation can reset many copies at once.</p>
+            <a class="slide-play" href="media/video/scale.mp4" data-film="scale"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Watch resets</a>
+          </div>
+        </article>
+        <article class="film-slide rebuild" id="film-rebuild" data-slide-title="Scene reconstruction" aria-label="Scene reconstruction">
+          <div class="slide-media">
+            <img data-photo="media/editorial/reconstruction.webp" width="1440" height="810" alt="Multiple views of the reconstructed YAM workcell." hidden>
+            <noscript><img src="media/editorial/reconstruction-small.webp" width="1440" height="810" alt="Multiple views of the reconstructed YAM workcell." loading="lazy"></noscript>
+          </div>
+          <div class="slide-shade"></div>
+          <div class="slide-content"><h3>Three views of one<br> demonstration.</h3><p>Camera frames, robot states and actions locate the workcell. A replay tests what the reconstruction gets right.</p>
+            <a class="slide-play" href="media/video/reconstruction.mp4" data-film="reconstruction"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Watch reconstruction</a>
+          </div>
+        </article>
+        <article class="film-slide inference" id="film-timing" data-slide-title="Inference timing" aria-label="Inference timing">
+          <div class="slide-media">
+            <img data-photo="media/editorial/timing.webp" width="1440" height="810" alt="The same film frame shows the paused synchronous conveyor in gray and the asynchronous conveyor in color." hidden>
+            <noscript><img src="media/editorial/timing-small.webp" width="1440" height="810" alt="The same film frame shows the paused synchronous conveyor in gray and the asynchronous conveyor in color." loading="lazy"></noscript>
+          </div>
+          <div class="slide-shade"></div>
+          <div class="slide-content"><h3>The belt moves<br> during inference.</h3><p>Run the same policy beside a moving target. The object can travel while the next command is computed.</p>
+            <a class="slide-play" href="media/video/timing.mp4" data-film="timing"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Watch the conveyor</a>
+          </div>
+        </article>
+        <article class="film-slide trials" id="film-results" data-slide-title="Physical trials" aria-label="Physical trials">
+          <div class="slide-media">
+            <img data-photo="media/editorial/agreement.webp" width="1440" height="810" alt="YAM manipulation tasks used for comparison with physical trials." hidden>
+            <noscript><img src="media/editorial/agreement-small.webp" width="1440" height="810" alt="YAM manipulation tasks used for comparison with physical trials." loading="lazy"></noscript>
+          </div>
+          <div class="slide-shade"></div>
+          <div class="slide-content"><h3>Check the prediction<br> on hardware.</h3><p>When the scene kept moving, six predictions came closer to real success rates. Four stayed the same.</p>
+            <a class="slide-play" href="#results"><svg class="icon" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg> Compare five tasks</a>
+          </div>
+        </article>
+      </div>
+      <div class="gallery-foot measure">
+        <nav class="highlight-index" aria-label="Choose a highlight">
+          <a href="#film-coin">Coin insertion</a><a href="#film-clock">Rotating alarm clock</a><a href="#film-resets">Manual resets</a><a href="#film-rebuild">Reconstruction</a><a href="#film-timing">Execution timing</a><a href="#film-results">Physical trials</a>
+        </nav>
+        <p id="slide-readout" aria-live="polite" aria-atomic="true"><span>01 / 06</span> Coin insertion</p>
+        <div class="gallery-arrows" hidden>
+          <button type="button" id="previous-slide" class="round-button" aria-label="Previous highlight" aria-controls="film-strip"><svg class="icon"><use href="#left"/></svg></button>
+          <button type="button" id="next-slide" class="round-button" aria-label="Next highlight" aria-controls="film-strip"><svg class="icon"><use href="#right"/></svg></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="observation light" id="reconstruction" aria-labelledby="reconstruction-title">
+      <div class="measure">
+        <header class="chapter-intro chapter">
+          <h2 id="reconstruction-title">Replay the same motion.</h2>
+          <p>Compare the demonstration with its simulation. Switch views or step through earlier rounds to see what changed.</p>
+        </header>
+        <replay-inspector id="replays">
+          <figure class="inspector-fallback">
+            <div><img src="replay/frames/coin/right-real.webp" width="640" height="480" alt="Coin insertion in the real right-wrist camera at 13 seconds." loading="lazy"></div>
+            <div><img src="replay/frames/coin/right-hd.webp?v=7" width="1600" height="1200" alt="The simulated right-wrist view of the coin over the slot." loading="lazy"></div>
+            <figcaption>Coin insertion, seen from the right wrist. <a href="media/precision/coin.mp4?v=7" data-film="coin">Watch a matched coin replay</a>.</figcaption>
+          </figure>
+        </replay-inspector>
+        <div class="method-notes">
+          <div>
+            <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M33 14a14 14 0 1 0 .5 11M33 5v9h-9"/><path d="m17 14 9 6-9 6z"/></svg>
+            <h3>Replay and refine.</h3>
+            <p>If a grasp or release differs from the recording, Demo2Eval adjusts the scene and replays the same motion.</p>
+          </div>
+          <div>
+            <svg viewBox="0 0 40 40" aria-hidden="true"><path d="m20 4 16 8-16 8-16-8zM4 20l16 8 16-8M4 28l16 8 16-8"/></svg>
+            <h3>Check other scenes.</h3>
+            <p>When an error recurs, Demo2Eval tests the change on other demonstrations before reusing it.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="orbit light" id="scenes" aria-labelledby="scenes-title">
+      <div class="measure">
+        <header class="scene-head">
+          <h2 id="scenes-title">Explore the reconstructions.</h2>
+          <p>Drag to turn and tilt. Open either scene for a closer look.</p>
+        </header>
+        <div class="scene-pair">
+          <demo-scenes scene="yam"><figure class="scene-link"><a href="scenes/yam/poster.webp"><img loading="lazy" src="scenes/yam/poster.webp" width="896" height="504" alt="Block stacking on YAM"></a></figure></demo-scenes>
+          <demo-scenes scene="droid"><figure class="scene-link"><a href="scenes/droid/poster.webp"><img loading="lazy" src="scenes/droid/poster.webp" width="896" height="504" alt="Donut transfer on DROID"></a></figure></demo-scenes>
+        </div>
+      </div>
+    </section>
+
+    <section class="fidelity light" id="fidelity" aria-labelledby="fidelity-title">
+      <div class="measure">
+        <header class="evidence-heading chapter">
+          <h2 id="fidelity-title">Do the objects move correctly?</h2>
+          <p>Across ten demonstrations, we compare how far each object travels, which way it moves and whether the robot finishes the task.</p>
+        </header>
+        <fidelity-bench><div class="data-fallback"><h3>Visual and physical fidelity on DROID-10</h3><p>All ten recorded trajectories completed their tasks in simulation. Demo2Eval had a mean displacement error of 1.89 cm, compared with 1.79 cm for WorldMirror. The five-method comparison also reports image metrics, mask overlap and motion direction.</p></div></fidelity-bench>
+      </div>
+    </section>
+
     <footer class="resources" id="resources">
       <div class="measure resource-layout">
         <div class="publication"><h2>Resources.</h2><p class="citation-title">Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</p><p class="citation-authors">Kaifeng Zheng, <a href="https://melatonin-amos.github.io/">Yiyang Jin</a>, <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang Gong</a>, <a href="https://yangxue.site/">Xue Yang</a>, and <a href="https://minghuanliu.com/">Minghuan Liu</a></p>
@@ -154,7 +288,7 @@
       <button type="button" data-resume hidden>Resume</button>
       <button type="button" data-slow aria-pressed="false">0.5×</button>
     </div>
-    <p id="film-description"></p><a class="film-inspect" id="film-inspect" hidden>Compare with the recording</a>
+    <p id="film-description"></p><a class="film-inspect" href="#replays" id="film-inspect" hidden>Compare with the recording</a>
   </dialog>
 </body>
 </html>
