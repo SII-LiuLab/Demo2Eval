@@ -616,7 +616,7 @@ function setupContent() {
     for (const host of document.querySelectorAll(selector)) {
       const upgrade = () => {
         if (!modules.has(path)) {
-          const version = selector === "demo-scenes" || selector === "replay-inspector" ? 12 : 7;
+          const version = selector === "demo-scenes" ? 14 : selector === "replay-inspector" ? 12 : 7;
           modules.set(path, import(path + "?v=" + version).then(module => {
             if (component && !customElements.get(selector)) customElements.define(selector, module[component]);
           }));
