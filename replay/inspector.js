@@ -43,7 +43,8 @@ class ReplayInspector extends HTMLElement {
     const root = this.attachShadow({ mode: "open" });
     root.innerHTML = `
       <link rel="stylesheet" href="${sheet}">
-      <div class="lab">
+      <slot></slot>
+      <div class="lab" hidden>
         <div class="task-list" role="group" aria-label="YAM task"></div>
         <div class="toolbar">
           <fieldset><legend>Camera</legend><div class="choices cameras"></div></fieldset>
@@ -64,6 +65,13 @@ class ReplayInspector extends HTMLElement {
         </figure>
       </div>`;
     const get = selector => root.querySelector(selector);
+    // Keep the original pair on screen until both the controls and the
+    // images are ready. Shadow stylesheets do not block the first paint.
+    const skin = get("link");
+    const styled = skin.sheet ? Promise.resolve(true) : new Promise(resolve => {
+      skin.addEventListener("load", () => resolve(true), {once: true});
+      skin.addEventListener("error", () => resolve(false), {once: true});
+    });
     const list = get(".task-list");
     const cameraList = get(".cameras");
     const roundList = get(".rounds");
@@ -160,7 +168,11 @@ class ReplayInspector extends HTMLElement {
       return show();
     };
     this.addEventListener("select-replay", selectReplay);
-    await selectReplay();
+    const [available] = await Promise.all([styled, selectReplay()]);
+    if (available) {
+      get("slot").remove();
+      get(".lab").hidden = false;
+    }
   }
 }
 customElements.define("replay-inspector", ReplayInspector);

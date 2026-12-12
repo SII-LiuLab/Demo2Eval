@@ -88,7 +88,15 @@ function bottleRollout(opening, mobile) {
     movie.currentTime = Number(slider.value);
     time();
   });
-  return (show, restart = false, leaving = false) => {
+  function prepare() {
+    if (portrait === mobile.matches) return;
+    movie.classList.remove("ready");
+    portrait = mobile.matches;
+    movie.defaultPlaybackRate = speed;
+    movie.preload = "auto";
+    movie.src = "media/build/rollout" + (portrait ? "-mobile" : "") + ".mp4";
+  }
+  function present(show, restart = false, leaving = false) {
     // Stop the transport while the last half of the workcell leaves the page.
     // Keep the frame in place until the section is fully out of view.
     if (show && leaving) {
@@ -111,10 +119,7 @@ function bottleRollout(opening, mobile) {
     if (portrait !== mobile.matches) {
       const saved = movie.currentTime;
       const resume = !movie.paused;
-      movie.classList.remove("ready");
-      portrait = mobile.matches;
-      movie.defaultPlaybackRate = speed;
-      movie.src = "media/build/rollout" + (portrait ? "-mobile" : "") + ".mp4";
+      prepare();
       if (switching) {
         movie.currentTime = saved;
         if (!resume) { movie.load(); movie.currentTime = saved; return; }
@@ -125,7 +130,8 @@ function bottleRollout(opening, mobile) {
     if (!switching) movie.currentTime = restart || motion.matches ? 0 : 3.1;
     time();
     if (!motion.matches || restart || switching) play();
-  };
+  }
+  return { present, prepare };
 }
 
 function setupWorkcell() {
@@ -140,7 +146,10 @@ function setupWorkcell() {
   const note = opening.querySelector(".stage-note");
   const svg = layers.querySelector(".traces");
   const mobile = matchMedia(layers.querySelector("source").media);
-  const rollout = bottleRollout(opening, mobile);
+  const { present: rollout, prepare } = bottleRollout(opening, mobile);
+  const cover = layers.querySelector(".cover-layer img");
+  cover.addEventListener("load", schedule);
+  cover.addEventListener("error", schedule);
   const names = ["samples", "geometry", "materials", "replay"];
   const captions = [
     ["From one demonstration.", "The first points trace the workcell."],
@@ -176,6 +185,7 @@ function setupWorkcell() {
     source.srcset = "media/build/" + names[index] + "-mobile.webp?v=7";
     const img = new Image();
     img.alt = "";
+    img.fetchPriority = "high";
     img.decoding = "async";
     const state = { picture, ready: false };
     states.set(index, state);
@@ -311,6 +321,14 @@ function setupWorkcell() {
     note.hidden = !pinned || depart < .77;
     note.style.opacity = ease((depart - .77) / .23);
     const last = p > .605;
+    // Warm only the opening that's actually on screen. Give the cover and
+    // its three transitions a head start before buffering the same video
+    // element Eval will play, including on a first visit without scrolling.
+    if (!last && cover.complete && !document.hidden && !navigator.connection?.saveData) {
+      const stills = [0, 1, 2].map(fetchLayer);
+      loadTrace();
+      if (p >= .18 || stills.every(s => s.ready || s.failed)) prepare();
+    }
     if (last) {
       if (selected !== 4) tracePaths(0);
       status(4);
@@ -387,6 +405,7 @@ function setupWorkcell() {
   }
   window.addEventListener("scroll", schedule, { passive: true });
   window.addEventListener("resize", measure);
+  document.addEventListener("visibilitychange", schedule);
   motion.addEventListener("change", measure);
   document.fonts?.ready.then(measure);
   measure();
@@ -580,20 +599,24 @@ function setupFilm() {
 }
 
 function setupContent() {
-  for (const image of document.querySelectorAll("img[data-photo]")) {
-    onApproach(image.closest(".slide-media, .policy-photo"), () => {
-      for (const source of image.parentElement.querySelectorAll("source[data-photo-set]")) source.srcset = source.dataset.photoSet;
-      image.src = image.dataset.photo;
-      image.hidden = false;
-    }, "110px");
+  function showPhoto(image) {
+    for (const source of image.parentElement.querySelectorAll("source[data-photo-set]")) source.srcset = source.dataset.photoSet;
+    image.src = image.dataset.photo;
+    image.hidden = false;
   }
+  // The horizontal strip clips its offscreen slides. Warm its small covers
+  // as a group before a swipe, without downloading the films themselves.
+  onApproach(document.querySelector("#film-strip"), strip => {
+    for (const image of strip.querySelectorAll("img[data-photo]")) showPhoto(image);
+  }, "800px 0px");
+  onApproach(document.querySelector(".policy-photo"), box => showPhoto(box.querySelector("img")), "480px");
 
   const modules = new Map();
   function loadFor(selector, path, component) {
     for (const host of document.querySelectorAll(selector)) {
       const upgrade = () => {
         if (!modules.has(path)) {
-          const version = selector === "demo-scenes" ? 11 : 7;
+          const version = selector === "demo-scenes" || selector === "replay-inspector" ? 12 : 7;
           modules.set(path, import(path + "?v=" + version).then(module => {
             if (component && !customElements.get(selector)) customElements.define(selector, module[component]);
           }));
@@ -606,8 +629,8 @@ function setupContent() {
           host.append(note);
         });
       };
-      // Start the complete scene downloads on page load, before the first drag.
-      if (selector === "agreement-figure" || selector === "demo-scenes") upgrade();
+      if (selector === "agreement-figure") upgrade();
+      else if (selector === "replay-inspector") onApproach(host, upgrade, "-58px 0px 1300px 0px");
       else onApproach(host, upgrade, "-58px 0px 460px 0px");
     }
   }

@@ -118,6 +118,28 @@ replay-inspector, demo-scenes, fidelity-bench, timing-figure, timing-bench, agre
 .inspector-fallback { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; align-items: start; }
 .inspector-fallback > div { aspect-ratio: 4 / 3; background: #e9e8e4; }
 .inspector-fallback img { width: 100%; height: auto; }
+/* Reserve the task strip and camera controls while the fallback pair is
+   visible, including when entering from the Scenes deep link. */
+@media (scripting: enabled) {
+  replay-inspector:not(.unavailable) .inspector-fallback {
+    max-width: 1170px;
+    margin-inline: auto;
+    padding-top: calc(clamp(54px,6.6vw,82px) + 139px);
+    column-gap: 2px;
+  }
+  @media (min-width: 900px) and (max-height: 820px) {
+    replay-inspector:not(.unavailable) .inspector-fallback {
+      max-width: min(1170px, 124svh);
+      padding-top: calc(max(50px,8.2svh) + 119px);
+    }
+  }
+  @media (max-width: 750px) {
+    replay-inspector:not(.unavailable) .inspector-fallback { padding-top: calc(clamp(42px,11vw,65px) + 215px); }
+  }
+  @media (max-width: 560px) {
+    replay-inspector:not(.unavailable) .inspector-fallback { grid-template-columns: 1fr; row-gap: 2px; }
+  }
+}
 .inspector-fallback figcaption { grid-column: 1 / -1; color: var(--quiet); font-size: .9rem; }
 .inspector-fallback a, .data-fallback a { text-decoration: underline; text-underline-offset: .23em; }
 .method-notes { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(28px, 5.5vw, 85px); max-width: 1020px; margin-top: clamp(34px, 4.4vw, 64px); }
