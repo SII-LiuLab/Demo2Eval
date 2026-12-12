@@ -43,7 +43,6 @@ h3 span { margin-left: .4em; font-weight: 500; color: var(--scene-muted); font-s
   pointer-events: none;
 }
 .poster { object-fit: contain; }
-.sheet { background-size: 300% 200%; background-repeat: no-repeat; }
 .hint, .loading {
   position: absolute;
   color: #fff;
@@ -53,17 +52,25 @@ h3 span { margin-left: .4em; font-weight: 500; color: var(--scene-muted); font-s
   font-size: 0.78rem;
   line-height: 1.4;
   pointer-events: none;
-}
-.hint {
   left: 1rem;
   bottom: 1rem;
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
 }
-.hint > span { font-size: 1.02rem; line-height: 1; }
-.view.used .hint { display: none; }
-.loading { right: 1rem; bottom: 1rem; }
+.view.used .hint, .view[aria-busy="true"] .hint { display: none; }
+.view[aria-busy="true"] { cursor: progress; }
+.loading { font-variant-numeric: tabular-nums; }
+.loading::before {
+  content: "";
+  width: 1em;
+  height: 1em;
+  border-radius: 50%;
+  background: conic-gradient(white var(--progress, 0%), #ffffff45 0);
+  -webkit-mask: radial-gradient(circle, transparent 47%, black 53%);
+  mask: radial-gradient(circle, transparent 47%, black 53%);
+}
+.spin:disabled, input:disabled { cursor: default; opacity: .55; }
 .controls {
   display: flex;
   align-items: center;
@@ -100,7 +107,7 @@ h3 span { margin-left: .4em; font-weight: 500; color: var(--scene-muted); font-s
 .spin:before { content: "↻"; font-size: 1.2rem; }
 .reset:not(:disabled):hover, .spin:hover { text-decoration: underline; }
 @media (max-width: 850px) {
-  .hint { left: .65rem; bottom: .65rem; font-size: .72rem; }
+  .hint, .loading { left: .65rem; bottom: .65rem; font-size: .72rem; }
   .controls { gap: 6px; font-size: .78rem; }
   .spin { min-width: 59px; }
   .controls input { width: 0; }
