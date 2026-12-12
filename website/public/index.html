@@ -12,14 +12,15 @@
   <meta property="og:type" content="website">
   <meta property="og:image" content="media/build/cover.webp?v=7">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles/project.css?v=12">
+  <link rel="preload" as="image" fetchpriority="high" href="media/build/cover-mobile.webp?v=7" media="(max-width: 850px) and (orientation: portrait)">
+  <link rel="preload" as="image" fetchpriority="high" href="media/build/cover.webp?v=7" media="not all and (max-width: 850px) and (orientation: portrait)">
   <link rel="preload" href="fonts/inter-latin.woff" as="font" type="font/woff" crossorigin>
-  <link rel="stylesheet" href="styles/project.css?v=10">
-  <link rel="modulepreload" href="figures/agreement.js?v=7">
-  <link rel="preload" as="style" href="figures/research.css?v=7">
-  <link rel="preload" as="style" href="figures/agreement.css?v=7">
-  <link rel="preload" as="style" href="scenes/viewer.css?v=11">
+  <script type="module" src="scripts/project.js?v=12"></script>
+  <link rel="modulepreload" href="figures/agreement.js?v=7" fetchpriority="low">
+  <link rel="preload" as="style" href="figures/research.css?v=7" fetchpriority="low">
+  <link rel="preload" as="style" href="figures/agreement.css?v=7" fetchpriority="low">
   <noscript><style>.policy-photo,#slide-readout{display:none}.highlight-index a:first-of-type::after{background:currentColor}.policy-example{grid-template-columns:minmax(0,1fr)}@media(max-width:650px){.site-nav{position:relative}}</style></noscript>
-  <script type="module" src="scripts/project.js?v=11"></script>
 </head>
 <body>
   <a class="skip" href="#results">Skip to the results</a>
@@ -226,7 +227,7 @@
         </header>
         <replay-inspector id="replays">
           <figure class="inspector-fallback">
-            <div><img src="replay/frames/coin/right-real.webp" width="640" height="480" alt="Coin insertion in the real right-wrist camera at 13 seconds." loading="lazy"></div>
+            <div><img src="replay/frames/coin/right-real.webp?v=7" width="640" height="480" alt="Coin insertion in the real right-wrist camera at 13 seconds." loading="lazy"></div>
             <div><img src="replay/frames/coin/right-hd.webp?v=7" width="1600" height="1200" alt="The simulated right-wrist view of the coin over the slot." loading="lazy"></div>
             <figcaption>Coin insertion, seen from the right wrist. <a href="media/precision/coin.mp4?v=7" data-film="coin">Watch a matched coin replay</a>.</figcaption>
           </figure>

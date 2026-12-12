@@ -11,10 +11,11 @@ const motion = matchMedia("(prefers-reduced-motion: reduce)");
 const compact = (navigator.deviceMemory || 8) <= 4 || matchMedia("(pointer: coarse)").matches;
 const pose = (frame, tilt) => (tilt + tiltLimit) * count + wrap(frame);
 const totalFrames = count * (2 * tiltLimit + 1);
+const start = {row: tiltLimit, name: "start", size: 60};
 const rings = [];
 for (let row = 0; row <= 2 * tiltLimit; row++) {
   rings.push({row, name: "level-" + row, size: row === tiltLimit ? 120 : 90});
-  rings.push({row, name: row === tiltLimit ? "start" : "infill-" + row, size: row === tiltLimit ? 60 : 90});
+  if (row !== tiltLimit) rings.push({row, name: "infill-" + row, size: 90, infill: true});
 }
 let activeViewer;
 
@@ -53,94 +54,101 @@ async function decodeWebP(bytes) {
   } finally { URL.revokeObjectURL(image.src); }
 }
 
-// The complete compressed orbit stays resident. Only the small neighborhood
+// Keep downloaded views compressed. Only the small neighborhood
 // under the pointer is decoded, avoiding several GiB of raw pixel storage.
 class FrameCache {
-  constructor(scene, invalidate) {
+  constructor(scene, invalidate, onPack) {
     this.scene = scene;
     this.invalidate = invalidate;
+    this.onPack = onPack;
     this.frames = new Array(totalFrames);
     this.complete = new Set();
+    this.failed = new Set();
+    this.requests = new Map();
     this.images = new Map();
     this.decoding = new Set();
     this.wanted = [];
-    this.requests = new Set();
     this.limit = 8;
   }
 
-  async load(progress) {
-    const todo = rings.filter(pack => !this.complete.has(pack));
-    const partial = new Map();
-    const report = () => {
-      let n = 0;
-      for (const pack of this.complete) n += pack.size;
-      for (const fraction of partial.values()) n += fraction;
-      progress(Math.min(99, Math.floor(100 * n / totalFrames)));
-    };
-    report();
-    const next = async () => {
-      while (todo.length && !this.disposed) {
-        const pack = todo.shift();
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const controller = new AbortController();
-          this.requests.add(controller);
-          let timer;
-          const reset = () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => controller.abort(), 30000);
-          };
-          try {
-            reset();
-            const response = await fetch(asset(this.scene + "/orbit/" + pack.name + ".bin"), {
-              signal: controller.signal, cache: attempt ? "reload" : "force-cache", priority: "low"
-            });
-            if (!response.ok) throw new Error("Camera pack unavailable");
-            const length = Number(response.headers.get("content-length"));
-            let bytes;
-            if (length > 0 && length < 5000000 && !response.headers.get("content-encoding") && response.body?.getReader) {
-              bytes = new Uint8Array(length);
-              const reader = response.body.getReader();
-              let offset = 0;
-              for (;;) {
-                const {done, value} = await reader.read();
-                if (done) break;
-                reset();
-                bytes.set(value, offset);
-                offset += value.length;
-                partial.set(pack, pack.size * offset / length);
-                report();
-              }
-              if (offset !== length) throw new Error("Incomplete response");
-            } else bytes = new Uint8Array(await response.arrayBuffer());
-            if (this.disposed) return;
-            unpack(bytes, pack, this.frames);
-            this.complete.add(pack);
-            partial.delete(pack);
-            report();
-            break;
-          } catch {
-            if (this.disposed) return;
-            if (attempt === 2 || navigator.onLine === false) break;
-          } finally {
-            clearTimeout(timer);
-            this.requests.delete(controller);
+  pause() {
+    for (const controller of this.requests.values()) controller.abort();
+    this.requests.clear();
+  }
+
+  async download(pack, progress) {
+    if (this.disposed || this.complete.has(pack) || this.failed.has(pack) || this.requests.has(pack)) return;
+    const controller = new AbortController();
+    this.requests.set(pack, controller);
+    const { signal } = controller;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const timer = setTimeout(() => controller.abort(), 30000);
+      try {
+        const response = await fetch(asset(this.scene + "/orbit/" + pack.name + ".bin"), {
+          signal, cache: attempt ? "reload" : "force-cache", priority: "low"
+        });
+        if (!response.ok) throw new Error("Camera pack unavailable");
+        const length = Number(response.headers.get("content-length"));
+        let bytes;
+        if (progress && length > 0 && length < 5000000 && !response.headers.get("content-encoding") && response.body?.getReader) {
+          bytes = new Uint8Array(length);
+          const reader = response.body.getReader();
+          let offset = 0;
+          for (;;) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            if (signal.aborted) break;
+            bytes.set(value, offset);
+            offset += value.length;
+            progress(Math.min(99, Math.floor(100 * offset / length)));
           }
-        }
+          if (offset !== length) throw new Error("Incomplete response");
+        } else bytes = new Uint8Array(await response.arrayBuffer());
+        if (signal.aborted) break;
+        unpack(bytes, pack, this.frames);
+        this.complete.add(pack);
+        break;
+      } catch {
+        if (signal.aborted || navigator.onLine === false) break;
+      } finally {
+        clearTimeout(timer);
       }
-    };
-    // Both viewers start together. Keep capacity for the rest of the page.
-    const parallel = navigator.connection?.saveData ? 1 : 3;
-    await Promise.all(Array.from({length: parallel}, next));
-    if (this.disposed) return;
-    if (this.complete.size !== rings.length) throw new Error("Missing camera packs");
-    // Warm the first gesture before enabling the controls.
-    const initial = [pose(center + 1, 0), pose(center - 1, 0), pose(center, 1), pose(center, -1)];
-    await Promise.all(initial.map(async id => {
-      if (this.images.has(id)) return;
-      const image = await decodeWebP(this.frames[id]);
-      if (this.disposed) image.close?.();
-      else this.images.set(id, image);
-    }));
+    }
+    // A pause drops ownership immediately, including on a quick return.
+    if (this.requests.get(pack) !== controller) return;
+    this.requests.delete(pack);
+    if (!this.complete.has(pack)) this.failed.add(pack);
+    this.onPack();
+  }
+
+  fill(tilt) {
+    const limit = navigator.connection?.saveData ? 1 : 2;
+    if (this.requests.size >= limit || this.complete.size === rings.length + 1) return;
+    // Re-evaluate the order after every pack. Cover the current elevation,
+    // then nearby elevations before filling in intermediate yaw angles.
+    const score = pack => Math.abs(pack.row - tiltLimit - tilt) + (pack.infill ? 1.5 : 0);
+    const pending = rings.filter(p => !this.complete.has(p) && !this.requests.has(p) && !this.failed.has(p));
+    pending.sort((a,b) => score(a) - score(b));
+    for (const pack of pending.slice(0, limit - this.requests.size)) this.download(pack);
+  }
+
+  // The first ring covers 360° at six-degree intervals. Every additional
+  // ring has at most one missing yaw step on either side of any angle.
+  nearest(id) {
+    if (this.frames[id]) return id;
+    const frame = id % count, tilt = Math.floor(id / count) - tiltLimit;
+    let best = Infinity, closest;
+    for (let row = -tiltLimit; row <= tiltLimit; row++) {
+      if ((3 * (row - tilt)) ** 2 >= best) continue;
+      for (const offset of [0, -1, 1]) {
+        const key = pose(frame + offset, row);
+        if (!this.frames[key]) continue;
+        const d = distance(key, frame, tilt);
+        if (d < best) { best = d; closest = key; }
+        break;
+      }
+    }
+    return closest;
   }
 
   focus(frame, tilt, stride, vertical, active) {
@@ -155,10 +163,10 @@ class FrameCache {
         if (Math.abs(t) <= tiltLimit) next.push(pose(frame, t), pose(frame + stride, t));
       }
     } else {
-      next.push(pose(frame - 1, tilt), pose(frame + 1, tilt));
+      next.push(pose(frame - 1, tilt), pose(frame + 1, tilt), pose(frame - 3, tilt), pose(frame + 3, tilt));
     }
     this.limit = active ? (compact ? 18 : 40) : 8;
-    this.wanted = [...new Set(next)];
+    this.wanted = [...new Set(next.map(id => this.nearest(id)))];
     for (let i = this.wanted.length - 1; i >= 0; i--) {
       const id = this.wanted[i], image = this.images.get(id);
       if (image) { this.images.delete(id); this.images.set(id, image); }
@@ -213,7 +221,7 @@ class FrameCache {
 
   dispose() {
     this.disposed = true;
-    for (const request of this.requests) request.abort();
+    this.pause();
     this.frames = [];
     this.wanted = [];
     this.limit = 0;
@@ -291,10 +299,7 @@ class SceneViewer extends HTMLElement {
     };
     if (skin.sheet) reveal();
     else skin.addEventListener("load", reveal, {once: true});
-    figure.addEventListener("click", () => this.activate());
-    figure.addEventListener("pointerenter", event => {
-      if (event.pointerType === "mouse") this.activate();
-    });
+    this.view.addEventListener("click", () => this.activate());
     const dismiss = () => {
       this.stop();
       this.releaseAll();
@@ -304,12 +309,12 @@ class SceneViewer extends HTMLElement {
       expand.setAttribute("aria-label", "Expand " + platform + " scene");
       expand.querySelector("path").setAttribute("d", "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5");
       expand.focus({preventScroll:true});
+      this.updateLoading();
     };
     dialog.addEventListener("close", dismiss);
     dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
     expand.onclick = () => {
       if (dialog.open) { dialog.close(); return; }
-      this.activate();
       this.stop();
       // Keep the inline card's footprint while the dialog owns its viewer.
       this.style.minHeight = this.getBoundingClientRect().height + "px";
@@ -318,6 +323,8 @@ class SceneViewer extends HTMLElement {
       expand.setAttribute("aria-label", "Close " + platform + " scene");
       expand.querySelector("path").setAttribute("d", "M5 5l14 14M19 5 5 19");
       dialog.showModal();
+      this.activate();
+      this.updateLoading();
       this.view.focus({preventScroll:true});
     };
     this.slider.oninput = () => { this.activate(); this.stop(); this.turn(Number(this.slider.value), this.pitch); };
@@ -325,7 +332,7 @@ class SceneViewer extends HTMLElement {
     this.spin.onclick = () => this.spinning ? this.stop() : this.rotate();
     this.inc.onclick = () => this.magnify(this.zoom + .25);
     this.dec.onclick = () => this.magnify(this.zoom - .25);
-    el(".retry").onclick = () => this.preload();
+    el(".retry").onclick = () => { this.activate(); this.retry(); };
     this.view.ondblclick = () => this.magnify(this.zoom === 1 ? 1.75 : 1);
     this.view.addEventListener("wheel", e => {
       if (!dialog.open || e.ctrlKey || e.metaKey) return;
@@ -345,9 +352,9 @@ class SceneViewer extends HTMLElement {
       }[e.key];
       if (!move || (!this.ready && e.key.startsWith("Arrow"))) return;
       e.preventDefault();
-      this.activate();
       this.stop();
       move();
+      this.activate();
     };
     this.view.onpointerdown = e => {
       if (!this.ready || e.button || this.pointers.size >= 2) return;
@@ -367,11 +374,8 @@ class SceneViewer extends HTMLElement {
       const d = this.drag;
       const dx = e.clientX - d.x, dy = e.clientY - d.y;
       if (!d.moved && Math.hypot(dx,dy) < 4) return;
-      if (!d.moved) {
-        // Leave ordinary vertical page scrolling to the browser.
-        if (!dialog.open && e.pointerType === "touch" && Math.abs(dy) > Math.abs(dx)) return;
-        this.activate();
-      }
+      // Leave ordinary vertical page scrolling to the browser.
+      if (!d.moved && !dialog.open && e.pointerType === "touch" && Math.abs(dy) > Math.abs(dx)) return;
       d.moved = true;
       this.view.classList.add("dragging");
       const delta = dx * d.speed;
@@ -381,6 +385,7 @@ class SceneViewer extends HTMLElement {
       d.x = e.clientX;
       d.y = e.clientY;
       this.turn(this.yaw + delta, this.pitch - dy * d.tiltSpeed);
+      this.activate();
     };
     this.view.onlostpointercapture = e => {
       if (!this.pointers.delete(e.pointerId)) return;
@@ -391,10 +396,10 @@ class SceneViewer extends HTMLElement {
     };
     this.view.onpointercancel = () => this.releaseAll();
     this.onVisibility = () => {
-      if (document.hidden) this.stop();
-      this.plan();
+      if (document.hidden || this.film?.open) this.stop();
+      this.updateLoading();
     };
-    this.onOnline = () => { if (!this.ready && !this.fetching) this.preload(); };
+    this.onOnline = () => this.retry();
     this.stop();
     this.magnify(1);
     this.turn(center, 0);
@@ -402,83 +407,132 @@ class SceneViewer extends HTMLElement {
   }
 
   observe() {
+    this.cache = new FrameCache(this.idKey, failed => {
+      if (failed) this.error.hidden = false;
+      else this.queuePaint();
+    }, () => this.updateLoading());
+    this.loading.hidden = false;
+    this.slider.disabled = this.spin.disabled = true;
+    this.view.setAttribute("aria-busy", "true");
+    this.progress(0);
+    this.film = document.querySelector("#film-dialog");
+    if (this.film) {
+      this.overlay = new MutationObserver(this.onVisibility);
+      this.overlay.observe(this.film, {attributes: true, attributeFilter: ["open"]});
+    }
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("online", this.onOnline);
-    this.visible = !window.IntersectionObserver;
+    this.visible = false;
     if (window.IntersectionObserver) {
       this.exposure = new IntersectionObserver(([entry]) => {
-        this.visible = entry.isIntersecting;
-        if (!this.visible && !this.dialog.open) this.stop();
-        this.plan();
-      });
+        clearTimeout(this.approach);
+        if (!entry.isIntersecting) {
+          this.visible = false;
+          if (!this.dialog.open) this.stop();
+          this.updateLoading();
+          return;
+        }
+        // Skip a fly-by when following a chapter link or scrolling quickly.
+        this.approach = setTimeout(() => {
+          this.visible = true;
+          this.updateLoading();
+        }, this.ready ? 0 : 120);
+      }, {rootMargin: "-54px 0px 0px 0px"});
       this.exposure.observe(this);
+    } else {
+      // Older engines still need to yield the network when leaving a card.
+      this.checkView = () => {
+        const box = this.getBoundingClientRect();
+        this.visible = box.bottom > 54 && box.top < innerHeight;
+        if (!this.visible && !this.dialog.open) this.stop();
+        this.updateLoading();
+      };
+      window.addEventListener("scroll", this.checkView, {passive: true});
+      window.addEventListener("resize", this.checkView);
+      this.checkView();
     }
-    // Visibility only controls decoded pixels. Download all elevations now.
-    this.preload();
   }
 
   disconnectedCallback() {
     if (activeViewer === this) activeViewer = null;
     this.stop();
     this.releaseAll();
+    clearTimeout(this.approach);
     this.exposure?.disconnect();
+    this.overlay?.disconnect();
+    if (this.checkView) {
+      window.removeEventListener("scroll", this.checkView);
+      window.removeEventListener("resize", this.checkView);
+    }
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("online", this.onOnline);
     cancelAnimationFrame(this.paintFrame);
     this.paintFrame = null;
-    this.ready = this.fetching = false;
+    this.ready = false;
     this.cache.dispose();
     this.cache = null;
   }
 
-  async preload() {
-    if (this.fetching) return;
-    const cache = this.cache ??= new FrameCache(this.idKey, failed => {
-      if (failed) this.error.hidden = false;
-      else this.queuePaint();
-    });
-    this.fetching = true;
-    this.ready = false;
+  progress(percent) {
+    if (this.percent === percent) return;
+    this.percent = percent;
+    this.loading.textContent = "Loading " + percent + "%";
+    this.loading.setAttribute("aria-valuenow", percent);
+    this.loading.style.setProperty("--progress", percent + "%");
+  }
+
+  retry() {
+    this.cache.failed.clear();
     this.error.hidden = true;
-    this.loading.hidden = false;
-    this.slider.disabled = this.spin.disabled = true;
-    this.view.setAttribute("aria-busy", "true");
-    let last = -1;
-    try {
-      await cache.load(percent => {
-        if (percent <= last || cache.disposed) return;
-        last = percent;
-        this.loading.textContent = "Loading " + percent + "%";
-        this.loading.setAttribute("aria-valuenow", percent);
-        this.loading.style.setProperty("--progress", percent + "%");
-      });
-      if (cache.disposed) return;
+    this.updateLoading();
+  }
+
+  updateLoading() {
+    const cache = this.cache;
+    if (!cache) return;
+    if (document.hidden || this.film?.open || (!this.visible && !this.dialog.open)) {
+      cache.pause();
+      cache.rest();
+      return;
+    }
+    if (!cache.complete.has(start)) {
+      const failed = cache.failed.has(start);
+      this.loading.hidden = failed;
+      this.error.hidden = !failed;
+      this.view.setAttribute("aria-busy", String(!failed));
+      if (!failed && !cache.requests.size) {
+        this.progress(0);
+        cache.download(start, value => this.progress(value));
+      }
+      return;
+    }
+    if (!this.ready) {
       this.ready = true;
+      this.loading.hidden = true;
       this.view.setAttribute("aria-busy", "false");
       this.spin.disabled = this.slider.disabled = false;
-      this.plan();
-      this.queuePaint();
-    } catch {
-      if (!cache.disposed) this.error.hidden = false;
-    } finally {
-      if (!cache.disposed) {
-        this.fetching = false;
-        this.loading.hidden = true;
-      }
     }
+    // Only deliberate interaction can start the larger downloads. They
+    // belong to one viewer at a time, even when both cards are on screen.
+    if (activeViewer === this) cache.fill(this.tilt);
+    else cache.pause();
+    this.error.hidden = !cache.failed.size || cache.requests.size > 0;
+    this.plan();
+    this.queuePaint();
   }
 
   activate() {
-    if (activeViewer === this || !this.ready) return;
+    if (activeViewer === this) return;
     const previous = activeViewer;
     activeViewer = this;
-    previous?.plan();
-    this.plan();
+    previous?.stop();
+    previous?.updateLoading();
+    this.updateLoading();
   }
 
   plan() {
     if (!this.ready) return;
-    if (document.hidden || (!this.visible && !this.dialog.open)) {
+    if (document.hidden || this.film?.open || (!this.visible && !this.dialog.open)) {
       this.cache.rest();
       return;
     }
