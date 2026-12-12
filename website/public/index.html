@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#030406">
+  <title>Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</title>
+  <meta name="description" content="Demo2Eval turns one robot demonstration into a simulation for policy evaluation. Explore how reconstruction and inference delays affect agreement with real-world trials.">
+  <meta name="author" content="Kaifeng Zheng, Yiyang Jin, Ziyang Gong, Xue Yang, Minghuan Liu">
+  <meta property="og:title" content="Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation">
+  <meta property="og:description" content="One robot demonstration, a reconstructed workcell, and a test against physical robot trials.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="media/build/cover.webp?v=7">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/inter-latin.woff" as="font" type="font/woff" crossorigin>
+  <link rel="stylesheet" href="styles/project.css?v=7">
+  <link rel="modulepreload" href="figures/agreement.js?v=7">
+  <link rel="preload" as="style" href="figures/research.css?v=7">
+  <link rel="preload" as="style" href="figures/agreement.css?v=7">
+  <noscript><style>.policy-photo,#slide-readout{display:none}.highlight-index a:first-of-type::after{background:currentColor}.policy-example{grid-template-columns:minmax(0,1fr)}@media(max-width:650px){.site-nav{position:relative}}</style></noscript>
+  <script type="module" src="scripts/project.js?v=7"></script>
+</head>
+<body>
+  <a class="skip" href="#results">Skip to the results</a>
+  <svg class="symbol-defs" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3.5"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 4v15m-6-6 6 6 6-6"/></symbol>
+    <symbol id="open-arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><path d="M9 8h11v13H9zM5 17H4V3h12v1"/></symbol>
+    <symbol id="step-back" viewBox="0 0 24 24"><path d="M5 6v12m13-12-9 6 9 6z"/></symbol>
+    <symbol id="step-next" viewBox="0 0 24 24"><path d="M19 6v12M6 6l9 6-9 6z"/></symbol>
+  </svg>
+
+  <header class="site-nav">
+    <div class="nav-inner measure">
+      <a class="wordmark" href="#top">Demo2Eval</a>
+      <nav class="wide-nav" aria-label="Research chapters">
+        <a href="#results">Results</a>
+      </nav>
+      <div class="nav-tools">
+        <details class="small-nav">
+          <summary>Explore <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg></summary>
+          <nav aria-label="Mobile research chapters">
+            <a href="#results">Results</a>
+            <a href="#resources">Resources</a>
+            <a href="media/video/feature-film.mp4" data-film="feature">Project film</a><a href="https://github.com/SII-LiuLab/Demo2Eval">Code</a>
+          </nav>
+        </details>
+        <a class="nav-film" data-film="feature" href="media/video/feature-film.mp4"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Film</a>
+        <a class="nav-code" href="https://github.com/SII-LiuLab/Demo2Eval">Code</a>
+        <span class="nav-paper">Paper <small>Soon</small></span>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="opening" id="workcell" aria-labelledby="project-title">
+      <span id="eval" aria-hidden="true"></span>
+      <div class="opening-pin">
+        <div class="masthead measure">
+          <h1 id="project-title"><span class="project-name">Demo2Eval<span class="sr-only">: </span></span><span class="project-title">From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</span></h1>
+          <p class="authors" aria-label="Authors and affiliations">
+            <span>Kaifeng Zheng<sup>1,2*</sup></span><span><a href="https://melatonin-amos.github.io/">Yiyang Jin</a><sup>1,2*</sup></span><span><a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang Gong</a><sup>1,2</sup></span><span><a href="https://yangxue.site/">Xue Yang</a><sup>2</sup></span><span><a href="https://minghuanliu.com/">Minghuan Liu</a><sup>1</sup></span>
+          </p>
+          <p class="affiliations"><span><sup>1</sup> Shanghai Innovation Institute</span><span><sup>2</sup> Shanghai Jiao Tong University</span></p>
+          <p class="equal-credit">Equal contribution; order decided by a coin flip.</p>
+        </div>
+
+        <figure class="build-stage" aria-label="YAM bottle-placement workcell, reconstructed from one demonstration">
+          <div class="stage-note" aria-hidden="true" hidden><strong></strong><span></span></div>
+          <div class="build-layers">
+            <picture class="build-layer cover-layer">
+              <source media="(max-width: 850px) and (orientation: portrait)" srcset="media/build/cover-mobile.webp?v=7">
+              <img src="media/build/cover.webp?v=7" width="1920" height="960" fetchpriority="high" alt="Two YAM robot arms reach over a wooden bottle-placement table. Surface samples, geometry and materials share one camera view.">
+            </picture>
+            <svg class="traces" aria-hidden="true" hidden></svg>
+            <video id="rollout" muted playsinline preload="none" aria-label="One simulated trial. The two arms take turns putting four bottles into the bucket."></video>
+          </div>
+          <figcaption class="sr-only">The demonstration shows how the arms move. In Eval, the policy controls the arms in a simulated trial.</figcaption>
+        </figure>
+
+        <div class="rollout-controls" role="group" aria-label="Bottle rollout playback" hidden>
+          <button type="button" class="rollout-toggle" aria-label="Play bottle rollout"><svg class="icon" aria-hidden="true"><use href="#play"/></svg></button>
+          <input type="range" aria-label="Bottle rollout time" min="0" max="26.134" step="0.01" value="0">
+          <output aria-live="polite" aria-label="0 of 4 bottles placed">0 / 4</output>
+          <button type="button" class="rollout-rate" aria-label="Play at original speed" title="Play at original speed">3×</button>
+        </div>
+        <div class="stage-rail measure">
+          <div class="stage-context"><strong class="stage-title">YAM bottle placement</strong><span id="stage-label">Scroll to explore</span></div>
+          <div class="layer-picker" role="group" aria-label="Workcell representation" hidden>
+            <button type="button" data-layer="0" aria-pressed="false">Samples</button>
+            <button type="button" data-layer="1" aria-pressed="false">Mesh</button>
+            <button type="button" data-layer="2" aria-pressed="false">Materials</button>
+            <button type="button" data-layer="3" aria-pressed="false">Paths</button>
+            <button type="button" data-layer="4" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#play"/></svg>Eval</button>
+          </div>
+          <a class="opening-exit" href="#results">See results <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+        </div>
+        <div class="stage-progress" aria-hidden="true"></div>
+        <noscript><p class="static-layers measure">View the workcell as <a href="media/build/samples.webp">surface samples</a>, <a href="media/build/geometry.webp">mesh geometry</a>, <a href="media/build/materials.webp">materials</a> or <a href="media/build/replay.webp">recorded paths</a>. <a href="media/build/rollout.mp4">Watch a simulated bottle rollout</a>.</p></noscript>
+      </div>
+    </section>
+
+    <section class="results dark" id="results" aria-labelledby="results-title">
+      <div class="measure">
+        <header class="results-heading chapter">
+          <h2 id="results-title"><span>Sim-to-real</span> agreement.</h2>
+          <p>Simulated success rates matched real trials more closely when objects kept moving as the robot planned.</p>
+        </header>
+        <agreement-figure theme="dark"><div class="data-fallback">
+          <h3>Agreement with physical trials</h3>
+          <p>Across five tasks, keeping the scene in motion while the policy thinks raises the correlation with real success rates from 0.917 to 0.955. The average gap falls from 11.3 to 6.7 percentage points.</p>
+          <table><caption>Five tasks · Success rate (%)</caption>
+            <thead><tr><th scope="col">Task</th><th scope="col">Policy</th><th scope="col">Real</th><th scope="col">Sync</th><th scope="col">Async</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Coin insertion</th><td>π0.5</td><td data-count="6">20.0</td><td data-count="2">6.7</td><td data-count="4">13.3</td></tr>
+              <tr><th scope="row">Coin insertion</th><td>XR1</td><td data-count="2">6.7</td><td data-count="0">0.0</td><td data-count="0">0.0</td></tr>
+              <tr><th scope="row">Rotating alarm clock</th><td>π0.5</td><td data-count="7">23.3</td><td data-count="10">33.3</td><td data-count="9">30.0</td></tr>
+              <tr><th scope="row">Rotating alarm clock</th><td>XR1</td><td data-count="15">50.0</td><td data-count="17">56.7</td><td data-count="16">53.3</td></tr>
+              <tr><th scope="row">Conveyor pickup</th><td>π0.5</td><td data-count="8">26.7</td><td data-count="4">13.3</td><td data-count="8">26.7</td></tr>
+              <tr><th scope="row">Conveyor pickup</th><td>XR1</td><td data-count="3">10.0</td><td data-count="1">3.3</td><td data-count="1">3.3</td></tr>
+              <tr><th scope="row">Bottle placement</th><td>π0.5</td><td data-count="15">50.0</td><td data-count="9">30.0</td><td data-count="9">30.0</td></tr>
+              <tr><th scope="row">Bottle placement</th><td>XR1</td><td data-count="6">20.0</td><td data-count="6">20.0</td><td data-count="6">20.0</td></tr>
+              <tr><th scope="row">Block stacking</th><td>π0.5</td><td data-count="21">70.0</td><td data-count="16">53.3</td><td data-count="20">66.7</td></tr>
+              <tr><th scope="row">Block stacking</th><td>XR1</td><td data-count="26">86.7</td><td data-count="20">66.7</td><td data-count="22">73.3</td></tr>
+            </tbody>
+          </table>
+        </div></agreement-figure>
+      </div>
+    </section>
+
+    <footer class="resources" id="resources">
+      <div class="measure resource-layout">
+        <div class="publication"><h2>Resources.</h2><p class="citation-title">Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</p><p class="citation-authors">Kaifeng Zheng, <a href="https://melatonin-amos.github.io/">Yiyang Jin</a>, <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang Gong</a>, <a href="https://yangxue.site/">Xue Yang</a>, and <a href="https://minghuanliu.com/">Minghuan Liu</a></p>
+          <button class="copy-button" id="copy-citation" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy title and authors</span></button><span class="sr-only" aria-live="polite" id="copy-status"></span>
+        </div>
+        <nav class="resource-links" aria-label="Project resources"><span class="paper-status">Paper <small>Soon</small></span><a href="media/video/feature-film.mp4" data-film="feature">Project film <span class="resource-time">1:35</span><svg class="icon" aria-hidden="true"><use href="#play"/></svg></a><a href="https://github.com/SII-LiuLab/Demo2Eval">Explore the code <svg class="icon" aria-hidden="true"><use href="#open-arrow"/></svg></a></nav>
+      </div>
+    </footer>
+  </main>
+
+  <dialog class="film-dialog" id="film-dialog" aria-labelledby="film-name">
+    <div class="dialog-head"><h2 id="film-name">Project film</h2><form method="dialog"><button type="submit" aria-label="Close film" autofocus><svg class="icon"><use href="#close"/></svg></button></form></div>
+    <video playsinline controls preload="none" aria-labelledby="film-name" aria-describedby="film-description"></video>
+    <div class="clip-tools" hidden>
+      <button type="button" data-clip-start>From start</button>
+      <button type="button" data-clip-pick></button>
+      <button type="button" data-clip-contact></button>
+      <button type="button" data-resume hidden>Resume</button>
+      <button type="button" data-slow aria-pressed="false">0.5×</button>
+    </div>
+    <p id="film-description"></p><a class="film-inspect" id="film-inspect" hidden>Compare with the recording</a>
+  </dialog>
+</body>
+</html>
