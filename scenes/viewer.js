@@ -4,25 +4,87 @@ const scenes = {
 };
 
 // Each sheet contains six adjacent, separately rendered perspectives.
-const columns = 3, rows = 2, cells = columns * rows;
+const columns = 3, cells = 6;
 const count = 180, center = count / 2, tiltLimit = 5;
 const wrap = n => ((n % count) + count) % count;
 const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
-const asset = file => new URL(file + (file.endsWith("/poster.webp") ? "" : "?v=7"), import.meta.url).href;
+const asset = file => new URL(file + (file.endsWith("/poster.webp") ? "" : file.endsWith(".bin") ? "?v=9" : "?v=7"), import.meta.url).href;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
-const overview = "motion/overview.webp";
-const strip = (tilt, sector) => "motion/row-" + (tilt + tiltLimit) + "-" + sector + ".webp";
+const start = "orbit/start.bin";
+const level = tilt => "orbit/level-" + (tilt + tiltLimit) + ".bin";
+const pose = (frame, tilt) => (tiltLimit + tilt) * count + wrap(frame);
 function detail(frame, tilt) {
   const folder = tilt ? "tilt-" + (tilt * 3) + "/" : "";
   return folder + "views-" + Math.floor(wrap(frame) / cells) + ".webp";
 }
 const compact = (navigator.deviceMemory || 8) <= 4 || matchMedia("(pointer: coarse)").matches;
 const metered = () => navigator.connection?.saveData || /^(slow-2g|2g|3g)$/.test(navigator.connection?.effectiveType);
+const viewCost = key => typeof key === "number" ? 1 : cells;
 let activeViewer;
 
-// Store the whole orbit compressed. Only decode sheets close to the current
-// angle: decoding all 330 original sheets would cost over 3 GiB per scene.
+function distance(id, frame, tilt) {
+  const yaw = Math.abs(id % count - frame);
+  return (2 * Math.min(yaw, count - yaw)) ** 2 +
+    (3 * (Math.floor(id / count) - tiltLimit - tilt)) ** 2;
+}
+
+// Use the closest full-size pose while an exact view is in flight. Account for
+// wraparound, including the seam between the last and the first perspective.
+function closest(views, frame, tilt) {
+  const target = pose(frame, tilt);
+  if (views.has(target)) return target;
+  let best, score = Infinity;
+  for (const id of views.keys()) {
+    if (typeof id !== "number") continue;
+    const d = distance(id, frame, tilt);
+    if (d < score) { best = id; score = d; }
+  }
+  return best;
+}
+
+// Each record contains one yaw byte followed by an independent 896 × 504
+// WebP. Its RIFF length lets us use the first frames before a ring finishes.
+async function readRing(response, band, receive) {
+  let tail = new Uint8Array(), total = 0;
+  const consume = chunk => {
+    if (tail.length) {
+      const joined = new Uint8Array(tail.length + chunk.length);
+      joined.set(tail);
+      joined.set(chunk, tail.length);
+      chunk = joined;
+    }
+    const data = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    let pos = 0;
+    while (pos + 13 <= chunk.length) {
+      const end = pos + 9 + data.getUint32(pos + 5, true);
+      if (chunk[pos] >= count || data.getUint32(pos + 1) !== 0x52494646 ||
+          data.getUint32(pos + 9) !== 0x57454250 || end > pos + 1024 * 1024) {
+        throw new Error("Invalid orbit frame");
+      }
+      if (end > chunk.length) break;
+      // Keep only the image bytes, not every partially consumed network buffer.
+      receive(pose(chunk[pos], band), chunk.slice(pos + 1, end));
+      total++;
+      pos = end;
+    }
+    tail = chunk.subarray(pos);
+  };
+  if (response.body?.getReader) {
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        consume(value);
+      }
+    } finally { reader.releaseLock(); }
+  } else consume(new Uint8Array(await response.arrayBuffer()));
+  if (tail.length || !total) throw new Error("Incomplete orbit");
+}
+
+// Numeric keys are individual camera poses. String keys are original six-view
+// sheets, requested independently so background transfer cannot delay a stop.
 class FrameCache {
   constructor(scene, invalidate) {
     this.scene = scene;
@@ -30,96 +92,132 @@ class FrameCache {
     this.files = new Map();
     this.images = new Map();
     this.fetching = new Map();
+    this.decoding = new Set();
+    this.complete = new Set();
     this.failed = new Set();
     this.wanted = [];
-    this.backfill = [];
+    this.rings = [];
+    this.sheets = [];
   }
 
-  plan(wanted, backfill = []) {
-    this.wanted = [...new Set(wanted)].slice(0, compact ? 4 : 6);
-    this.backfill = backfill;
+  plan({wanted = [], sheets = [], rings = [], active = false, urgent = false} = {}) {
+    this.active = active;
+    this.urgent = urgent;
+    this.sheets = [...new Set(sheets)];
+    this.rings = rings;
+    this.limit = active ? (compact ? 20 : 36) : 12;
+    let budget = this.limit;
+    this.wanted = [...new Set(wanted)].filter(key => {
+      if (key === undefined) return false;
+      const cost = viewCost(key);
+      if (cost > budget) return false;
+      budget -= cost;
+      return true;
+    });
+    // Move the most useful entries to the end of the eviction queue.
+    for (const key of this.wanted.slice().reverse()) {
+      const image = this.images.get(key);
+      if (image) { this.images.delete(key); this.images.set(key, image); }
+    }
     this.trim();
     this.pump();
   }
 
   trim() {
-    // Keep one recently used sheet for a reversal, without evicting a
-    // visible sheet to make space for a speculative request.
-    const limit = this.wanted.length ? Math.min(compact ? 4 : 6, this.wanted.length + 1) : 0;
+    // Budget in full-resolution views, including the six packed in each sheet.
+    const limit = this.wanted.length ? this.limit : 0;
+    let size = 0;
+    for (const key of this.images.keys()) size += viewCost(key);
     for (const [key, image] of this.images) {
-      if (this.images.size <= limit) break;
+      if (size <= limit) break;
       if (this.wanted.includes(key)) continue;
       this.images.delete(key);
+      size -= viewCost(key);
       image.close?.();
-    }
-    // Retain all 33 small strips, but bound the original-size compressed files.
-    if (this.files.size > 16) {
-      let detailCount = 0;
-      for (const key of [...this.files.keys()].reverse()) {
-        if (!key.startsWith("motion/") && ++detailCount > 16 && !this.wanted.includes(key)) {
-          this.files.delete(key);
-        }
-      }
     }
   }
 
   pump() {
-    if (document.hidden || !this.wanted.length) return;
-    const parallel = metered() ? 2 : 4;
-    for (const key of this.wanted) {
-      if (this.failed.has(key) || this.images.has(key)) continue;
-      if (this.files.has(key)) {
-        if (!this.decoding) this.decode(key, this.files.get(key));
-      } else if (!this.fetching.has(key) && this.fetching.size < parallel) {
-        this.download(key, "high");
+    if (document.hidden) return;
+    let direct = 0;
+    for (const key of this.fetching.keys()) if (key.endsWith(".webp")) direct++;
+    // Reserve one foreground request for the release position. Cancel only a
+    // superseded sheet, never the coverage stream or a useful nearby sheet.
+    for (const key of this.sheets) {
+      if (this.files.has(key) || this.images.has(key) || this.failed.has(key) || this.fetching.has(key)) continue;
+      const first = key === this.sheets[0];
+      const limit = metered() ? 1 : 2;
+      if (direct >= limit) {
+        if (!first || !this.urgent) break;
+        const stale = [...this.fetching.keys()].find(k => k.endsWith(".webp") && !this.sheets.includes(k));
+        if (!stale) break;
+        this.fetching.get(stale).abort();
+        this.fetching.delete(stale);
+        direct--;
       }
+      this.download(key, first ? "high" : "auto");
+      direct++;
     }
-    // Leave two connections free for direct input, even during the full preload.
-    if (metered()) return;
-    for (const key of this.backfill) {
-      if (this.fetching.size >= 2) break;
-      if (!this.files.has(key) && !this.fetching.has(key) && !this.failed.has(key)) {
-        this.download(key, "low");
-      }
+    for (const key of this.rings) {
+      if (this.complete.has(key) || this.failed.has(key) || this.fetching.has(key)) continue;
+      const first = key === this.rings[0] || key === this.rings[1];
+      if (this.fetching.size - direct >= (first && this.active ? 2 : 1)) break;
+      this.download(key, first ? "auto" : "low");
+    }
+    for (const key of this.wanted) {
+      if (this.decoding.size >= 2) break;
+      if (!this.files.has(key) || this.failed.has(key) || this.images.has(key) || this.decoding.has(key)) continue;
+      this.decode(key, this.files.get(key));
     }
   }
 
   async download(key, priority) {
     const controller = new AbortController();
     this.fetching.set(key, controller);
+    const {signal} = controller;
     try {
-      const response = await fetch(asset(this.scene + "/" + key), {
-        signal: controller.signal, priority, cache: "force-cache"
-      });
+      const response = await fetch(asset(this.scene + "/" + key), {signal, priority, cache: "force-cache"});
       if (!response.ok) throw new Error("View unavailable");
-      const blob = await response.blob();
-      if (!controller.signal.aborted) this.files.set(key, blob);
-    } catch {
-      if (!controller.signal.aborted) {
-        this.failed.add(key);
-        if (this.wanted.includes(key)) this.invalidate();
+      if (key.endsWith(".webp")) {
+        const blob = await response.blob();
+        if (signal.aborted) return;
+        this.files.set(key, blob);
+        if (this.files.size > 30) {
+          const sheets = [...this.files.keys()].filter(k => typeof k === "string");
+          if (sheets.length > 30) this.files.delete(sheets.find(k => !this.wanted.includes(k)));
+        }
+      } else {
+        const band = key === start ? 0 : Number(key.match(/level-(\d+)/)[1]) - tiltLimit;
+        await readRing(response, band, (id, bytes) => {
+          if (signal.aborted) return;
+          this.files.set(id, bytes);
+          if (this.wanted.length) this.invalidate(true);
+        });
+        if (!signal.aborted) this.complete.add(key);
       }
+    } catch {
+      if (!signal.aborted) this.failed.add(key);
     } finally {
       if (this.fetching.get(key) === controller) this.fetching.delete(key);
-      this.trim();
-      this.pump();
+      if (!signal.aborted) { this.invalidate(true); this.pump(); }
     }
   }
 
-  async decode(key, blob) {
-    this.decoding = key;
+  async decode(key, file) {
+    this.decoding.add(key);
     let url;
     try {
+      const blob = typeof key === "number" ? new Blob([file], {type:"image/webp"}) : file;
       let image;
       if (typeof createImageBitmap === "function") {
-        try { image = await createImageBitmap(blob); } catch { /* Try the native image decoder below. */ }
+        try { image = await createImageBitmap(blob); } catch { /* Fall through to the image decoder. */ }
       }
       if (!image) {
         image = new Image();
         image.src = url = URL.createObjectURL(blob);
         await image.decode();
       }
-      if (this.wanted.includes(key)) {
+      if (this.wanted.length) {
         this.images.set(key, image);
         this.trim();
         this.invalidate();
@@ -127,18 +225,20 @@ class FrameCache {
     } catch {
       this.files.delete(key);
       this.failed.add(key);
-      if (this.wanted.includes(key)) this.invalidate();
+      if (this.wanted.includes(key)) this.invalidate(true);
     } finally {
       if (url) URL.revokeObjectURL(url);
-      this.decoding = null;
+      this.decoding.delete(key);
       this.pump();
     }
   }
 
   dispose() {
-    this.plan([]);
+    this.plan();
     for (const request of this.fetching.values()) request.abort();
+    this.fetching.clear();
     this.files.clear();
+    this.complete.clear();
     this.failed.clear();
   }
 }
@@ -149,7 +249,7 @@ class SceneViewer extends HTMLElement {
     const root = this.attachShadow({mode: "open"});
     this.idKey = this.getAttribute("scene");
     const {platform, task, alt} = scenes[this.idKey];
-    this.cache = new FrameCache(this.idKey, () => this.queuePaint());
+    this.cache = new FrameCache(this.idKey, replan => this.queuePaint(replan));
     this.direction = 1;
     this.settled = true;
     this.pointers = new Map();
@@ -229,6 +329,7 @@ class SceneViewer extends HTMLElement {
       this.view.focus({preventScroll:true});
     };
     this.slider.oninput = () => { this.activate(); this.stop(); this.turn(Number(this.slider.value), this.pitch); };
+    this.slider.onchange = () => this.finishTurn();
     this.reset.onclick = () => { this.stop(); this.magnify(1); this.turn(center, 0); };
     this.spin.onclick = () => this.spinning ? this.stop() : this.rotate();
     this.inc.onclick = () => this.magnify(this.zoom + .25);
@@ -296,7 +397,8 @@ class SceneViewer extends HTMLElement {
       if (this.pointers.size) return this.startDrag();
       const d = this.drag;
       this.releaseAll();
-      if (d?.moved && !motion.matches && e.timeStamp - d.t < 85) this.glide(d.v);
+      if (d?.moved && !motion.matches && e.timeStamp - d.t < 85 && Math.abs(d.v) > .012) this.glide(d.v);
+      else this.finishTurn();
     };
     this.view.onpointercancel = () => this.releaseAll();
     this.onVisibility = () => {
@@ -324,7 +426,7 @@ class SceneViewer extends HTMLElement {
     this.approach = new IntersectionObserver(([entry]) => {
       this.near = entry.isIntersecting;
       this.plan();
-    }, {rootMargin: "1000px 0px"});
+    }, {rootMargin: "2000px 0px"});
     this.exposure = new IntersectionObserver(([entry]) => {
       this.visible = entry.isIntersecting;
       if (!this.visible && !this.dialog.open) this.stop();
@@ -367,58 +469,79 @@ class SceneViewer extends HTMLElement {
     this.plan();
   }
 
-  // A single overview covers the whole sphere on approach. After a gesture,
-  // fill the 33 compressed motion strips for this scene, nearest tilt first.
-  preloadOrder(sector) {
-    const id = this.tilt * 3 + sector;
-    if (id !== this.preloadId) {
-      this.preloadId = id;
-      const order = [];
-      for (let d = 0; d <= tiltLimit * 2; d++) {
-        for (const tilt of d ? [this.tilt + d, this.tilt - d] : [this.tilt]) {
-          if (Math.abs(tilt) > tiltLimit) continue;
-          for (const offset of [0, this.direction, -this.direction]) {
-            order.push(strip(tilt, (sector + offset + 3) % 3));
-          }
-        }
-      }
-      this.order = order;
+  // Fill the horizontal orbit first, then favor the chosen elevation.
+  // Only an intentional interaction starts the remaining rings.
+  coverage(active) {
+    if (navigator.connection?.saveData) return [];
+    if (metered()) return active ? [start] : [];
+    if (!active || (!this.visible && !this.dialog.open)) {
+      return this.visible || this.warmed ? [start, level(0)] : [start];
     }
-    return this.order;
+    const rings = [start, level(this.tilt)];
+    if (this.tilt) rings.push(level(0));
+    const sign = this.vertical || 1;
+    for (let d = 1; d <= 2 * tiltLimit; d++) {
+      for (const t of [this.tilt + d * sign, this.tilt - d * sign]) {
+        if (t && Math.abs(t) <= tiltLimit) rings.push(level(t));
+      }
+    }
+    return rings;
   }
 
   plan() {
-    const active = activeViewer === this || this.spinning;
+    const cache = this.cache;
     if (!this.isConnected || document.hidden || (!this.near && !this.dialog.open)) {
-      this.cache.plan([]);
+      cache.plan();
       return;
     }
-    const sector = Math.floor(this.frame / 60);
-    const hd = detail(this.frame, this.tilt);
-    if (!active) {
-      const wanted = metered() ? [] : [overview];
-      if (this.visible && this.warmed && !metered()) wanted.push(strip(this.tilt, sector));
-      if (!this.centered && this.settled && this.drawn !== hd + ":" + this.frame % cells) wanted.unshift(hd);
-      this.cache.plan(wanted);
-      return;
+    const active = activeViewer === this || this.spinning;
+    const {frame, tilt, direction} = this;
+    const hd = detail(frame, tilt);
+    const ahead = detail(frame + direction * cells, tilt);
+    const nearest = closest(cache.files, frame, tilt);
+    const covered = nearest !== undefined && distance(nearest, frame, tilt) <= 4;
+    const rings = this.coverage(active);
+    const sheets = [];
+    const wanted = [];
+    const canPrefetch = !metered() && (this.visible || this.dialog.open);
+    const urgent = this.settled || this.landing != null;
+    if (this.landing != null) {
+      const end = detail(this.landing, tilt);
+      sheets.push(end);
+      wanted.push(pose(this.landing, tilt), end);
     }
-    const wanted = [overview, strip(this.tilt, sector)];
-    const still = this.settled || this.spinning;
-    if (still || this.cache.files.has(hd)) wanted.unshift(hd);
-    const fill = (this.visible || this.dialog.open) && !metered();
-    if (fill) {
-      const local = this.frame % 60;
-      if (local < 16 || local > 43) wanted.push(strip(this.tilt, (sector + (local < 16 ? 2 : 1)) % 3));
-      if (still) {
-        wanted.push(detail(this.frame + this.direction * cells, this.tilt));
-        wanted.push(detail(this.frame - this.direction * cells, this.tilt));
+
+    if (!this.centered) {
+      // A fast pass through a covered row needs no extra requests. On release,
+      // go straight to the original view even if other rings are loading.
+      if (this.settled || (!covered && this.landing == null)) sheets.push(hd);
+      wanted.unshift(nearest, hd);
+    }
+    if (canPrefetch) {
+      if (this.centered && !cache.complete.has(level(0))) {
+        // Small first requests cover the first few degrees in both directions.
+        sheets.push(hd, detail(frame - 1, tilt));
+        wanted.push(...sheets);
+      } else if (this.spinning && (tilt || !cache.complete.has(level(0)))) {
+        sheets.push(hd, ahead);
+        wanted.push(hd, ahead);
       }
-      if (this.vertical) {
-        const next = this.tilt + this.vertical;
-        if (Math.abs(next) <= tiltLimit) wanted.push(strip(next, sector));
+      if (active || this.centered) {
+        const band = nearest === undefined ? tilt : Math.floor(nearest / count) - tiltLimit;
+        const offsets = active ? [1, -1, 2, -2, 3, -3, 4, 6, -6] : [1, -1, 3, -3];
+        for (const step of offsets) {
+          const id = pose(frame + direction * step, band);
+          if (cache.files.has(id)) wanted.push(id);
+        }
+        if (active) {
+          for (const t of [tilt - 1, tilt + 1]) {
+            const id = pose(frame - frame % 2, t);
+            if (cache.files.has(id)) wanted.push(id);
+          }
+        }
       }
     }
-    this.cache.plan(wanted, fill && activeViewer === this ? this.preloadOrder(sector) : []);
+    cache.plan({wanted, sheets, rings, active, urgent});
   }
 
   span() {
@@ -441,7 +564,15 @@ class SceneViewer extends HTMLElement {
     this.view.classList.remove("dragging");
   }
 
+  finishTurn() {
+    this.landing = null;
+    clearTimeout(this.refineTimer);
+    this.settled = true;
+    this.queuePaint(true);
+  }
+
   stop() {
+    if (this.spinning || this.landing != null) this.finishTurn();
     clearTimeout(this.timer);
     cancelAnimationFrame(this.raf);
     this.spinning = false;
@@ -465,6 +596,10 @@ class SceneViewer extends HTMLElement {
 
   glide(velocity) {
     let v = clamp(velocity, -.17, .17), last = performance.now();
+    // The integral of this exponential decay predicts the final camera angle.
+    // Request it at pointer-up, while the animation is still in progress.
+    this.landing = wrap(Math.round(this.yaw + 135 * (v - Math.sign(v) * .003)));
+    this.plan();
     const advance = now => {
       const dt = clamp(now-last, 0, 40);
       last = now;
@@ -472,8 +607,9 @@ class SceneViewer extends HTMLElement {
       this.turn(this.yaw + v * 135 * (1-decay), this.pitch);
       v *= decay;
       if (Math.abs(v) > .003) this.raf = requestAnimationFrame(advance);
+      else this.finishTurn();
     };
-    if (Math.abs(v) > .012) this.raf = requestAnimationFrame(advance);
+    this.raf = requestAnimationFrame(advance);
   }
 
   magnify(value) {
@@ -501,13 +637,9 @@ class SceneViewer extends HTMLElement {
     this.reset.disabled = this.centered && this.zoom === 1;
     this.view.classList.toggle("used", !this.reset.disabled || this.spinning);
     clearTimeout(this.refineTimer);
-    this.settled = this.centered || this.spinning;
-    if (!this.settled) {
-      this.refineTimer = setTimeout(() => {
-        this.settled = true;
-        this.plan();
-        this.queuePaint();
-      }, 90);
+    this.settled = this.centered && this.landing == null;
+    if (!this.settled && !this.spinning && this.landing == null) {
+      this.refineTimer = setTimeout(() => this.finishTurn(), 36);
     }
     this.queuePaint(true);
   }
@@ -523,47 +655,45 @@ class SceneViewer extends HTMLElement {
     });
   }
 
-  // Only the latest pose is sampled. Fetch/decode completions never write
-  // directly to the canvas, even if the pointer has since changed direction.
+  // Network and decode completions only schedule a repaint. Always sample the
+  // latest pose, and never replace a displayed pose with a more distant one.
   paint() {
     const {frame, tilt} = this;
     const hd = detail(frame, tilt);
-    const row = strip(tilt, Math.floor(frame / 60));
-    const images = this.cache.images;
+    const target = pose(frame, tilt);
+    const {images, failed} = this.cache;
     this.error.hidden = true;
-    let key, cell, cols, lines;
+    let key, id;
     if (this.centered) {
       this.sheet.hidden = true;
       this.drawn = null;
-    } else if (images.has(hd) || this.drawn === hd + ":" + frame % cells) {
-      // A released sheet can still be on the canvas. Don't downgrade that frame.
-      key = hd; cell = frame % cells; cols = columns; lines = rows;
-    } else if (images.has(row)) {
-      key = row; cell = frame % 60; cols = 10; lines = 6;
-    } else if (images.has(overview)) {
-      // The overview samples every third yaw at tilts -5, -2, 0, 2, 5.
-      const band = tilt < -3 ? 0 : tilt < -1 ? 1 : tilt < 2 ? 2 : tilt < 4 ? 3 : 4;
-      key = overview; cell = 60 * band + Math.round(frame / 3) % 60; cols = 15; lines = 20;
+    } else if (images.has(hd) || (this.drawn?.key === hd && this.drawn.id === target)) {
+      key = hd;
+      id = target;
     } else {
-      if (this.cache.failed.has(hd) && this.cache.failed.has(row)) {
-        this.error.hidden = false;
-        this.loading.hidden = true;
-        clearTimeout(this.loadingTimer);
-        this.loadingTimer = null;
-      } else if (!this.loadingTimer) {
-        this.loadingTimer = setTimeout(() => { this.loading.hidden = false; }, 230);
+      key = id = closest(images, frame, tilt);
+      if (id === undefined && this.drawn?.id !== target) {
+        if (failed.has(hd)) {
+          this.error.hidden = false;
+          this.loading.hidden = true;
+          clearTimeout(this.loadingTimer);
+          this.loadingTimer = null;
+        } else if (!this.loadingTimer) {
+          this.loadingTimer = setTimeout(() => { this.loading.hidden = false; }, 230);
+        }
+        return;
       }
-      return;
     }
     clearTimeout(this.loadingTimer);
     this.loadingTimer = null;
     this.loading.hidden = true;
-    if (!key || this.drawn === key + ":" + cell) return;
-    const image = images.get(key);
-    const w = image.width / cols, h = image.height / lines;
-    this.context.drawImage(image, (cell % cols) * w, Math.floor(cell / cols) * h, w, h,
-      0, 0, this.sheet.width, this.sheet.height);
-    this.drawn = key + ":" + cell;
+    if (id === undefined || (this.drawn?.key === key && this.drawn.id === id)) return;
+    if (key !== hd && this.drawn && distance(this.drawn.id, frame, tilt) <= distance(id, frame, tilt)) return;
+    const cell = key === hd ? frame % cells : 0;
+    const {width, height} = this.sheet;
+    this.context.drawImage(images.get(key), cell % columns * width, Math.floor(cell / columns) * height,
+      width, height, 0, 0, width, height);
+    this.drawn = {id, key};
     this.sheet.hidden = false;
   }
 }
