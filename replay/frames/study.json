@@ -1,0 +1,80 @@
+{
+  "presentation_stop": 30,
+  "tasks": [
+    {
+      "id": "coin",
+      "name": "Coin insertion",
+      "rounds": [
+        {
+          "number": 2
+        },
+        {
+          "number": 5
+        },
+        {
+          "number": 17
+        }
+      ]
+    },
+    {
+      "id": "clock",
+      "name": "Rotating alarm clock",
+      "rounds": [
+        {
+          "number": 1
+        },
+        {
+          "number": 8
+        },
+        {
+          "number": 26
+        }
+      ]
+    },
+    {
+      "id": "bottles",
+      "name": "Bottle placement",
+      "rounds": [
+        {
+          "number": 1
+        },
+        {
+          "number": 4
+        },
+        {
+          "number": 25
+        }
+      ]
+    },
+    {
+      "id": "stack",
+      "name": "Block stacking",
+      "rounds": [
+        {
+          "number": 1
+        },
+        {
+          "number": 4
+        },
+        {
+          "number": 27
+        }
+      ]
+    },
+    {
+      "id": "conveyor",
+      "name": "Conveyor pickup",
+      "rounds": [
+        {
+          "number": 1
+        },
+        {
+          "number": 9
+        },
+        {
+          "number": 27
+        }
+      ]
+    }
+  ]
+}

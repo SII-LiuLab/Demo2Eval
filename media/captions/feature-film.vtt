@@ -1,0 +1,79 @@
+WEBVTT
+
+00:00:00.350 --> 00:00:02.020
+A real gripper picks up a coin.
+
+00:00:02.050 --> 00:00:03.520
+The arms hand off the coin.
+
+00:00:03.550 --> 00:00:05.550
+The second gripper inserts the coin.
+
+00:00:05.920 --> 00:00:08.110
+A gripper presses the rotating clock.
+
+00:00:08.500 --> 00:00:11.300
+The robot reaches for an object moving on the
+conveyor.
+
+00:00:11.500 --> 00:00:15.100
+A mosaic counts successive real-robot trials
+and elapsed lab time.
+
+00:00:15.350 --> 00:00:21.400
+The film shows 3 h 1 min 19 s on hardware and
+about 4 min 16 s in simulation.
+
+00:00:22.000 --> 00:00:26.400
+Five tasks appear. The table compares real and
+simulated π0.5 success.
+
+00:00:26.600 --> 00:00:32.000
+Five tasks and two policies give ten points.
+Asynchronous correlation is 0.955.
+
+00:00:33.100 --> 00:00:37.600
+Demo2Eval builds a simulation benchmark from a
+recorded demonstration.
+
+00:00:39.000 --> 00:00:45.600
+Camera frusta and gripper paths frame the
+table as the reconstructed room appears.
+
+00:00:46.200 --> 00:00:49.700
+The replay adds transparent bottles and
+printed labels.
+
+00:00:50.200 --> 00:00:54.500
+Later revisions change the arm appearance and
+the tabletop finish.
+
+00:00:54.800 --> 00:00:57.500
+This replay's SSIM rises from 0.643 to 0.697.
+
+00:00:58.300 --> 00:01:03.700
+Physics pauses during synchronous inference
+and continues in asynchronous mode.
+
+00:01:05.000 --> 00:01:11.100
+Two simulated conveyor trials run side by
+side. Inference pauses the scene on the left.
+
+00:01:11.400 --> 00:01:16.400
+On the right, the belt carries the object past
+the grasp while inference continues.
+
+00:01:17.000 --> 00:01:20.600
+The synchronous grasp succeeds. The
+asynchronous grasp misses.
+
+00:01:21.400 --> 00:01:23.900
+Sync gives r = 0.917 and MAE = 11.3 pp.
+
+00:01:24.500 --> 00:01:28.600
+Asynchronous r is 0.955. Mean absolute error
+is 6.7 pp.
+
+00:01:29.600 --> 00:01:34.300
+The titles highlight parallel rollouts,
+rebuilding a task, and real-robot agreement.

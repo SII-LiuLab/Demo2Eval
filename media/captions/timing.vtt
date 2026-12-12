@@ -1,0 +1,10 @@
+WEBVTT
+
+00:00:00.150 --> 00:00:07.500
+During inference, synchronous simulation pauses. The asynchronous world keeps moving.
+
+00:00:07.500 --> 00:00:15.300
+Two conveyor trials show how inference overlaps with the motion of a target.
+
+00:00:15.300 --> 00:00:24.400
+In the illustrated comparison, the synchronous grasp succeeds and the asynchronous grasp misses.
