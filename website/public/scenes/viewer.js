@@ -6,39 +6,53 @@ const scenes = {
 const count = 180, center = count / 2, tiltLimit = 5;
 const wrap = n => ((n % count) + count) % count;
 const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
-const asset = file => new URL(file + (file.endsWith("/poster.webp") ? "" : file.endsWith(".bin") ? "?v=9" : "?v=11"), import.meta.url).href;
+const asset = file => new URL(file + (file.endsWith("/poster.webp") ? "" : file.endsWith(".bin") ? "?v=14" : "?v=11"), import.meta.url).href;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 const compact = (navigator.deviceMemory || 8) <= 4 || matchMedia("(pointer: coarse)").matches;
 const pose = (frame, tilt) => (tilt + tiltLimit) * count + wrap(frame);
 const totalFrames = count * (2 * tiltLimit + 1);
-const start = {row: tiltLimit, name: "start", size: 60};
-const rings = [];
-for (let row = 0; row <= 2 * tiltLimit; row++) {
-  rings.push({row, name: "level-" + row, size: row === tiltLimit ? 120 : 90});
-  if (row !== tiltLimit) rings.push({row, name: "infill-" + row, size: 90, infill: true});
-}
+// One complete 2° orbit at eye level. The other six elevations use 4°
+// headings. Keep the exact front view at every height in the first pack.
+const tilts = [-5, -3, -1, 0, 1, 3, 5];
+const snapTilt = pitch => {
+  const t = Math.abs(pitch);
+  return t < .5 ? 0 : Math.sign(pitch) * (t < 2 ? 1 : t < 4 ? 3 : 5);
+};
+const start = {name: "open", size: 40};
+const sweep = {name: "sweep", size: 58};
+const levels = new Map(tilts.map(tilt => [tilt, tilt
+  ? {name: "tilt-" + (tiltLimit + tilt), size: 89}
+  : {name: "fine", size: 88}]));
 let activeViewer;
 
-// Each record is a yaw index followed by one native-size WebP. Validate an
-// entire pack before publishing it so a retry cannot leave a partial row.
+function packFor(id) {
+  const frame = id % count, tilt = Math.floor(id / count) - tiltLimit;
+  if (!levels.has(tilt)) return null;
+  if (tilt) return frame === center ? start : frame % 2 ? null : levels.get(tilt);
+  if (frame % 6 === 0 || Math.abs(frame - center) <= 2) return start;
+  return frame % 2 ? levels.get(0) : sweep;
+}
+
+// Each record contains a little-endian 16-bit pose index and a native WebP.
+// Validate the entire pack before publishing it so retries stay atomic.
 function unpack(bytes, pack, frames) {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const batch = new Map();
   let pos = 0;
   while (pos < bytes.length) {
-    const yaw = data.getUint8(pos);
-    const id = pack.row * count + yaw;
-    const end = pos + 9 + data.getUint32(pos + 5, true);
-    if (yaw >= count || frames[id] || batch.has(id) || end > bytes.length ||
-        data.getUint32(pos + 1) !== 0x52494646 || data.getUint32(pos + 9) !== 0x57454250 ||
-        data.getUint16(pos + 27, true) !== 896 || data.getUint16(pos + 29, true) !== 504) {
+    const id = data.getUint16(pos, true);
+    const end = pos + 10 + data.getUint32(pos + 6, true);
+    if (packFor(id) !== pack || frames[id] || batch.has(id) || end > bytes.length ||
+        data.getUint32(pos + 2) !== 0x52494646 || data.getUint32(pos + 10) !== 0x57454250 ||
+        data.getUint16(pos + 28, true) !== 896 || data.getUint16(pos + 30, true) !== 504) {
       throw new Error("Invalid camera pack");
     }
-    batch.set(id, bytes.subarray(pos + 1, end));
+    batch.set(id, bytes.subarray(pos + 2, end));
     pos = end;
   }
   if (batch.size !== pack.size) throw new Error("Incomplete camera pack");
   for (const [id, frame] of batch) frames[id] = frame;
+  return batch.keys();
 }
 
 async function decodeWebP(bytes) {
@@ -62,6 +76,8 @@ class FrameCache {
     this.invalidate = invalidate;
     this.onPack = onPack;
     this.frames = new Array(totalFrames);
+    this.available = [];
+    this.substitutes = new Map();
     this.complete = new Set();
     this.failed = new Set();
     this.requests = new Map();
@@ -84,7 +100,7 @@ class FrameCache {
     for (let attempt = 0; attempt < 2; attempt++) {
       const timer = setTimeout(() => controller.abort(), 30000);
       try {
-        const response = await fetch(asset(this.scene + "/orbit/" + pack.name + ".bin"), {
+        const response = await fetch(asset(this.scene + "/angles/" + pack.name + ".bin"), {
           signal, cache: attempt ? "reload" : "force-cache", priority: "low"
         });
         if (!response.ok) throw new Error("Camera pack unavailable");
@@ -105,7 +121,8 @@ class FrameCache {
           if (offset !== length) throw new Error("Incomplete response");
         } else bytes = new Uint8Array(await response.arrayBuffer());
         if (signal.aborted) break;
-        unpack(bytes, pack, this.frames);
+        this.available.push(...unpack(bytes, pack, this.frames));
+        this.substitutes.clear();
         this.complete.add(pack);
         break;
       } catch {
@@ -122,45 +139,43 @@ class FrameCache {
   }
 
   fill(tilt) {
+    // A horizontal spin never starts a tilt download. While the pointer
+    // crosses elevations, use the sweep and wait for a stable destination.
     const limit = navigator.connection?.saveData ? 1 : 2;
-    if (this.requests.size >= limit || this.complete.size === rings.length + 1) return;
-    // Re-evaluate the order after every pack. Cover the current elevation,
-    // then nearby elevations before filling in intermediate yaw angles.
-    const score = pack => Math.abs(pack.row - tiltLimit - tilt) + (pack.infill ? 1.5 : 0);
-    const pending = rings.filter(p => !this.complete.has(p) && !this.requests.has(p) && !this.failed.has(p));
-    pending.sort((a,b) => score(a) - score(b));
-    for (const pack of pending.slice(0, limit - this.requests.size)) this.download(pack);
+    const level = levels.get(tilt);
+    const wanted = tilt ? [level, sweep] : [sweep, level];
+    for (const pack of wanted) {
+      if (!pack || this.requests.size >= limit) break;
+      if (!this.complete.has(pack) && !this.requests.has(pack) && !this.failed.has(pack)) this.download(pack);
+    }
   }
 
-  // The first ring covers 360° at six-degree intervals. Every additional
-  // ring has at most one missing yaw step on either side of any angle.
+  // Cache the nearest native view until the requested elevation arrives.
+  // The index is invalidated as a unit whenever new camera poses arrive.
   nearest(id) {
     if (this.frames[id]) return id;
+    if (this.substitutes.has(id)) return this.substitutes.get(id);
     const frame = id % count, tilt = Math.floor(id / count) - tiltLimit;
     let best = Infinity, closest;
-    for (let row = -tiltLimit; row <= tiltLimit; row++) {
-      if ((3 * (row - tilt)) ** 2 >= best) continue;
-      for (const offset of [0, -1, 1]) {
-        const key = pose(frame + offset, row);
-        if (!this.frames[key]) continue;
-        const d = distance(key, frame, tilt);
-        if (d < best) { best = d; closest = key; }
-        break;
-      }
+    for (const key of this.available) {
+      const d = distance(key, frame, tilt);
+      if (d < best) { best = d; closest = key; }
     }
+    this.substitutes.set(id, closest);
     return closest;
   }
 
   focus(frame, tilt, stride, vertical, active) {
     const target = pose(frame, tilt);
     const next = [target];
-    const sign = Math.sign(stride);
+    const sign = Math.sign(stride) * (tilt ? 2 : 1);
     if (active) {
       for (const offset of [stride, stride * 2, sign, -sign, 2 * sign, 3 * sign, -2 * sign, 4 * sign]) {
         next.push(pose(frame + offset, tilt));
       }
-      for (const t of [tilt + vertical, tilt - vertical]) {
-        if (Math.abs(t) <= tiltLimit) next.push(pose(frame, t), pose(frame + stride, t));
+      const i = tilts.indexOf(tilt);
+      for (const t of [tilts[i + vertical], tilts[i - vertical]]) {
+        if (t !== undefined) next.push(pose(frame, t), pose(frame + stride, t));
       }
     } else {
       next.push(pose(frame - 1, tilt), pose(frame + 1, tilt), pose(frame - 3, tilt), pose(frame + 3, tilt));
@@ -223,6 +238,8 @@ class FrameCache {
     this.disposed = true;
     this.pause();
     this.frames = [];
+    this.available = [];
+    this.substitutes.clear();
     this.wanted = [];
     this.limit = 0;
     this.trim();
@@ -341,12 +358,13 @@ class SceneViewer extends HTMLElement {
       this.magnify(this.zoom * Math.exp(-pixels / 540));
     }, { passive: false });
     this.view.onkeydown = e => {
-      const jump = e.shiftKey ? 6 : 1;
+      const jump = e.shiftKey ? 6 : this.tilt ? 2 : 1;
+      const level = tilts.indexOf(this.tilt);
       const move = {
         ArrowLeft: () => this.turn(this.yaw - jump, this.pitch),
         ArrowRight: () => this.turn(this.yaw + jump, this.pitch),
-        ArrowUp: () => this.turn(this.yaw, this.pitch + 1),
-        ArrowDown: () => this.turn(this.yaw, this.pitch - 1),
+        ArrowUp: () => this.turn(this.yaw, tilts[level + 1] ?? this.tilt),
+        ArrowDown: () => this.turn(this.yaw, tilts[level - 1] ?? this.tilt),
         "+": () => this.inc.click(), "=": () => this.inc.click(), "-": () => this.dec.click(),
         Home: () => this.reset.click()
       }[e.key];
@@ -359,6 +377,7 @@ class SceneViewer extends HTMLElement {
     this.view.onpointerdown = e => {
       if (!this.ready || e.button || this.pointers.size >= 2) return;
       this.stop();
+      if (e.pointerType === "mouse") this.activate();
       this.view.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, e);
       this.startDrag();
@@ -458,6 +477,7 @@ class SceneViewer extends HTMLElement {
     this.stop();
     this.releaseAll();
     clearTimeout(this.approach);
+    clearTimeout(this.settle);
     this.exposure?.disconnect();
     this.overlay?.disconnect();
     if (this.checkView) {
@@ -491,6 +511,8 @@ class SceneViewer extends HTMLElement {
     const cache = this.cache;
     if (!cache) return;
     if (document.hidden || this.film?.open || (!this.visible && !this.dialog.open)) {
+      clearTimeout(this.settle);
+      this.pendingTilt = false;
       cache.pause();
       cache.rest();
       return;
@@ -514,9 +536,13 @@ class SceneViewer extends HTMLElement {
     }
     // Only deliberate interaction can start the larger downloads. They
     // belong to one viewer at a time, even when both cards are on screen.
-    if (activeViewer === this) cache.fill(this.tilt);
-    else cache.pause();
-    this.error.hidden = !cache.failed.size || cache.requests.size > 0;
+    if (activeViewer === this) cache.fill(this.pendingTilt ? undefined : this.tilt);
+    else {
+      clearTimeout(this.settle);
+      this.pendingTilt = false;
+      cache.pause();
+    }
+    this.error.hidden = !cache.failed.has(sweep) && !cache.failed.has(levels.get(this.tilt));
     this.plan();
     this.queuePaint();
   }
@@ -527,7 +553,17 @@ class SceneViewer extends HTMLElement {
     activeViewer = this;
     previous?.stop();
     previous?.updateLoading();
+    this.waitForTilt();
     this.updateLoading();
+  }
+
+  waitForTilt() {
+    clearTimeout(this.settle);
+    this.pendingTilt = true;
+    this.settle = setTimeout(() => {
+      this.pendingTilt = false;
+      this.updateLoading();
+    }, 120);
   }
 
   plan() {
@@ -601,10 +637,15 @@ class SceneViewer extends HTMLElement {
     const delta = yaw - this.yaw;
     this.yaw = yaw === count ? count : wrap(yaw);
     this.pitch = clamp(pitch, -tiltLimit, tiltLimit);
-    const frame = wrap(Math.round(this.yaw)), tilt = Math.round(this.pitch);
+    const tilt = snapTilt(this.pitch);
+    const step = tilt ? 2 : 1;
+    const frame = wrap(Math.round(this.yaw / step) * step);
     if (this.frame === frame && this.tilt === tilt && this.sliderStep === Math.round(this.yaw)) return;
     if (delta) this.stride = Math.sign(delta) * clamp(Math.round(Math.abs(delta)), 1, 8);
-    if (this.tilt !== undefined && this.tilt !== tilt) this.vertical = Math.sign(tilt - this.tilt);
+    if (this.tilt !== undefined && this.tilt !== tilt) {
+      this.vertical = Math.sign(tilt - this.tilt);
+      if (activeViewer === this) this.waitForTilt();
+    }
     this.frame = frame;
     this.tilt = tilt;
     this.centered = frame === center && !tilt;
@@ -622,7 +663,7 @@ class SceneViewer extends HTMLElement {
         const dt = clamp(now - this.lastTime, 0, 45);
         this.lastTime = now;
         if (this.spinning) {
-          // Thirty real camera steps per second, paced by the display clock.
+          // Maintain the same angular speed at every elevation.
           this.turn(this.yaw + dt * .03, this.pitch);
         } else {
           const decay = Math.exp(-dt / 135);
@@ -652,7 +693,7 @@ class SceneViewer extends HTMLElement {
     }
     if (!this.ready) return;
     const images = this.cache.images;
-    const target = pose(frame, tilt);
+    const target = this.cache.nearest(pose(frame, tilt));
     if (this.drawn === target) return;
     let id = target;
     if (!images.has(id)) {
