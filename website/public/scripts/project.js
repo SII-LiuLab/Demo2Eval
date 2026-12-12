@@ -480,6 +480,7 @@ function setupFilm() {
     scale: ["Manual resets", "The film illustrates how resetting a physical workbench differs from running many simulated rollouts in parallel."],
     reconstruction: ["Scene reconstruction", "Three camera views and a recorded trajectory guide the scene build and its replay."],
     timing: ["Conveyor execution timing", "The same policy runs with synchronous and asynchronous execution while a conveyor moves."],
+    "coin-study": ["Two hands. One coin.", "A single simulated π0.5 trial, slowed at the handoff and release."],
   };
   const controls = dialog.querySelector(".clip-tools");
   const inspect = dialog.querySelector("#film-inspect");
@@ -650,7 +651,7 @@ function setupNavigation() {
   // sticky comparison have their measured heights. Keep the initial deep link
   // aligned only during that layout pass. Leave back/forward restoration alone.
   const target = document.getElementById(location.hash.slice(1));
-  if (!target || !target.matches("main > section, main > footer, #replays, #policy-call, #conveyor, #ablation, #eval")) return;
+  if (!target || !target.matches("main > section, main > footer, #replays, #policy-call, #conveyor, #coin-film, #ablation, #eval")) return;
   if (performance.getEntriesByType?.("navigation")[0]?.type === "back_forward") return;
   const controller = new AbortController();
   const { signal } = controller;
