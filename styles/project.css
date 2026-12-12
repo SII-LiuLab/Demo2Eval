@@ -463,7 +463,11 @@ replay-inspector, demo-scenes, fidelity-bench, timing-figure, timing-bench, agre
 .scene-head h2 { font-size: clamp(1.85rem,3.2vw,3rem); line-height: 1.07; }
 .scene-head p { font-size: .95rem; color: var(--quiet); }
 .scene-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: clamp(16px,2vw,30px); }
-.scene-link img { border-radius: 12px; height: auto; }
+/* Reserve the caption and controls around the poster while the viewer loads. */
+.scene-link { padding-block: 46px 57px; }
+.scene-link img { border-radius: 14px; height: auto; width: 100%; }
+@media (max-width: 540px) { .scene-link { padding-top: 44px; } }
+@media (pointer: coarse) { .scene-link { padding-top: 52px; } }
 
 fidelity-bench { margin-top: 0; }
 

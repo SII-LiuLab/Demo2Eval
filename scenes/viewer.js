@@ -258,7 +258,8 @@ class SceneViewer extends HTMLElement {
     this.pitch = 0;
     root.innerHTML = `
       <link rel="stylesheet" href="${asset("viewer.css")}">
-      <figure>
+      <slot></slot>
+      <figure hidden>
         <figcaption>
           <h3>${task} <span>${platform}</span></h3>
           <button class="expand" aria-label="Expand ${platform} scene" type="button">
@@ -298,6 +299,15 @@ class SceneViewer extends HTMLElement {
     this.dec = el(".out");
     const dialog = el("dialog"), figure = el("figure"), expand = el(".expand");
     this.dialog = dialog;
+    // The shadow stylesheet does not block paint. Keep the poster in place
+    // until the controls and the canvas can be shown at their final size.
+    const skin = el("link");
+    const reveal = () => {
+      el("slot")?.remove();
+      figure.hidden = false;
+    };
+    if (skin.sheet) reveal();
+    else skin.addEventListener("load", reveal, {once: true});
     figure.addEventListener("click", () => this.activate());
     figure.addEventListener("focusin", () => this.warm());
     figure.addEventListener("pointerenter", event => {
