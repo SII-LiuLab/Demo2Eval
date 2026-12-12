@@ -40,14 +40,14 @@
     <div class="nav-inner measure">
       <a class="wordmark" href="#top">Demo2Eval</a>
       <nav class="wide-nav" aria-label="Research chapters">
-        <a href="#results">Results</a><a href="#highlights">Highlights</a><a href="#reconstruction">Reconstruction</a><a href="#scenes">Scenes</a>
+        <a href="#results">Results</a><a href="#highlights">Highlights</a><a href="#reconstruction">Reconstruction</a><a href="#scenes">Scenes</a><a href="#runtime">Runtime</a>
       </nav>
       <div class="nav-tools">
         <details class="small-nav">
           <summary>Explore <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg></summary>
           <nav aria-label="Mobile research chapters">
             <a href="#results">Results</a><a href="#highlights">Highlights</a><a href="#reconstruction">Reconstruction</a><a href="#scenes">Scenes</a>
-            <a href="#fidelity">Scene fidelity</a><a href="#resources">Resources</a>
+            <a href="#fidelity">Scene fidelity</a><a href="#runtime">Runtime</a><a href="#resources">Resources</a>
             <a href="media/video/feature-film.mp4" data-film="feature">Project film</a><a href="https://github.com/SII-LiuLab/Demo2Eval">Code</a>
           </nav>
         </details>
@@ -265,6 +265,27 @@
           <p>Across ten demonstrations, we compare how far each object travels, which way it moves and whether the robot finishes the task.</p>
         </header>
         <fidelity-bench><div class="data-fallback"><h3>Visual and physical fidelity on DROID-10</h3><p>All ten recorded trajectories completed their tasks in simulation. Demo2Eval had a mean displacement error of 1.89 cm, compared with 1.79 cm for WorldMirror. The five-method comparison also reports image metrics, mask overlap and motion direction.</p></div></fidelity-bench>
+      </div>
+    </section>
+
+    <section class="runtime dark" id="runtime" aria-labelledby="runtime-title">
+      <div class="measure">
+        <header class="runtime-heading chapter">
+          <h2 id="runtime-title">The belt moves during inference.</h2>
+          <p>A robot needs time to choose its next move. If the belt pauses while it thinks, a missed grasp can look like a success.</p>
+        </header>
+        <div class="call-rail" id="policy-call">
+          <timing-figure theme="dark" id="conveyor">
+            <div class="data-fallback">
+              <h3>One policy call</h3>
+              <p>The left belt pauses and the robot picks up the block. On the moving belt, the gripper misses.</p>
+              <a href="media/editorial/conveyor-outcome.mp4"><img src="media/editorial/conveyor-outcome.webp" width="1600" height="500" loading="lazy" alt="Play the two conveyor trials side by side"></a>
+            </div>
+          </timing-figure>
+        </div>
+        <div id="ablation" class="experiment-text"><strong>Does the wait change success?</strong> Across 15 tasks, the effect depends on the policy. On Build tower, one policy loses 13 percentage points while the other gains 11.</div>
+        <timing-bench theme="dark"><div class="data-fallback"><h3>Task differences and timing interventions</h3><p>Build tower changed by −13 percentage points for π<sub>0.5</sub> and +11 for OpenWAM. Aligning observations and pausing physics during the wait after the previous action chunk ran out reduced the equal-model mean absolute deviation by 26.2%.</p></div></timing-bench>
+        <a href="#results" class="action light-action return-results">Compare with real trials</a>
       </div>
     </section>
 

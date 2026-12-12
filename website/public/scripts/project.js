@@ -612,8 +612,10 @@ function setupContent() {
   loadFor("replay-inspector", "../replay/inspector.js");
   loadFor("demo-scenes", "../scenes/viewer.js");
   // Upgrading an offscreen chart above a deep link can move the destination on WebKit.
+  loadFor("timing-figure", "../figures/timing.js", "TimingFigure");
   loadFor("agreement-figure", "../figures/agreement.js", "AgreementFigure");
   loadFor("fidelity-bench", "../figures/fidelity-bench.js", "FidelityBench");
+  loadFor("timing-bench", "../figures/timing-bench.js", "TimingBench");
 }
 
 function setupNavigation() {
