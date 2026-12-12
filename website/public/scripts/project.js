@@ -593,7 +593,7 @@ function setupContent() {
     for (const host of document.querySelectorAll(selector)) {
       const upgrade = () => {
         if (!modules.has(path)) {
-          const version = selector === "demo-scenes" ? 8 : 7;
+          const version = selector === "demo-scenes" ? 9 : 7;
           modules.set(path, import(path + "?v=" + version).then(module => {
             if (component && !customElements.get(selector)) customElements.define(selector, module[component]);
           }));
@@ -608,7 +608,7 @@ function setupContent() {
       };
       // Mount the first chart early. Only its own viewport observer starts the reveal.
       if (selector === "agreement-figure") upgrade();
-      else if (selector === "demo-scenes") onApproach(host, upgrade, "1100px 0px");
+      else if (selector === "demo-scenes") onApproach(host, upgrade, "2100px 0px");
       else onApproach(host, upgrade, "-58px 0px 460px 0px");
     }
   }
