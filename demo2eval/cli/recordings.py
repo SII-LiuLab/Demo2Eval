@@ -1,5 +1,3 @@
-"""Validate standard recordings and bind a new export without rewriting the originals."""
-
 import json
 import re
 import shutil
@@ -198,6 +196,10 @@ def _timelines(bundle, replay_source, gripper_source):
 
 def ingest(source: Path, bindings: Path | None, replay_source: str | None, gripper: str | None):
     bundle = read_episode(source, bindings=bindings)
+    return inventory(bundle, replay_source, gripper)
+
+
+def inventory(bundle, replay_source, gripper):
     result = {
         "episode": bundle.episode,
         "adapter": bundle.adapter,
@@ -227,7 +229,35 @@ def ingest(source: Path, bindings: Path | None, replay_source: str | None, gripp
     return result
 
 
+def sample(args):
+    from demo2eval.adapters.datasets import frame
+    from demo2eval.domain.recording import sample_index
+
+    bundle = read_episode(args.recording, bindings=args.bindings)
+    names = [f"fit/{bundle.episode}/{args.camera}/{i}" for i in args.frames]
+    if "/" in args.camera or args.camera not in {s.name for s in bundle.sensors}:
+        raise ValueError("select a named camera in this episode")
+    sample_index(names, bundle.episode)
+    frames = np.stack([frame(bundle, args.camera, i) for i in args.frames])
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("xb") as f:
+        np.savez_compressed(f, images=frames, names=names, prompts=args.prompts)
+    return {"episode": bundle.episode, "frames": len(names), "sha256": digest(args.output)}
+
+
 def add_parsers(sub):
+    from demo2eval.cli.initialize_case import add_parser
+
+    add_parser(sub)
+    samples = sub.add_parser(
+        "sample", help="extract aligned frames for local segmentation or depth"
+    )
+    samples.add_argument("recording", type=Path)
+    samples.add_argument("--bindings", type=Path)
+    samples.add_argument("--camera", required=True)
+    samples.add_argument("--frames", nargs="+", type=int, default=[0])
+    samples.add_argument("--prompts", nargs="+", default=[])
+    samples.add_argument("--output", type=Path, required=True)
     inspect = sub.add_parser(
         "ingest", help="check one recording, adapted channels and source clocks"
     )
@@ -243,7 +273,13 @@ def add_parsers(sub):
 
 def dispatch(args):
     try:
-        if args.command == "adapt":
+        if args.command == "init":
+            from demo2eval.cli.initialize_case import initialize
+
+            result = initialize(args)
+        elif args.command == "sample":
+            result = sample(args)
+        elif args.command == "adapt":
             result = adapt(args.mapping, args.output)
         else:
             if args.gripper_source and args.replay_source is None:

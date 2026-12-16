@@ -1,8 +1,10 @@
-"""Layout fitting and continuous evaluation; inference algorithms stay separately governed."""
-
 from pathlib import Path
 
 import yaml
+
+from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
+from demo2eval.domain.contracts import SceneSpec, read_contract
+from demo2eval.runtime.provenance import digest
 
 
 def add_parser(sub):
@@ -14,9 +16,11 @@ def add_parser(sub):
     batch.add_argument("--output", type=Path, required=True)
     batch.add_argument("--limit", type=int, help="stop after this many pending trials")
     batch.add_argument("--status", action="store_true")
+    for command in (layout, batch):
+        command.set_defaults(handler=dispatch)
 
 
-def dispatch(args):
+def dispatch(args, parser=None):
     if args.command == "layout":
         from demo2eval.reconstruction.layout import read_recipe, register_layouts
 
@@ -43,3 +47,123 @@ def dispatch(args):
     )
     print(yaml.safe_dump({k: v for k, v in result.items() if k != "trials"}, sort_keys=False))
     return 0
+
+
+def add_media_parsers(sub):
+    score = sub.add_parser("score")
+    score.add_argument("--episode", type=Path, required=True)
+    score.add_argument("--bindings", type=Path, help="explicit HDF channel/unit/timing bindings")
+    score.add_argument("--rollout", type=Path, required=True)
+    score.add_argument("--output", type=Path, required=True)
+    score.add_argument("--masks", type=Path)
+    score.add_argument("--regions", type=Path)
+    score.add_argument("--diagnostic", action="store_true")
+    score.add_argument("--appearance-frames", type=Path)
+    score.add_argument("--catalog", type=Path)
+    score.add_argument("--scene", type=Path)
+    video = sub.add_parser("export-video", help="export every camera, real above simulation")
+    for name in ("episode", "rollout", "frames", "output"):
+        video.add_argument(f"--{name}", type=Path, required=name != "frames")
+    video.add_argument("--simulation", type=Path)
+    video.add_argument("--bindings", type=Path)
+    video.add_argument("--views", nargs="+")
+    video.add_argument("--diagnostic", action="store_true")
+    video.add_argument(
+        "--appearance", action="store_true", help="declare offline appearance frames"
+    )
+    motion = sub.add_parser("motion")
+    for name in ("episode", "rollout", "reference", "output"):
+        motion.add_argument(f"--{name}", type=Path, required=True)
+    score.set_defaults(handler=score_episode)
+    video.set_defaults(handler=export_video)
+    motion.set_defaults(handler=measure_motion)
+
+
+def measure_motion(args, parser):
+    import numpy as np
+
+    from demo2eval.rendering.metrics import instance_motion
+
+    report, traces = instance_motion(
+        NpyMp4Adapter().read(args.episode), args.reference, args.rollout
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(yaml.safe_dump(report, sort_keys=False))
+    np.savez_compressed(args.output.with_suffix(".npz"), **traces)
+    print(f"Compared {report['observed']} instance observations; {report['unknown']} unknown.")
+
+
+def export_video(args, parser):
+    from demo2eval.rendering.media import export_comparison
+
+    result = export_comparison(
+        args.episode,
+        args.rollout,
+        args.frames,
+        args.output,
+        bindings=args.bindings,
+        views=tuple(args.views) if args.views else None,
+        simulation=args.simulation,
+        diagnostic=args.diagnostic,
+        appearance=args.appearance,
+    )
+    print(
+        yaml.safe_dump(
+            {
+                "episode": result["episode"],
+                "layout": result["layout"],
+                "frames": result["source_frames_per_view"],
+                "text_overlay": result["text_overlay"],
+            },
+            sort_keys=False,
+        )
+    )
+
+
+def score_episode(args, parser):
+    import numpy as np
+
+    from demo2eval.adapters.datasets import read_episode
+    from demo2eval.rendering.metrics import score_rollout
+
+    bindings = args.bindings
+    if bool(args.catalog) != bool(args.scene):
+        parser.error("inventory verification needs both --catalog and --scene")
+    catalog = {"verified": False, "reason": "no curated task-object inventory"}
+    if args.catalog:
+        from demo2eval.domain.protocol import ObjectCatalog
+        from demo2eval.reconstruction.catalog import audit_catalog
+
+        catalog = audit_catalog(
+            read_contract(args.scene, SceneSpec),
+            read_episode(args.episode, bindings=bindings),
+            read_contract(args.catalog, ObjectCatalog),
+        )
+
+    regions = yaml.safe_load(args.regions.read_text()) if args.regions else {}
+    physical = yaml.safe_load((args.rollout / "replay.yaml").read_text())
+    if args.catalog and physical.get("scene_sha256") != digest(args.scene):
+        raise ValueError("inventory verification requires the exact executed scene")
+    visual = score_rollout(
+        args.episode,
+        args.rollout,
+        args.output.with_name("visual.yaml"),
+        args.masks,
+        regions,
+        diagnostic=args.diagnostic,
+        appearance_frames=args.appearance_frames,
+        bindings=bindings,
+    )
+    report = {
+        "valid": physical["pose_injections_after_reset"] == 0 and visual["all_views"],
+        "physical": physical,
+        "visual": visual,
+        "joint_rmse_rad": float(np.mean(physical["joint_rmse_rad"])),
+        "task_success": bool(physical["task_outcome"]["success"]),
+        "object_catalog": catalog,
+        "object_catalog_sha256": digest(args.catalog) if args.catalog else None,
+        "complete_task_success": bool(physical["task_outcome"]["success"] and catalog["verified"]),
+        "fidelity_certified": False,
+    }
+    args.output.write_text(yaml.safe_dump(report, sort_keys=False))
+    print(f"Evaluated {len(visual['views'])} views; fidelity certification remains independent.")

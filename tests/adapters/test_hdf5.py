@@ -204,3 +204,51 @@ def test_multiview_video_export_encodes_all_hdf_views_and_preserves_original(tmp
         export_comparison(
             source, rollout, rollout / "frames.npz", raw / "bad.mp4", bindings=mapping
         )
+
+
+def test_init_binds_a_new_arm_without_inventing_a_scene(tmp_path):
+    import json
+
+    import yaml
+
+    from demo2eval.cli.app import main
+
+    source = tmp_path / "episode.hdf5"
+    recording(source, 25)
+    mapping = tmp_path / "bindings.yaml"
+    mapping.write_text(bindings().model_dump_json())
+    description = tmp_path / "robot.yaml"
+    for name in ("model.urdf", "model.usd"):
+        (tmp_path / name).touch()
+    robot = dict(
+        family="demo",
+        urdf="model.urdf",
+        usd="model.usd",
+        base_link="base",
+        tool_link="tip",
+        arm_joints=["shoulder", "elbow"],
+        fingers=[dict(joint="finger", closed=0, open=0.04)],
+        tool_offset_m=[0] * 3,
+        provenance=dict(kind="estimated", source="nominal example"),
+    )
+    description.write_text(yaml.safe_dump(robot))
+    output = tmp_path / "draft"
+    args = [
+        "init",
+        str(source),
+        "--bindings",
+        str(mapping),
+        "--embodiment",
+        str(description),
+        "--output",
+        str(output),
+    ]
+    assert main(args) == 0
+    assert json.loads((output / "intake.json").read_bytes())["hardware"]["family"] == "demo"
+    data = yaml.safe_load((output / "scene.draft.yaml").read_bytes())
+    assert data["robots"][0]["initial_joint_rad"] == [0.1, 0.2]
+    assert data["task"] is None and not (output / "case.yaml").exists()
+    assert main(args) == 1
+    description.write_text(yaml.safe_dump(dict(robot, arm_joints=["elbow", "shoulder"])))
+    assert main([*args[:-1], str(tmp_path / "bad")]) == 1
+    assert not (tmp_path / "bad").exists()
