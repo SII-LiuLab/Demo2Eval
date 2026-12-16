@@ -1,5 +1,3 @@
-"""Optional metric triangle projection; native RGB remains the independent evaluator."""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +27,6 @@ def draw(
     x, y = index % width, index // width
     hit = False
     label = 0
-    # Pixel coverage preserves thin CAD edges without a screen-space dilation.
     for sample in range(5):
         dx = 0.0
         dy = 0.0
@@ -106,7 +103,6 @@ class TriangleProjector:
         )
 
     def replace_part(self, index: int, part: Mesh):
-        """Refit one explicit 3D part; topology and semantic identity remain fixed."""
         if not 0 <= index < len(self.part_slices):
             raise ValueError("projector update refers to an unknown source part")
         span = self.part_slices[index]

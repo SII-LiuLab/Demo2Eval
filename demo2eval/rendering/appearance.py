@@ -394,11 +394,7 @@ def export_planar_support_visual(
     mesh.apply_transform(np.linalg.inv(Y_TO_Z))
     destination.parent.mkdir(parents=True, exist_ok=True)
     mesh.export(destination)
-    replacement = asset.model_copy(
-        update={"visual_asset": destination.resolve(), "material": None}
-    )
+    replacement = asset.model_copy(update={"visual_asset": destination.resolve(), "material": None})
     return scene.model_copy(
-        update={
-            "assets": tuple(replacement if a.name == asset.name else a for a in scene.assets)
-        }
+        update={"assets": tuple(replacement if a.name == asset.name else a for a in scene.assets)}
     )

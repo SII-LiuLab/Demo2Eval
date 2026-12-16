@@ -1,5 +1,3 @@
-"""Native finger mappings; simulation consumes this interface without family branches."""
-
 from typing import Protocol
 
 import numpy as np

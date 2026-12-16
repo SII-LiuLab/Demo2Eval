@@ -105,7 +105,13 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
         from demo2eval.adapters.backends.asyncsim import evaluate
 
         evaluate(
-            app, cfg, runtime, spec, output, settings=settings, station=station,
+            app,
+            cfg,
+            runtime,
+            spec,
+            output,
+            settings=settings,
+            station=station,
             close_resources=_close_resources,
         )
         return

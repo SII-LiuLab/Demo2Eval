@@ -1,5 +1,3 @@
-"""Shared metric body hierarchy and FK; source-specific loading stays in adapters."""
-
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET

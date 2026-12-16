@@ -1,5 +1,3 @@
-"""DROID raw HDF/MP4 ingestion only; no robot-model or calibration admission."""
-
 from __future__ import annotations
 
 import json
@@ -63,14 +61,12 @@ def _array(data: h5py.File, key: str, shape: tuple[int, ...]) -> np.ndarray:
 def _stamps(a: np.ndarray, name: str) -> np.ndarray:
     if a.ndim != 1 or not a.size or a.dtype.kind not in "iu" or np.any(a < 0):
         raise ValueError(f"DROID {name} requires nonnegative integer timestamps")
-    # Duplicates remain evidence; timelines that need strict ordering reject them later.
     if np.any(a[1:] < a[:-1]):
         raise ValueError(f"DROID {name} clock moves backwards")
     return a
 
 
 def official_intrinsics(entry: dict, resolution: tuple[int, int]) -> tuple:
-    """Official cameraMatrix is [fx,cx,fy,cy], not DEMO2EVAL [fx,fy,cx,cy]."""
     if not isinstance(entry, dict):
         raise ValueError("DROID official camera intrinsics must be a JSON object")
     if (entry.get("width"), entry.get("height")) != resolution:
@@ -196,7 +192,6 @@ class DroidRawAdapter:
                     )
                 if bindings.provenance:
                     relations[f"panda/{source}/bindings"] = bindings.provenance
-                # Preserve the source clock; do not synthesize a uniform sampling frequency.
                 if np.any(np.diff(t) == 0):
                     missing.append(f"strict {source} timestamp ordering")
             skip = "observation/timestamp/skip_action"
@@ -401,7 +396,6 @@ class DroidRawAdapter:
 
     @staticmethod
     def raw(stream: StreamSpec) -> np.ndarray:
-        """Return original numeric fields without unit/direction conversion or source mutation."""
         if stream.dataset_key:
             with h5py.File(stream.resource, "r") as data:
                 return data[stream.dataset_key][()]
@@ -465,8 +459,6 @@ class DroidRawAdapter:
             values = np.vstack((np.r_[initial_q, initial_g], values))
             stamps = np.r_[initial_stamp, stamps]
             if terminal_stamp > stamps[-1]:
-                # Preserve the final skipped/feedback interval by holding the last issued
-                # target. This is not another command and does not alter the raw actions.
                 stamps = np.r_[stamps, terminal_stamp]
                 values = np.vstack((values, values[-1]))
             source = "action_with_measured_initial_and_terminal_hold"

@@ -6,11 +6,7 @@ from pathlib import Path
 
 
 def digest(path: Path) -> str:
-    """Reuse unchanged local files; ctime detects same-size writes with restored mtime.
-
-    This is a trusted-host optimization, not protection against a hostile filesystem.
-    No cache or extra hash manifest is persisted.
-    """
+    """Reuse unchanged local files; ctime detects same-size writes with restored mtime."""
     path = path.resolve()
     stat = path.stat()
     identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)

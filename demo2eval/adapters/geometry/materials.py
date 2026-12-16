@@ -1,5 +1,3 @@
-"""Lossless-container GLB material edits and compact asset-diff diagnosis (CPU only)."""
-
 from __future__ import annotations
 
 import base64
@@ -130,7 +128,6 @@ def edit_material(source: Path, output: Path, edit: MaterialEdit) -> dict:
             if "sampler" in previous:
                 texture["sampler"] = previous["sampler"]
         textures.append(texture)
-        # Keep UV transforms, wrapping and opacity while replacing only the color.
         pbr["baseColorTexture"] = {**previous_texture, "index": len(textures) - 1}
         pbr["baseColorFactor"] = [1, 1, 1, alpha_factor]
         changed.extend(["baseColorTexture", "baseColorFactor"])
@@ -176,7 +173,6 @@ def _texture_pixels(document, binary, info):
 
 
 def _images(document, binary, material):
-    """Resolve material texture slots to decoded pixels, including optical extensions."""
     result = {}
 
     def walk(value, path=""):

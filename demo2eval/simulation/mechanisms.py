@@ -1,5 +1,3 @@
-"""Declare intrinsic spring joints before simulation and attest their native bindings."""
-
 from __future__ import annotations
 
 import numpy as np

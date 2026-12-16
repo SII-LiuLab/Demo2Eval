@@ -1,5 +1,3 @@
-"""World Labs Atlas posed RGBD intake, upload and restartable operation receipt."""
-
 from __future__ import annotations
 
 import fcntl
@@ -467,7 +465,6 @@ class AtlasClient:
 
 def _upload_assets(client, plan, state, checkpoint):
     def finish(prefix, path, entry):
-        # The previous process may have completed storage before its local checkpoint.
         remote = client.json(prefix)
         if remote.get("state") == "READY":
             return remote
@@ -478,8 +475,6 @@ def _upload_assets(client, plan, state, checkpoint):
         except AtlasHTTPError as error:
             if error.status != 412:
                 raise
-            # Storage already has this immutable upload, e.g. after a lost PUT receipt.
-            # Atlas still checks that the stored object is valid before marking it READY.
         return client.json(prefix + ":completeUpload", "POST", {})
 
     receipts = state["assets"]

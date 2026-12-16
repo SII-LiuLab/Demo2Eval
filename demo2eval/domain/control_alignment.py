@@ -27,6 +27,7 @@ class ResourcePin(Contract):
     path: Path
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
+
 class ControlParameter(Contract):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     robots: tuple[str, ...] = Field(min_length=1)

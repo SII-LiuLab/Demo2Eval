@@ -16,8 +16,6 @@ class Store:
         if self.db.execute("PRAGMA user_version").fetchone()[0] > 2:
             self.db.close()
             raise ValueError("ledger schema is newer than this implementation")
-        # SQLite can reject simultaneous first-time WAL upgrades without invoking
-        # its busy handler. Keep this retry within the connection's existing timeout.
         deadline = time.monotonic() + 5
         while True:
             try:
@@ -49,9 +47,6 @@ class Store:
         """)
 
     def close(self):
-        # SQLite owns WAL checkpointing. TRUNCATE on every read/close can wait on
-        # another writer for the entire busy timeout, stalling the host watchdog.
-        # Contexts using ``store.db`` commit explicitly; uncommitted work rolls back.
         try:
             if self.db.in_transaction:
                 self.db.rollback()

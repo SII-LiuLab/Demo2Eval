@@ -164,7 +164,9 @@ def _urdf_dependencies(urdf: Path, root: Path) -> set[Path]:
             continue
         uri = urlsplit(node.attrib["filename"])
         path = Path(unquote(uri.path))
-        if not uri.path or any((uri.scheme, uri.netloc, uri.query, uri.fragment, path.is_absolute())):
+        if not uri.path or any(
+            (uri.scheme, uri.netloc, uri.query, uri.fragment, path.is_absolute())
+        ):
             raise ValueError(
                 f"use a relative robot resource filename in {urdf}: {node.attrib['filename']}"
             )

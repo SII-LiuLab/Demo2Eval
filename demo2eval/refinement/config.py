@@ -109,6 +109,8 @@ def load_case(path: Path) -> Case:
             else None,
             "agents": case.agents.model_copy(
                 update={"executable": absolute(case.agents.executable)}
-            ) if case.agents else None,
+            )
+            if case.agents
+            else None,
         }
     )

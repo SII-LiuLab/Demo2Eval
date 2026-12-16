@@ -1,5 +1,3 @@
-"""Source-annotated visible fixture edges for paired review."""
-
 from pathlib import Path
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Explicit external surface drives; manipulated objects remain contact-driven."""
-
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -84,7 +82,6 @@ class DrivenSurfaces:
 
 
 def declare_surface_velocities(environment):
-    """Declare conveyor contact behavior before actors enter their first settling step."""
     from pxr import Gf, PhysxSchema
 
     objects = environment.scene_manager._rigid_and_dynamic_objects[0].values()

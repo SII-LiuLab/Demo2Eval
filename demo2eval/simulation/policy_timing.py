@@ -1,5 +1,3 @@
-"""Episode-local camera handoff and measured overlap between inference and PhysX."""
-
 from __future__ import annotations
 
 import math
@@ -14,7 +12,6 @@ import numpy as np
 
 
 def install_capture_phases(runtime, sensors, camera_names, phases, rate_hz):
-    """Schedule each image stream against its own physical capture phase."""
     if set(phases) - set(camera_names):
         raise ValueError("Camera capture phase references an unknown sensor")
     resolved = {name: float(phases.get(name, 0.0)) for name in camera_names}
@@ -96,7 +93,6 @@ class RequestAudit:
 
 
 def audit_synchronous(result):
-    """Check the physical clock around each committed synchronous response."""
     events = result["audit"]["manimux_events"]
     waits = {e["request_seq"]: e for e in events if e["kind"] == "synchronous_inference_wait"}
     delivered = [e["request_seq"] for e in events if e["kind"] == "virtual_response"]
@@ -159,7 +155,6 @@ class CameraDelivery:
         pending = self.queues[name]
         if len(pending) >= 3:
             raise RuntimeError(f"{name}: bounded camera queue overflow")
-        # Copy before the next Kit render can reuse the annotator memory.
         frames = {
             index: np.array(frame, copy=True, order="C") for index, frame in packet.payload.items()
         }
@@ -173,8 +168,6 @@ class CameraDelivery:
             while pending and pending[0][0].available_ts <= now:
                 packet, future = pending[0]
                 if not future.done():
-                    # Leave the last causally available image visible and never
-                    # block the physical clock waiting on a camera worker.
                     break
                 pending.popleft()
                 record, identity = future.result()

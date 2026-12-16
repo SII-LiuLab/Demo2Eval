@@ -1,5 +1,3 @@
-"""Bind the evaluation-only SDK transaction to a native dual YAM plant."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -28,10 +28,14 @@ def prepare(project: Path, output: Path) -> None:
     if not (upstream / ".git").exists():
         raise ValueError("Run git submodule update --init --checkout ManiMux first.")
     revision = subprocess.check_output(
-        ["git", "rev-parse", "HEAD:ManiMux"], cwd=project, text=True,
+        ["git", "rev-parse", "HEAD:ManiMux"],
+        cwd=project,
+        text=True,
     ).strip()
     checked_out = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=upstream, text=True,
+        ["git", "rev-parse", "HEAD"],
+        cwd=upstream,
+        text=True,
     ).strip()
     if checked_out != revision:
         raise ValueError("ManiMux differs from the recorded revision. Check out its submodule pin.")
@@ -55,7 +59,9 @@ def prepare(project: Path, output: Path) -> None:
         prepared = Path(work) / "source"
         prepared.mkdir()
         subprocess.run(
-            ["git", "archive", "--output", str(archive), revision], cwd=upstream, check=True,
+            ["git", "archive", "--output", str(archive), revision],
+            cwd=upstream,
+            check=True,
         )
         with tarfile.open(archive) as contents:
             contents.extractall(prepared, filter="data")

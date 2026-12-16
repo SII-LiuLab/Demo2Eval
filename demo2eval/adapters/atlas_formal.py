@@ -1,5 +1,3 @@
-"""Pose-first Atlas preparation and the admission gate for one refined reconstruction."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -209,10 +207,9 @@ def prepare_refined(pose_path: Path, state_path: Path, output: Path) -> dict:
     pose_path, state_path = pose_path.resolve(), state_path.resolve()
     plan = atlas.load(pose_path)
     state = atlas.load(state_path)
-    if (
-        plan["version"] not in {atlas.POSE_VERSION, "arise-atlas-pose-1"}
-        or state["plan_sha256"] != digest(pose_path)
-    ):
+    if plan["version"] not in {atlas.POSE_VERSION, "arise-atlas-pose-1"} or state[
+        "plan_sha256"
+    ] != digest(pose_path):
         raise ValueError("pose result does not belong to this exact frozen input plan")
     if not state.get("operation_id") or state.get("failed"):
         raise ValueError("formal reconstruction needs a successful pose operation")

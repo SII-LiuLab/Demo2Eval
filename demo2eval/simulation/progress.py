@@ -1,5 +1,3 @@
-"""Atomic counters for actual native milestones and physical ticks, never heartbeats."""
-
 import json
 import os
 import time

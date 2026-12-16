@@ -1,5 +1,3 @@
-"""Resolve native links from SDK metadata; articulation roots can themselves be joints."""
-
 from __future__ import annotations
 
 

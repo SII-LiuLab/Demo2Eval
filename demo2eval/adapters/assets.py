@@ -1,5 +1,3 @@
-"""Read the local AffordCraft index and its existing download manifest."""
-
 from __future__ import annotations
 
 import csv

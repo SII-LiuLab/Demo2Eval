@@ -474,8 +474,11 @@ def prepare_neural_background(stage, scene: SceneSpec):
             "world_frame": background.world_frame,
             "namespace": _NAMESPACE,
             "format": (
-                "isolated-raster-npz" if background.backend == "isolated-gsplat"
-                else "isolated-official-ply" if isolated else "legacy-nurec-volume"
+                "isolated-raster-npz"
+                if background.backend == "isolated-gsplat"
+                else "isolated-official-ply"
+                if isolated
+                else "legacy-nurec-volume"
             ),
             **({"backend": background.backend, "sensor": {}} if isolated else {}),
             "superseded_static_instances": {},

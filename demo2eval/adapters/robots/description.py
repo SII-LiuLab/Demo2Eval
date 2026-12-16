@@ -157,8 +157,7 @@ def compile_virtual_gripper(source: Path, output: Path, *, driver: str, primary:
     root = ET.fromstring(data)
     normalize_urdf_extensions(root)
     if root.tag != "robot" or any(
-        node.tag not in {"link", "joint", "material", COLLISION_TAG, EXCLUSION_TAG}
-        for node in root
+        node.tag not in {"link", "joint", "material", COLLISION_TAG, EXCLUSION_TAG} for node in root
     ):
         raise ValueError("virtual-gripper compilation requires a reviewed static URDF")
     joints = {j.attrib["name"]: j for j in root.findall("joint")}

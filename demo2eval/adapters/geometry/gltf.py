@@ -1,5 +1,3 @@
-"""Self-contained GLB container IO, retaining opaque chunks and binary payloads."""
-
 from __future__ import annotations
 
 import json

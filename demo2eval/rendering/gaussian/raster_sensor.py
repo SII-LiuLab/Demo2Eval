@@ -84,13 +84,16 @@ def depth_occlusion_mask(native_z, receiver, gaussian, to_world, intrinsics, rul
         & (depth + rule.min_depth_separation_m < native_z)
     )
     y, x = np.nonzero(candidate)
-    rays = np.column_stack(
-        (
-            (x - intrinsics[0, 2]) / intrinsics[0, 0],
-            (y - intrinsics[1, 2]) / intrinsics[1, 1],
-            np.ones_like(x),
+    rays = (
+        np.column_stack(
+            (
+                (x - intrinsics[0, 2]) / intrinsics[0, 0],
+                (y - intrinsics[1, 2]) / intrinsics[1, 1],
+                np.ones_like(x),
+            )
         )
-    ) @ to_world[:3, :3].T
+        @ to_world[:3, :3].T
+    )
     origin = to_world[:3, 3]
     near = origin + depth[y, x, None] * rays
     native_height = origin[2] + native_z[y, x] * rays[:, 2]
@@ -131,7 +134,9 @@ class RasterSensor(OfficialSensor):
         )
         if self.recipe.foreground_occlusion:
             self.report["foreground_occlusion"] = self.recipe.foreground_occlusion.model_dump()
-            self.report["depth"] = "gsplat opacity-weighted camera-Z for scoped foreground occlusion"
+            self.report["depth"] = (
+                "gsplat opacity-weighted camera-Z for scoped foreground occlusion"
+            )
             self.report["limitations"][0] = "Native foreground retained outside declared occlusion."
 
 

@@ -78,9 +78,7 @@ def background_transition(static: np.ndarray, width_px: int) -> np.ndarray:
     if width_px == 0 or static.all():
         return static.astype(np.float32)
     # Pixel-centre distances put the geometric boundary half a pixel from its first centre.
-    distance = cv2.distanceTransform(
-        static.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-    )
+    distance = cv2.distanceTransform(static.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     # Pixel-centre squared distances are integers. Recover float64 distances
     # from OpenCV's float32 output before feathering to preserve the old weights.
     distance = np.sqrt(np.rint(distance.astype(np.float64) ** 2))

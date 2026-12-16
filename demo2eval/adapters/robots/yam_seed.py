@@ -1,5 +1,3 @@
-"""Source-only YAM initialization; explicit priors are hypotheses, never scene acceptance."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -57,7 +55,6 @@ def _uncertain(claim: Claim) -> None:
 
 
 def _first_feedback(path: Path, width: int) -> tuple[float, ...]:
-    # Map read-only; no post-frame0 values, transitions or derived poses are inspected.
     values = np.load(path, mmap_mode="r", allow_pickle=False)
     if values.ndim != 2 or values.shape[0] < 1 or values.shape[1] != width:
         raise ValueError(f"{path}: expected nonempty feedback with {width} named columns")
@@ -77,11 +74,7 @@ def seed_scene(
     priors: YamSeedPriors,
     task: TaskSpec,
 ) -> SceneSpec:
-    """Initialize from frame0 feedback, labelled priors and explicit object/container poses.
-
-    The adapter supplies task/channel/camera identities. Catalog audit checks source
-    references only; no image observations or later trajectory samples infer geometry.
-    """
+    """Initialize from frame0 feedback, labelled priors and explicit object/container poses."""
     if catalog is None or initial is None:
         raise ValueError(
             "every supported YAM task needs an explicit ObjectCatalog and EpisodeState"

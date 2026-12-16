@@ -1,5 +1,3 @@
-"""Metric convex-solid comparisons, independent of triangulation and redundant vertices."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -7,12 +5,7 @@ from scipy.spatial import ConvexHull, QhullError
 
 
 def surface_error(first: np.ndarray, second: np.ndarray) -> float:
-    """Symmetric Hausdorff distance between convex hulls, in the input length unit.
-
-    Distance to a convex solid is convex, so its maximum over another polytope
-    occurs at a vertex. Point-to-triangle distances handle edges and corners;
-    support-plane distances alone would underestimate those cases.
-    """
+    """Symmetric Hausdorff distance between convex hulls, in the input length unit."""
     arrays = [np.asarray(vertices, float) for vertices in (first, second)]
     if any(
         vertices.ndim != 2

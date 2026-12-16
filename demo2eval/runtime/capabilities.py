@@ -186,7 +186,6 @@ class Registry:
             for key in ("libraries", "native_libraries", "resources"):
                 paths[key] = tuple((base / p).resolve() for p in getattr(description, key))
             registry.register(CommandCapability(description.model_copy(update=paths)))
-        # Only an explicitly installed plugin contributes executable Python code.
         for entry in importlib.metadata.entry_points(group="demo2eval.capabilities"):
             registry.register(entry.load()())
         return registry

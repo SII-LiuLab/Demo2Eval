@@ -1,5 +1,3 @@
-"""Native link poses and a reusable inventory of actual interaction colliders."""
-
 from __future__ import annotations
 
 import hashlib

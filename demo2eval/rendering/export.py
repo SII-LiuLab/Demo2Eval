@@ -1,5 +1,3 @@
-"""Portable glTF preview compiled from the same metric scene and cited CAD geometry."""
-
 from __future__ import annotations
 
 import json

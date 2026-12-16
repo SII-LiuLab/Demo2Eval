@@ -1,5 +1,3 @@
-"""Explicit operator entry point for one Atlas reconstruction and handoff to native replay."""
-
 import json
 import sys
 from pathlib import Path

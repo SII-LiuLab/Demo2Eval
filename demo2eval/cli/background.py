@@ -1,5 +1,3 @@
-"""Prepare local metric Gaussian candidates and inspect them before native replay."""
-
 import json
 import sys
 from pathlib import Path

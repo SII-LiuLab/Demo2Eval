@@ -1,5 +1,3 @@
-"""Normalize native replay evidence; missing or malformed audits never certify physics."""
-
 from __future__ import annotations
 
 from math import isfinite
@@ -25,7 +23,6 @@ def _collision(report: dict) -> TriState:
     cooking = _mapping(report.get("collision_cooking"))
     boundaries = _mapping(report.get("asset_collision_boundaries"))
     checks = [_boolean(cooking.get("valid")), _boolean(boundaries.get("valid"))]
-    # New host-derived manifest: task instance name -> loaded USD root path.
     required = report.get("task_collision_instances")
     if not isinstance(required, dict) or not required:
         return _all([*checks, None])
@@ -67,7 +64,6 @@ def _collision(report: dict) -> TriState:
             row = _mapping(part)
             checks.append(_boolean(row.get("valid")))
             paths.append(row.get("path"))
-        # Cooking an unrelated mesh cannot attest the declared collider boundary.
         checks.append(all(path in paths for path in declared))
         checks.append(all(path in declared for path in paths))
     return _all(checks)
@@ -105,12 +101,6 @@ def _full_replay(report: dict) -> TriState:
 
 
 def physical_constraints(report: dict) -> dict[str, TriState]:
-    """Accept a physical report, not its feedback envelope, without mutating it.
-
-    Only literal booleans attest boolean audits. Invalid/missing audits are unknown;
-    explicit audit failures dominate incomplete collision coverage. Invalid durations
-    and diagnostic cutoffs fail full replay. These facts do not certify policy use.
-    """
     if not isinstance(report, dict):
         raise TypeError("physical report must be a dict")
     writes = report.get("pose_injections_after_reset")

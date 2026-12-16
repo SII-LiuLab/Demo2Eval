@@ -170,19 +170,25 @@ def probe_controller(settings: AsyncEvaluation) -> dict:
     check_sources(settings)
     probe = subprocess.run(
         [
-            str(settings.controller_python), "-c",
+            str(settings.controller_python),
+            "-c",
             "from async_benchmark.robodojo_runtime import build_robodojo_runtime\n"
             "from async_server.transport import WebSocketTransport\n"
             "from manimux.cli import load_config\n"
             "from manimux.runtime.asyncsim import AsyncSimRuntime",
         ],
-        env=controller_environment(settings), capture_output=True, text=True, timeout=30,
+        env=controller_environment(settings),
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     if probe.returncode:
         raise ValueError(f"Controller imports failed:\n{probe.stderr.strip()}")
     return {
-        "asyncsim": str(settings.source), "manimux": str(controller_root(settings)),
-        "controller_python": str(settings.controller_python), "imports": "ok",
+        "asyncsim": str(settings.source),
+        "manimux": str(controller_root(settings)),
+        "controller_python": str(settings.controller_python),
+        "imports": "ok",
     }
 
 
@@ -289,7 +295,7 @@ def controller_configuration(
         config["robot"]["options"].update(
             simulation_response_timing=settings.response_timing,
             simulation_warmup_before_start=True,
-            simulation_max_realtime_factor=.25,
+            simulation_max_realtime_factor=0.25,
         )
     return config
 
@@ -302,7 +308,7 @@ def stream_profile(settings, spec, native_names, policy_hz):
         StreamProfile,
     )
 
-    def stream(rate, delay_s=0.):
+    def stream(rate, delay_s=0.0):
         return StreamProfile(rate, 1000 * delay_s, 0.0, 0.0, 2, "drop_old")
 
     return AsyncProfile(
@@ -413,7 +419,7 @@ def audit_timing(
     startup_ready_s = ready[0]["sim_ts"] if ready else 0.0
     camera_delay_valid = True
     camera_phases = camera_phases or {}
-    first_arrival = camera_delay_s + max(camera_phases.values(), default=0.)
+    first_arrival = camera_delay_s + max(camera_phases.values(), default=0.0)
     if first_arrival:
         startup_misses = ready[0]["startup_stream_misses"] if len(ready) == 1 else {}
         samples = [
@@ -431,9 +437,13 @@ def audit_timing(
                 row["capture_ts"] is not None
                 and row["available_ts"] is not None
                 and abs(row["available_ts"] - row["capture_ts"] - camera_delay_s) < 1e-8
-                and (not camera_phases or abs(
-                    row["capture_ts"] - camera_phases[row["stream"]] - row["seq"] / policy_hz
-                ) <= 1e-7)
+                and (
+                    not camera_phases
+                    or abs(
+                        row["capture_ts"] - camera_phases[row["stream"]] - row["seq"] / policy_hz
+                    )
+                    <= 1e-7
+                )
                 for row in samples
             )
             and all(not n for name, n in startup_misses.items() if name not in cameras)
@@ -814,13 +824,17 @@ def evaluate(
         named_phases = {}
         if settings.camera_capture_phase_s:
             named_phases = install_capture_phases(
-                binding.runtime, binding.sensors, cameras, settings.camera_capture_phase_s,
+                binding.runtime,
+                binding.sensors,
+                cameras,
+                settings.camera_capture_phase_s,
                 endpoint.control_hz,
             )
         if audit_async:
-            if set(settings.camera_capture_phase_s) != set(cameras) or len(
-                set(named_phases.values())
-            ) < 2:
+            if (
+                set(settings.camera_capture_phase_s) != set(cameras)
+                or len(set(named_phases.values())) < 2
+            ):
                 raise ValueError("Audited asynchronous timing needs independent camera phases")
             camera_delivery = CameraDelivery(
                 binding.runtime, tuple(f"camera.{name}.rgb" for name in native_names)
@@ -938,8 +952,9 @@ def evaluate(
                 servo_hz=settings.control_hz,
                 camera_delay_s=settings.camera_seconds(endpoint.control_hz),
                 command_delay_s=settings.command_seconds(endpoint.control_hz),
-                camera_phases={f"camera.{cameras[name]}.rgb": phase
-                               for name, phase in named_phases.items()},
+                camera_phases={
+                    f"camera.{cameras[name]}.rgb": phase for name, phase in named_phases.items()
+                },
             ),
             "physics_dt_s": spec.physics_dt_s,
             "physics_steps": physics_steps,
@@ -1071,8 +1086,10 @@ def evaluate(
             )
         if audit_async:
             timing_proof = audit_continuous(result, intervals, camera_delivery, spec.physics_dt_s)
-            np.save(output.with_name("physics-intervals-ns.npy"),
-                    np.asarray(intervals.rows, dtype=np.int64).reshape(-1, 2))
+            np.save(
+                output.with_name("physics-intervals-ns.npy"),
+                np.asarray(intervals.rows, dtype=np.int64).reshape(-1, 2),
+            )
             report["continuous_timing"] = timing_proof
             report["accepted"] &= timing_proof["passed"]
         elif settings.response_timing == "synchronous_wait":

@@ -109,7 +109,8 @@ def _read(root: Path) -> dict:
             if not isinstance(record.get("phase"), str) or type(record.get("step")) is not int:
                 raise ValueError("progress.json requires phase and step")
             pending["progress"] = {
-                **record, "idle_s": max(0, int(time.time() - progress.stat().st_mtime))
+                **record,
+                "idle_s": max(0, int(time.time() - progress.stat().st_mtime)),
             }
         except FileNotFoundError:
             pass

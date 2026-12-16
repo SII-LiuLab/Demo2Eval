@@ -43,7 +43,6 @@ def convert_step(source: Path, output: Path, *, edge_m: float = 0.001):
         for dim, tag in gmsh.model.getEntities(2):
             types, _, nodes = gmsh.model.mesh.getElements(dim, tag)
             rgba = gmsh.model.getColor(dim, tag)
-            # Alpha zero is Gmsh's unstyled entity, not measured transparent material.
             color = rgba if rgba[3] else (128, 128, 128, 255)
             for kind, flat in zip(types, nodes, strict=True):
                 if kind != 2:
@@ -54,28 +53,36 @@ def convert_step(source: Path, output: Path, *, edge_m: float = 0.001):
                 surface_ids.extend([tag] * len(triangles))
             lower, upper = gmsh.model.getParametrizationBounds(dim, tag)
             uv = (np.asarray(lower) + np.asarray(upper)) / 2
-            surfaces.append({
-                "id": tag,
-                "type": gmsh.model.getType(dim, tag),
-                "center_m": gmsh.model.occ.getCenterOfMass(dim, tag),
-                "normal": gmsh.model.getNormal(tag, uv).tolist(),
-                "area_m2": gmsh.model.occ.getMass(dim, tag),
-                "cad_rgba": rgba,
-            })
+            surfaces.append(
+                {
+                    "id": tag,
+                    "type": gmsh.model.getType(dim, tag),
+                    "center_m": gmsh.model.occ.getCenterOfMass(dim, tag),
+                    "normal": gmsh.model.getNormal(tag, uv).tolist(),
+                    "area_m2": gmsh.model.occ.getMass(dim, tag),
+                    "cad_rgba": rgba,
+                }
+            )
         if not len(vertices) or not faces or not np.isfinite(vertices).all():
             raise ValueError("CAD meshing produced no finite triangles")
         np.savez_compressed(
-            output / "mesh.npz", vertices_m=vertices, faces=faces,
-            rgba=colors, surface=surface_ids,
+            output / "mesh.npz",
+            vertices_m=vertices,
+            faces=faces,
+            rgba=colors,
+            surface=surface_ids,
         )
         gmsh.write(str(output / "mesh.stl"))
         report = {
-            "version": "step-metric-surfaces-1", "source": str(source),
+            "version": "step-metric-surfaces-1",
+            "source": str(source),
             "retained_source": "source.step",
-            "backend": f"gmsh-{gmsh.__version__}/OpenCASCADE", "units": "m",
-            # Trimmed B-spline bounds can include unused control poles. Report actual mesh bounds.
+            "backend": f"gmsh-{gmsh.__version__}/OpenCASCADE",
+            "units": "m",
             "mesh_bounds_m": [vertices.min(0).tolist(), vertices.max(0).tolist()],
-            "triangles": len(faces), "solids": len(solids), "surfaces": surfaces,
+            "triangles": len(faces),
+            "solids": len(solids),
+            "surfaces": surfaces,
             "solid_volume_m3": sum(gmsh.model.occ.getMass(3, t) for _, t in solids),
             "scope": (
                 "CAD-frame geometry only; no robot mount, optical calibration, "

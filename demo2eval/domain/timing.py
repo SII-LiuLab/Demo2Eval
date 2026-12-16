@@ -1,5 +1,3 @@
-"""Synchronous evaluation timing, independent of a simulator or policy implementation."""
-
 import math
 from fractions import Fraction
 from typing import Literal

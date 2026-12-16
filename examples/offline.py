@@ -71,15 +71,35 @@ def main():
     np.save(source / "robot_ns.npy", start_ns + offsets_ns)
     np.save(source / "camera_ms.npy", start_ns // 1_000_000 + offsets_ns // 1_000_000)
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=12",
-         "-frames:v", str(frames), "-c:v", "libx264", str(source / "camera.mp4")],
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x120:rate=12",
+            "-frames:v",
+            str(frames),
+            "-c:v",
+            "libx264",
+            str(source / "camera.mp4"),
+        ],
         check=True,
     )
     mapping = {
-        "episode": "synthetic", "instruction": "Example stack",
+        "episode": "synthetic",
+        "instruction": "Example stack",
         "provenance": "Programmatically generated clock, action and video fixture",
-        "state": {"arm": {"positions": "raw/positions.npy", "gripper": "raw/opening.npy",
-                          "timestamps_ns": "raw/robot_ns.npy", "joint_unit": "deg"}},
+        "state": {
+            "arm": {
+                "positions": "raw/positions.npy",
+                "gripper": "raw/opening.npy",
+                "timestamps_ns": "raw/robot_ns.npy",
+                "joint_unit": "deg",
+            }
+        },
         "cameras": {"top": {"rgb": "raw/camera.mp4", "timestamps_ms": "raw/camera_ms.npy"}},
     }
     (output / "mapping.yaml").write_text(yaml.safe_dump(mapping, sort_keys=False))

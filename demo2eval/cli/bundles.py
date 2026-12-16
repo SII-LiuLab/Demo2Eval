@@ -1,5 +1,3 @@
-"""Deployment bundle commands; scene compilation stays in the Dojo adapter."""
-
 from pathlib import Path
 
 from demo2eval.adapters.backends import bundle

@@ -1,5 +1,3 @@
-"""Causal SDK-rate feedback for native policy actuation."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -62,12 +60,7 @@ class MotorUpdateClock:
 
 
 class SDKFeedbackCache:
-    """SDK host-loop ordering: consume old feedback, then publish the next sample.
-
-    This models a minimum causal boundary, not the independent CAN thread's
-    unmeasured phase or firmware latency. Physics/motor PD retain live state.
-    Caller owns the SDK clock; arrays are copied at the sampling boundary.
-    """
+    """SDK host-loop ordering: consume old feedback, then publish the next sample."""
 
     def __init__(self):
         self.reset()

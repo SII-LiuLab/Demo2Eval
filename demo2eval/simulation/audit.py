@@ -269,7 +269,8 @@ def verify_collision_cooking(environment, output):
                 "status": part.get("status"),
             }
             for name, row in result["instances"].items()
-            for part in row["parts"] if not part["valid"]
+            for part in row["parts"]
+            if not part["valid"]
         ]
         raise ValueError(
             f"native collision solids differ; failed parts={failed[:6]}; full audit: {path}"

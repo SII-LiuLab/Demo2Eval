@@ -130,15 +130,18 @@ def snapshot_episode_state(scene: SceneSpec, reference: EpisodeState, source: st
     if reference.episode != scene.case or reference.world_frame != scene.world_frame:
         raise ValueError("native reset snapshot belongs to another episode or world frame")
     names = episode_instances(scene, reference.context_instances)
-    state = reference.model_copy(update={
-        "object_poses": {i.name: i.pose for i in scene.instances if i.name in names},
-        "station_sha256": station_signature(scene, reference.context_instances),
-        "provenance": Claim(
-            kind="derived", source=source,
-            note="Exact pre-execution candidate reset. Original robot reset, observation "
-            "reference and context retained; no new localization or native-quality claim.",
-        ),
-    })
+    state = reference.model_copy(
+        update={
+            "object_poses": {i.name: i.pose for i in scene.instances if i.name in names},
+            "station_sha256": station_signature(scene, reference.context_instances),
+            "provenance": Claim(
+                kind="derived",
+                source=source,
+                note="Exact pre-execution candidate reset. Original robot reset, observation "
+                "reference and context retained; no new localization or native-quality claim.",
+            ),
+        }
+    )
     initialized = apply_episode_state(scene, state)
     if initialized.robots != scene.robots or initialized.instances != scene.instances:
         raise ValueError("candidate reset differs from the original measured robot initialization")

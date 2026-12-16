@@ -1,5 +1,3 @@
-"""Resolve a site profile into the existing native robot and drive contracts."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass

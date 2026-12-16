@@ -20,14 +20,24 @@ def test_box_contact_proxy_keeps_visual_uv_and_mass_distribution():
 
     claim = Claim(kind="estimated", source="bounded contact proxy")
     parent = AssetSpec(
-        name="block", shape="box", dimensions_m=(.024,)*3, collision="primitive",
-        color_rgb=(.5, .5, .5), dynamic=True, provenance=claim,
-        physics=PhysicsSpec(mass_kg=.005, friction_static=.8, friction_dynamic=.7,
-                            restitution=0, provenance=claim),
-        material=MaterialSpec(uv_extent_m=(.024, .024), provenance=claim),
+        name="block",
+        shape="box",
+        dimensions_m=(0.024,) * 3,
+        collision="primitive",
+        color_rgb=(0.5, 0.5, 0.5),
+        dynamic=True,
+        provenance=claim,
+        physics=PhysicsSpec(
+            mass_kg=0.005,
+            friction_static=0.8,
+            friction_dynamic=0.7,
+            restitution=0,
+            provenance=claim,
+        ),
+        material=MaterialSpec(uv_extent_m=(0.024, 0.024), provenance=claim),
     )
     candidate = AssetSpec.model_validate(
-        {**parent.model_dump(), "collision_dimensions_m": (.025,)*3}
+        {**parent.model_dump(), "collision_dimensions_m": (0.025,) * 3}
     )
     visual, collision = geometry(candidate)
     original, _ = geometry(parent)
@@ -37,14 +47,17 @@ def test_box_contact_proxy_keeps_visual_uv_and_mass_distribution():
         texture_uv(visual.vertices, candidate.material),
         texture_uv(original.vertices, parent.material),
     )
-    np.testing.assert_allclose(np.ptp(collision[0].vertices, axis=0), .025)
+    np.testing.assert_allclose(np.ptp(collision[0].vertices, axis=0), 0.025)
     np.testing.assert_allclose(collision[0].vertices.mean(0), 0, atol=1e-16)
     np.testing.assert_array_equal(
         mass_properties(candidate).inertia_kg_m2, mass_properties(parent).inertia_kg_m2
     )
     assert "collision_dimensions_m" not in parent.model_dump()
-    for override in ({"collision_dimensions_m": (.025, 0, .025)}, {"shape": "cylinder"},
-                     {"collision": "convex_parts"}):
+    for override in (
+        {"collision_dimensions_m": (0.025, 0, 0.025)},
+        {"shape": "cylinder"},
+        {"collision": "convex_parts"},
+    ):
         with pytest.raises(ValueError):
             AssetSpec.model_validate({**candidate.model_dump(), **override})
 

@@ -409,8 +409,10 @@ class TaskEvaluator:
             )
             completed = moved and located and supported
             self.protocol["placement_checks"] = {
-                "destination": bool(located), "displaced": bool(moved),
-                "support_height": bool(supported), "released": bool(released),
+                "destination": bool(located),
+                "displaced": bool(moved),
+                "support_height": bool(supported),
+                "released": bool(released),
             }
         elif self.task.kind == "nest":
             ordered = sorted(objects, key=lambda body: body.position[2])

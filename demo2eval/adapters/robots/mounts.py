@@ -34,9 +34,7 @@ def compose_pose(parent: Pose, child: Pose) -> Pose:
     rotation = Rotation.from_quat(parent.quaternion_xyzw)
     return Pose(
         position_m=tuple(rotation.apply(child.position_m) + np.asarray(parent.position_m)),
-        quaternion_xyzw=tuple(
-            (rotation * Rotation.from_quat(child.quaternion_xyzw)).as_quat()
-        ),
+        quaternion_xyzw=tuple((rotation * Rotation.from_quat(child.quaternion_xyzw)).as_quat()),
     )
 
 
@@ -63,8 +61,10 @@ def attach_visuals(source: Path, output: Path, link: str, parts: tuple[FixedVisu
     for part in parts:
         if part.mesh.suffix.lower() != ".stl" or not part.mesh.is_file():
             raise ValueError("accessories require an existing metre-scale STL")
-        if len(part.rgba) != 4 or not np.isfinite(part.rgba).all() or any(
-            not 0 <= x <= 1 for x in part.rgba
+        if (
+            len(part.rgba) != 4
+            or not np.isfinite(part.rgba).all()
+            or any(not 0 <= x <= 1 for x in part.rgba)
         ):
             raise ValueError("visual RGBA must contain four finite values in [0,1]")
     originals = []
@@ -90,7 +90,9 @@ def attach_visuals(source: Path, output: Path, link: str, parts: tuple[FixedVisu
     for part in parts:
         visual = ET.SubElement(parent, "visual", name=part.name)
         ET.SubElement(
-            visual, "origin", xyz=numbers(part.pose.position_m),
+            visual,
+            "origin",
+            xyz=numbers(part.pose.position_m),
             rpy=numbers(Rotation.from_quat(part.pose.quaternion_xyzw).as_euler("xyz")),
         )
         geometry = ET.SubElement(visual, "geometry")
@@ -100,8 +102,11 @@ def attach_visuals(source: Path, output: Path, link: str, parts: tuple[FixedVisu
     ET.indent(tree, space="  ")
     tree.write(output, encoding="utf-8", xml_declaration=True)
     return {
-        "source": str(source), "output": str(output), "parent": link,
-        "accessories": names, "physical_links_added": 0,
+        "source": str(source),
+        "output": str(output),
+        "parent": link,
+        "accessories": names,
+        "physical_links_added": 0,
         "scope": "visual geometry only; source joints, inertia and collision elements preserved",
     }
 
@@ -121,11 +126,13 @@ def attach_usd_visuals(source: Path, output: Path, link: str, parts: tuple[Fixed
         result = {}
         for prim in value.Traverse():
             attributes = {
-                a.GetName(): str(a.Get()) for a in prim.GetAttributes()
+                a.GetName(): str(a.Get())
+                for a in prim.GetAttributes()
                 if a.GetName().startswith(("physics:", "physx"))
             }
             relationships = {
-                r.GetName(): tuple(map(str, r.GetTargets())) for r in prim.GetRelationships()
+                r.GetName(): tuple(map(str, r.GetTargets()))
+                for r in prim.GetRelationships()
                 if r.GetName().startswith(("physics:", "physx"))
             }
             if attributes or relationships:
@@ -133,8 +140,11 @@ def attach_usd_visuals(source: Path, output: Path, link: str, parts: tuple[Fixed
         return result
 
     prior_physics = physics_signature(original)
-    bodies = [p.GetPath() for p in original.Traverse()
-              if p.GetName() == link and p.HasAPI(UsdPhysics.RigidBodyAPI)]
+    bodies = [
+        p.GetPath()
+        for p in original.Traverse()
+        if p.GetName() == link and p.HasAPI(UsdPhysics.RigidBodyAPI)
+    ]
     if len(bodies) != 1:
         raise ValueError("native attachment requires one identified rigid parent")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -169,18 +179,20 @@ def attach_usd_visuals(source: Path, output: Path, link: str, parts: tuple[Fixed
         material = UsdShade.Material.Define(stage, path.AppendChild("material"))
         shader = UsdShade.Shader.Define(stage, material.GetPath().AppendChild("surface"))
         shader.CreateIdAttr("UsdPreviewSurface")
-        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(
-            Gf.Vec3f(*part.rgba[:3])
-        )
-        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(.55)
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*part.rgba[:3]))
+        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.55)
         material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
         UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
     if physics_signature(stage) != prior_physics:
         raise ValueError("accessory overlay changed a native physics property")
     stage.GetRootLayer().Save()
-    return {"output": str(output), "parent": str(bodies[0]),
-            "accessories": [p.name for p in parts], "physics_layers_reused": True,
-            "physics_properties_unchanged": True}
+    return {
+        "output": str(output),
+        "parent": str(bodies[0]),
+        "accessories": [p.name for p in parts],
+        "physics_layers_reused": True,
+        "physics_properties_unchanged": True,
+    }
 
 
 def main():
@@ -192,9 +204,15 @@ def main():
     parser.add_argument("--link", required=True)
     args = parser.parse_args()
     values = yaml.safe_load(args.parts.read_text())["visuals"]
-    parts = tuple(FixedVisual(name=v["name"], mesh=Path(v["mesh"]),
-                             pose=Pose.model_validate(v["pose"]), rgba=tuple(v["rgba"]))
-                  for v in values)
+    parts = tuple(
+        FixedVisual(
+            name=v["name"],
+            mesh=Path(v["mesh"]),
+            pose=Pose.model_validate(v["pose"]),
+            rgba=tuple(v["rgba"]),
+        )
+        for v in values
+    )
     print(json.dumps(attach_usd_visuals(args.source, args.output, args.link, parts)))
 
 

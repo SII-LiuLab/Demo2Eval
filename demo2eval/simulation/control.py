@@ -1,5 +1,3 @@
-"""Causal controller response models; recording clocks remain unchanged."""
-
 from __future__ import annotations
 
 from collections import deque

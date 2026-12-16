@@ -1,5 +1,3 @@
-"""Read live task bodies without synchronizing every static room prop each physics step."""
-
 from __future__ import annotations
 
 import numpy as np

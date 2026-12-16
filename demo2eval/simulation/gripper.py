@@ -82,7 +82,6 @@ class SDKGripperController:
         return self.motor_closed_rad + opening * self._span
 
     def reset(self, opening):
-        """Clear history/filter/latch and permit a new simulation-clock origin."""
         opening = _scalar(opening, "opening")
         if not 0 <= opening <= 1:
             raise ValueError("reset opening must be in [0, 1]")
@@ -94,19 +93,30 @@ class SDKGripperController:
         self.clogged = False
         self.last_delivered_motor_target_rad = self._motor_position(opening)
         self.diagnostics = {
-            "time_s": None, "requested_opening": opening,
+            "time_s": None,
+            "requested_opening": opening,
             "requested_motor_target_rad": self.last_delivered_motor_target_rad,
             "delivered_opening": opening,
             "delivered_motor_target_rad": self.last_delivered_motor_target_rad,
-            "clogged": False, "average_effort_nm": 0.0, "effort_samples": 0,
+            "clogged": False,
+            "average_effort_nm": 0.0,
+            "effort_samples": 0,
         }
 
-    def step(self, time_s, desired_opening, measured_opening,
-             measured_normalized_speed, measured_motor_effort_nm):
+    def step(
+        self,
+        time_s,
+        desired_opening,
+        measured_opening,
+        measured_normalized_speed,
+        measured_motor_effort_nm,
+    ):
         """Return the saturated delivered opening using only current/past inputs."""
         t, desired, measured, speed, effort = (
-            _scalar(value, name) for value, name in (
-                (time_s, "time_s"), (desired_opening, "desired_opening"),
+            _scalar(value, name)
+            for value, name in (
+                (time_s, "time_s"),
+                (desired_opening, "desired_opening"),
                 (measured_opening, "measured_opening"),
                 (measured_normalized_speed, "measured_normalized_speed"),
                 (measured_motor_effort_nm, "measured_motor_effort_nm"),
@@ -134,8 +144,7 @@ class SDKGripperController:
         if self.clogged:
             direction = float(np.sign(requested_raw - measured_raw)) * self.sign
             zero_effort_raw = (
-                self.last_delivered_motor_target_rad
-                - direction * abs(effort) / self.motor_kp
+                self.last_delivered_motor_target_rad - direction * abs(effort) / self.motor_kp
             )
             corrected_raw = (
                 zero_effort_raw
@@ -145,19 +154,20 @@ class SDKGripperController:
                 self._adjusted_motor_target_rad = corrected_raw
             a = self.filter_alpha
             self._adjusted_motor_target_rad = (
-                (1 - a) * self._adjusted_motor_target_rad + a * corrected_raw
-            )
+                1 - a
+            ) * self._adjusted_motor_target_rad + a * corrected_raw
             delivered_raw = self._adjusted_motor_target_rad
         else:
-            # Upstream reanchors EMA at measured position, not requested position.
             self._adjusted_motor_target_rad = measured_raw
             delivered_raw = requested_raw
 
-        # MotorChainRobot clips after the limiter. Keep the internal EMA uncut;
-        # only the last actually delivered motor target becomes the next anchor.
-        delivered_raw = float(np.clip(delivered_raw,
-                                      min(self.motor_closed_rad, self.motor_open_rad),
-                                      max(self.motor_closed_rad, self.motor_open_rad)))
+        delivered_raw = float(
+            np.clip(
+                delivered_raw,
+                min(self.motor_closed_rad, self.motor_open_rad),
+                max(self.motor_closed_rad, self.motor_open_rad),
+            )
+        )
         delivered = float(np.clip((delivered_raw - self.motor_closed_rad) / self._span, 0, 1))
         self.samples += 1
         self.clogged_samples += self.clogged
@@ -166,11 +176,13 @@ class SDKGripperController:
         self.last_delivered_motor_target_rad = delivered_raw
         self._last_time_s = t
         self.diagnostics = {
-            "time_s": t, "requested_opening": desired,
+            "time_s": t,
+            "requested_opening": desired,
             "requested_motor_target_rad": requested_raw,
             "delivered_opening": delivered,
             "delivered_motor_target_rad": delivered_raw,
-            "clogged": self.clogged, "average_effort_nm": average,
+            "clogged": self.clogged,
+            "average_effort_nm": average,
             "effort_samples": len(self._efforts),
         }
         return delivered
@@ -178,7 +190,8 @@ class SDKGripperController:
     def summary(self):
         return {
             "configuration": self.config.model_dump(mode="json"),
-            "samples": self.samples, "clogged_samples": int(self.clogged_samples),
+            "samples": self.samples,
+            "clogged_samples": int(self.clogged_samples),
             "adjusted_samples": int(self.adjusted_samples),
             "max_normalized_adjustment": float(self.max_adjustment),
             "last": self.diagnostics,

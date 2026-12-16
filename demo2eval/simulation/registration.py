@@ -1,5 +1,3 @@
-"""Thin native robot/camera registration; never pretend an X5 is a YAM."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ _CONSTRUCTION_DEFAULTS = {}
 
 
 def construction_joint_defaults(spec, description, tolerance):
-    """Bound only Isaac's construction defaults; episode reset retains raw observations."""
     limits = {
         j.get("name"): j.find("limit")
         for j in ET.parse(description.urdf).getroot().findall("joint")
@@ -28,8 +25,6 @@ def construction_joint_defaults(spec, description, tolerance):
         low, high = float(limit.get("lower")), float(limit.get("upper"))
         if not low - tolerance <= raw <= high + tolerance:
             raise ValueError("source reset exceeds the admitted nominal-limit margin")
-        # Native limits and default-state buffers round independently to float32.
-        # Keep the construction default just inside; episode reset is written raw later.
         inset = min(1e-5, (high - low) / 4)
         result[name] = min(high - inset, max(low + inset, raw))
     return result
@@ -67,7 +62,6 @@ class ConfiguredRobot:
     def __init__(self, cfg):
         from env.robot_manager.robot_class.x5 import X5
 
-        # Reuse the documented configuration reader, not X5 geometry or parameters.
         configured = X5(cfg)
         self.__dict__.update(configured.__dict__)
 

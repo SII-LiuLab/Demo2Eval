@@ -1,5 +1,3 @@
-"""Admit an Atlas SPZ as static demo2eval radiance and verify it in the original cameras."""
-
 from __future__ import annotations
 
 import gzip

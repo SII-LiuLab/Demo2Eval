@@ -1,5 +1,3 @@
-"""Resumable layout/repeat evaluation using the admitted single-episode Dojo bridge."""
-
 from __future__ import annotations
 
 import json
@@ -45,8 +43,6 @@ class BatchPlan(Contract):
     tools: Path
     tasks: tuple[BatchTask, ...] = Field(min_length=1)
     repeat_seeds: tuple[int, ...] = (0, 1, 2)
-    # Ordinary repeats preserve the policy configuration, including its RNG seed.
-    # repeat_seeds remains an explicit legacy policy-RNG robustness sweep.
     repetitions: int | None = Field(default=None, gt=0)
     layouts_per_task: int = Field(default=10, gt=0)
     attempts: int = Field(default=2, gt=0, le=3)
@@ -94,14 +90,14 @@ def read_plan(path: Path) -> BatchPlan:
 
 
 def layout_reference(alignment: dict, row: dict, directory: Path):
-    """One reset-check contract for preflight freezing and native execution."""
     from demo2eval.reconstruction.layout import LayoutCheck
 
     if "native_check" in row:
         return LayoutCheck.model_validate(row["native_check"])
     recipe, identity = alignment["recipe"], str(row["layout"])
     return LayoutCheck(
-        camera=recipe["camera"], tolerance_px=alignment["tolerance_px"],
+        camera=recipe["camera"],
+        tolerance_px=alignment["tolerance_px"],
         masks=directory / f"{identity}.npz",
         directions=recipe.get("directions", {}).get(identity, {}),
     )
@@ -147,8 +143,9 @@ def trials(plan: BatchPlan) -> tuple[list[dict], dict]:
                 "robot_asset": str(task.robot_asset.resolve()),
             }
         repeats = (
-            enumerate(plan.repeat_seeds) if plan.repetitions is None else
-            ((index, model.get("inference_seed")) for index in range(plan.repetitions))
+            enumerate(plan.repeat_seeds)
+            if plan.repetitions is None
+            else ((index, model.get("inference_seed")) for index in range(plan.repetitions))
         )
         for repeat, seed in repeats:
             for identity, layout in zip(ids, layouts, strict=True):
@@ -166,12 +163,10 @@ def trials(plan: BatchPlan) -> tuple[list[dict], dict]:
                             **({"strategy": strategy} if strategy else {}),
                         }
                     )
-    # Group equal seeds/models to keep weights loaded across layouts and both tasks.
     return sorted(rows, key=lambda r: (r["repeat"], r["layout"], r["case"])), snapshot
 
 
 def classify_report(report: dict | None, returncode: int) -> tuple[str, bool]:
-    """A completed task failure is a result; invalid execution is not an evaluation."""
     valid = bool(
         report
         and report.get("complete")
@@ -182,7 +177,6 @@ def classify_report(report: dict | None, returncode: int) -> tuple[str, bool]:
         and (report.get("layout_check") or {}).get("accepted")
         and report.get("native_result", {}).get("eval_time") == 1
     )
-    # A verified completed report survives a later simulator teardown crash. Record exit too.
     if valid:
         return "completed", report["native_result"]["success_rate"] == 1
     return ("invalid_execution" if report else f"process_exit_{returncode}"), False
@@ -248,7 +242,6 @@ def _start_server(endpoint, model, directory, runtime, tools):
 
 
 def _prepare_candidate(plan, source, identity, runtime, workbench, policy_hz):
-    """Compile an owned evaluation candidate without certifying a deployment bundle."""
     candidate = source["candidate"]
     scene = bundle.initialize_scene(
         SceneSpec.model_validate(candidate["scene"]),
@@ -269,23 +262,28 @@ def _prepare_candidate(plan, source, identity, runtime, workbench, policy_hz):
     robodojo.snapshot(plan.robodojo, runtime, workbench / "ledger.sqlite")
     write_contract(path, scene)
     robodojo.compile_bundle(
-        scene, path, runtime, Path(candidate["robot_asset"]),
-        observation_hz=policy_hz, camera_hz=policy_hz, quantized_control=True,
+        scene,
+        path,
+        runtime,
+        Path(candidate["robot_asset"]),
+        observation_hz=policy_hz,
+        camera_hz=policy_hz,
+        quantized_control=True,
     )
-    marker.write_text(yaml.safe_dump({
-        "scene": str(path), "robot_asset": candidate["robot_asset"],
-        "scope": "unadmitted scene candidate; native evaluation is pending",
-    }, sort_keys=False))
+    marker.write_text(
+        yaml.safe_dump(
+            {
+                "scene": str(path),
+                "robot_asset": candidate["robot_asset"],
+                "scope": "unadmitted scene candidate; native evaluation is pending",
+            },
+            sort_keys=False,
+        )
+    )
     return path
 
 
 def wait_for_trial(process, output: Path, plan: BatchPlan) -> tuple[int, str | None]:
-    """Bound total time and detect live controllers whose simulation has stopped.
-
-    Progress is atomically written by the controller every five seconds. Parent
-    monotonic time measures stalls; changing log files cannot disguise a frozen clock.
-    The caller owns termination of the entire nested process tree and bounded retry.
-    """
     started = last_advance = time.monotonic()
     previous_sim_time = None
     while True:
@@ -405,9 +403,15 @@ def run_batch(
                     )
                     print(f"Starting {identity}, attempt {attempt}", flush=True)
                     entry = (
-                        ["evaluate", "--scene", str(candidate_scene),
-                         "--robot-asset", source["candidate"]["robot_asset"],
-                         "--robodojo", str(plan.robodojo)]
+                        [
+                            "evaluate",
+                            "--scene",
+                            str(candidate_scene),
+                            "--robot-asset",
+                            source["candidate"]["robot_asset"],
+                            "--robodojo",
+                            str(plan.robodojo),
+                        ]
                         if candidate_scene is not None
                         else ["bundle", "run", str(runtime)]
                     )
@@ -483,7 +487,6 @@ def run_batch(
                             "native layout rejected; repair alignment before resuming"
                         )
                     failures += 1
-                    # A timed-out RPC can still own the model lock: never reuse that server.
                     server.close()
                     server = None
                     if failures >= plan.consecutive_failures:

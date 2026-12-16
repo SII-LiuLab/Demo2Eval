@@ -1,5 +1,3 @@
-"""Reject newly occluded mounted cameras before spending a native replay."""
-
 from functools import lru_cache
 from pathlib import Path
 from xml.etree import ElementTree
@@ -77,7 +75,6 @@ def housing_occlusion(sensor: SensorSpec, triangles: np.ndarray) -> float | None
 
 
 def check_camera_clearance(parent: SceneSpec, candidate: SceneSpec, robot_asset: Path) -> None:
-    """Check changed optical centers/intrinsics where the native asset has a sibling URDF."""
     urdf = robot_asset.with_suffix(".urdf").resolve()
     previous = {sensor.name: sensor for sensor in parent.sensors}
     for sensor in candidate.sensors:
@@ -90,7 +87,6 @@ def check_camera_clearance(parent: SceneSpec, candidate: SceneSpec, robot_asset:
         try:
             triangles = _link_triangles(urdf, link)
         except (KeyError, OSError, ValueError, SyntaxError, ElementTree.ParseError):
-            # Other robot formats remain eligible for normal native verification.
             continue
         before = housing_occlusion(old, triangles)
         after = housing_occlusion(sensor, triangles)

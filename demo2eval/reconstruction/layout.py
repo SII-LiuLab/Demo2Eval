@@ -160,9 +160,10 @@ def direction_error_deg(direction: LayoutDirection, pose: Pose, camera) -> float
 
 def relative_layout_pose(prior: Pose, reference_fit: Pose, target_fit: Pose) -> Pose:
     """Transfer observed XY/yaw changes while retaining a labelled parent registration residual."""
-    delta = Rotation.from_quat(target_fit.quaternion_xyzw) * Rotation.from_quat(
-        reference_fit.quaternion_xyzw
-    ).inv()
+    delta = (
+        Rotation.from_quat(target_fit.quaternion_xyzw)
+        * Rotation.from_quat(reference_fit.quaternion_xyzw).inv()
+    )
     shift = np.subtract(target_fit.position_m, reference_fit.position_m)
     if abs(shift[2]) > 1e-6 or not np.allclose(delta.apply([0, 0, 1]), [0, 0, 1], atol=1e-6):
         raise ValueError("relative supported placement requires unchanged rest height and XY/yaw")
@@ -399,8 +400,13 @@ def register_layouts(recipe: LayoutRecipe, output: Path) -> dict:
                 group.anchors, detect_support(reference_image, detection), strict=True
             ):
                 pose, _, metrics = fit_supported_pose(
-                    meshes[name].vertices, target, camera, support_z, instances[name].pose,
-                    group.yaw_span_rad, direction=recipe.reference.directions.get(name),
+                    meshes[name].vertices,
+                    target,
+                    camera,
+                    support_z,
+                    instances[name].pose,
+                    group.yaw_span_rad,
+                    direction=recipe.reference.directions.get(name),
                 )
                 reference_fits[name] = pose
                 if not alignment_passed(
@@ -430,7 +436,12 @@ def register_layouts(recipe: LayoutRecipe, output: Path) -> dict:
                 old = instances[name].pose
                 direction = recipe.directions.get(path.stem, {}).get(name)
                 fitted, predicted, result = fit_supported_pose(
-                    meshes[name].vertices, target, camera, support_z, old, group.yaw_span_rad,
+                    meshes[name].vertices,
+                    target,
+                    camera,
+                    support_z,
+                    old,
+                    group.yaw_span_rad,
                     direction=direction,
                 )
                 if recipe.reference:
@@ -479,7 +490,8 @@ def register_layouts(recipe: LayoutRecipe, output: Path) -> dict:
                     + (
                         " Changes transferred relative to the declared base photograph; parent "
                         "registration residual retained as a hypothesis, not corrected calibration."
-                        if recipe.reference else ""
+                        if recipe.reference
+                        else ""
                     )
                 ),
             ),
@@ -490,7 +502,8 @@ def register_layouts(recipe: LayoutRecipe, output: Path) -> dict:
         np.savez_compressed(output / f"{path.stem}.npz", **masks)
         cv2.imwrite(str(output / f"{path.stem}.jpg"), overlay)
         native_check = LayoutCheck(
-            camera=recipe.camera, tolerance_px=recipe.tolerance_px,
+            camera=recipe.camera,
+            tolerance_px=recipe.tolerance_px,
             masks=output / f"{path.stem}.npz",
             directions=recipe.directions.get(path.stem, {}),
             additional_views=recipe.additional_checks.get(path.stem, ()),
