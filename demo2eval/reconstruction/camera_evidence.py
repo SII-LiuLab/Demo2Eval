@@ -7,6 +7,7 @@ from scipy.spatial.transform import Rotation
 
 from demo2eval.domain.contracts import SceneSpec
 from demo2eval.domain.protocol import CameraMaskReference, CameraReference
+from demo2eval.domain.recording import frame_key
 from demo2eval.reconstruction.calibration import RecordedRig, project
 from demo2eval.runtime.provenance import digest
 
@@ -32,7 +33,6 @@ def read_reference(path):
 def fitting_targets(
     reference: CameraMaskReference, camera: str
 ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
-    """The fitter has one prompt map at every declared fitting time; never read check targets."""
     observations = [o for o in reference.observations if o.sensor == camera and o.split == "fit"]
     if not any(o.robot_parts for o in observations):
         return {o.prompt: o.class_label for o in observations}, {}
@@ -53,7 +53,6 @@ def fitting_targets(
 
 
 def fitting_frames(reference: CameraMaskReference, camera: str) -> tuple[int, ...]:
-    """Check declared fitter support before constructing GPU geometry or a managed job."""
     observations = [o for o in reference.observations if o.sensor == camera and o.split == "fit"]
     fitting_targets(reference, camera)
     frames = tuple(sorted({o.frame for o in observations}))
@@ -67,6 +66,102 @@ def fitting_frames(reference: CameraMaskReference, camera: str) -> tuple[int, ..
     return frames
 
 
+def _world_point(robots, rig, point):
+    name = point.sensor
+    xyz = np.asarray(point.point_m)
+    if point.point_frame != "world":
+        robot_name, link = point.point_frame.split("/", 1)
+        robot = robots[robot_name]
+        model = rig.models[robot_name]
+        q = rig.state_at_image(robot_name, name, point.frame)
+        bodies, _ = model.fk(model.state_map(robot.joints, q[:-1], float(q[-1])))
+        base = Rotation.from_quat(robot.pose.quaternion_xyzw)
+        xyz = base.apply((bodies[link] @ np.r_[xyz, 1])[:3]) + robot.pose.position_m
+    return xyz
+
+
+def _refit(sensor, rig, observations):
+    from scipy.optimize import least_squares
+
+    from demo2eval.domain.contracts import Pose
+
+    robots = {r.name: r for r in rig.scene.robots}
+    points = [p for p in observations if p.sensor == sensor.name and p.split == "fit"]
+    if len(points) < 6 or len({p.frame for p in points}) < 2:
+        raise ValueError("need six or more landmarks over at least two fitting frames")
+    local = []
+    for point in points:
+        pose = rig.camera(sensor.name, point.frame)
+        delta = _world_point(robots, rig, point) - pose.position_m
+        local.append(Rotation.from_quat(pose.quaternion_xyzw).inv().apply(delta))
+    # Priors are in metres, radians and log focal scale. Fit one local correction.
+    pixels = np.asarray([p.pixel_xy for p in points])
+    if np.linalg.matrix_rank(np.asarray(local) - local[0], tol=1e-5) < 2:
+        raise ValueError("camera landmarks do not span two spatial directions")
+    intrinsics = np.array(sensor.intrinsics, dtype=float)
+    scale = np.array([0.01] * 3 + [0.05] * 4)
+
+    def residual(x):
+        xyz = Rotation.from_rotvec(x[3:6]).inv().apply(local - x[:3])
+        uv = xyz[:, :2] / np.maximum(xyz[:, 2:], 0.005)
+        error = uv * intrinsics[:2] * np.exp(x[6]) + intrinsics[2:] - pixels
+        return np.r_[error.ravel(), 4 * x / scale]
+
+    fit = least_squares(
+        residual, np.zeros(7), bounds=(-3 * scale, 3 * scale), loss="soft_l1", f_scale=4
+    )
+    if not fit.success:
+        raise ValueError("camera fit did not converge")
+    x = fit.x
+    initial = Rotation.from_quat(sensor.pose.quaternion_xyzw)
+    pose = Pose(
+        position_m=initial.apply(x[:3]) + sensor.pose.position_m,
+        quaternion_xyzw=(initial * Rotation.from_rotvec(x[3:6])).as_quat(),
+    )
+    intrinsics[:2] *= np.exp(x[6])
+    return sensor.model_copy(update={"pose": pose, "intrinsics": tuple(intrinsics)})
+
+
+def registration(case, scene, action, directory):
+    from demo2eval.adapters.datasets import read_episode
+    from demo2eval.adapters.robots.description import geometry_models
+    from demo2eval.domain.contracts import read_contract
+
+    if not action.reference or not action.max_rmse_px:
+        raise ValueError("camera registration needs a reference and max_rmse_px")
+    reference = read_contract(action.reference, CameraReference)
+    bundle = read_episode(case.recording, bindings=case.bindings)
+    check_streams(scene, bundle, reference)
+    models = geometry_models(scene, case.robot_asset, directory, directory / "mesh")
+    rig = RecordedRig(scene, bundle, models)
+
+    def scores(rig):
+        audit = audit_cameras(rig.scene, rig, reference, max_rmse_px=action.max_rmse_px)
+        return {name: {s: row[s] for s in ("fit", "check")} for name, row in audit["views"].items()}
+
+    before = scores(rig)
+    name = action.camera
+    if name not in before:
+        raise ValueError("unknown camera")
+    fitted = _refit(next(s for s in scene.sensors if s.name == name), rig, reference.observations)
+    cameras = tuple(fitted if s.name == name else s for s in scene.sensors)
+    after = scores(RecordedRig(scene.model_copy(update={"sensors": cameras}), bundle, models))[name]
+    prior = before[name]["check"]["rmse_px"]
+    result = {
+        "camera": name,
+        "baseline": before[name],
+        "candidate": after,
+        "conditional_on_anchors": True,
+    }
+    if (
+        all(v["passed"] for v in after.values())
+        and prior is not None
+        and after["check"]["rmse_px"] < prior
+    ):
+        result["suggestion"] = fitted.model_dump(mode="json", include={"pose", "intrinsics"})
+    return result
+
+
 def audit_cameras(
     scene: SceneSpec,
     rig: RecordedRig,
@@ -76,11 +171,7 @@ def audit_cameras(
     min_fit_frames: int = 2,
     min_check_frames: int = 1,
 ) -> dict:
-    """Report conditional registration; inferred anchors never become geometry truth.
-
-    Check frames are withheld from the camera-fitting operation, not an independent
-    final episode. Source identity and access are checked by the calling host.
-    """
+    """Report conditional registration; inferred anchors never become geometry truth."""
     if scene.case != reference.episode or scene.world_frame != reference.world_frame:
         raise ValueError("camera evidence must identify the same episode and metric frame")
     if not np.isfinite(max_rmse_px) or max_rmse_px <= 0:
@@ -100,15 +191,7 @@ def audit_cameras(
         observations = [p for p in reference.observations if p.sensor == name]
         rows, poses = [], []
         for point in observations:
-            xyz = np.asarray(point.point_m)
-            if point.point_frame != "world":
-                robot_name, link = point.point_frame.split("/", 1)
-                robot = robots[robot_name]
-                model = rig.models[robot_name]
-                q = rig.state_at_image(robot_name, name, point.frame)
-                bodies, _ = model.fk(model.state_map(robot.joints, q[:-1], float(q[-1])))
-                base = Rotation.from_quat(robot.pose.quaternion_xyzw)
-                xyz = base.apply((bodies[link] @ np.r_[xyz, 1])[:3]) + robot.pose.position_m
+            xyz = _world_point(robots, rig, point)
             pose = rig.camera(name, point.frame)
             pixels, visible = project(np.asarray([xyz]), pose, sensor.intrinsics)
             error = float(np.linalg.norm(pixels[0] - point.pixel_xy)) if visible[0] else None
@@ -188,7 +271,7 @@ def audit_masks(
             matches = [
                 i
                 for i, name in enumerate(names)
-                if name.split("/")[1:] == [scene.case, observation.sensor, str(observation.frame)]
+                if frame_key(name)[1:] == (scene.case, observation.sensor, observation.frame)
             ]
             if len(matches) != 1:
                 raise ValueError("camera mask source frame identity is missing or ambiguous")
@@ -295,6 +378,13 @@ def audit_masks(
     }
 
 
+def check_streams(scene, bundle, reference):
+    streams = {s.name: s for s in bundle.streams if s.kind == "rgb"}
+    for sensor in scene.sensors:
+        if reference.source_sha256.get(sensor.name) != digest(streams[sensor.name].resource):
+            raise ValueError("camera annotations do not bind the original source image stream")
+
+
 def main():
     import argparse
     from pathlib import Path
@@ -321,10 +411,7 @@ def main():
     scene = read_contract(args.scene, SceneSpec)
     reference = read_reference(args.reference)
     bundle = read_episode(args.episode, bindings=args.bindings)
-    streams = {s.name: s for s in bundle.streams if s.kind == "rgb"}
-    for sensor in scene.sensors:
-        if reference.source_sha256.get(sensor.name) != digest(streams[sensor.name].resource):
-            raise ValueError("camera annotations do not bind the original source image stream")
+    check_streams(scene, bundle, reference)
     models = geometry_models(
         scene, args.robot_asset, args.models, args.output.parent / "geometry-cache"
     )

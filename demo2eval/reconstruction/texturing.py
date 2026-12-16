@@ -1,28 +1,6 @@
-"""CPU photographic atlas primitives; source registration remains the caller's job."""
-
 from __future__ import annotations
 
 import numpy as np
-
-
-def cylindrical_grid(vertices: np.ndarray, height_m: float, resolution: int = 1024):
-    """Sample a Z-up lathe's envelope in the native cylindrical UV convention.
-
-    PNG rows run downward: z=(.5-v)*height, theta=2*pi*u-pi. This circular
-    envelope is inappropriate for faceted, nonaxial or articulated geometry.
-    """
-    if vertices.ndim != 2 or vertices.shape[1] != 3 or not np.isfinite(vertices).all():
-        raise ValueError("atlas profile needs finite metric XYZ vertices")
-    if height_m <= 0 or resolution < 2 or not len(vertices):
-        raise ValueError("atlas needs positive height and at least two samples per axis")
-    levels = np.unique(vertices[:, 2])
-    radii = [np.linalg.norm(vertices[vertices[:, 2] == z, :2], axis=1).max() for z in levels]
-    theta = (np.arange(resolution) + 0.5) / resolution * 2 * np.pi - np.pi
-    z = (0.5 - (np.arange(resolution) + 0.5) / resolution) * height_m
-    th, zz = np.meshgrid(theta, z)
-    radius = np.interp(z, levels, radii)[:, None]
-    points = np.stack([radius * np.cos(th), radius * np.sin(th), zz], axis=-1)
-    return theta, z, points
 
 
 def sample_image(image: np.ndarray, support: np.ndarray, source_xy: np.ndarray):
@@ -58,11 +36,7 @@ def sample_image(image: np.ndarray, support: np.ndarray, source_xy: np.ndarray):
 
 
 def surface_patch(source, output, corners, resolution=256):
-    """Rectify one explicitly observed face interior; no pose or albedo inference.
-
-    Ordered source corners map to output TL, TR, BR, BL. A patch is a material
-    initializer. Extending it to a full face or another face is a stock prior.
-    """
+    """Rectify one explicitly observed face interior; no pose or albedo inference."""
     import time
     from pathlib import Path
 

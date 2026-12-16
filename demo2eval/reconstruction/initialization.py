@@ -1,320 +1,17 @@
-"""Recover episode initial objects without using future grasp locations as observations."""
-
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
 
 import cv2
 import numpy as np
-from pydantic import Field
 from scipy.optimize import differential_evolution, minimize
 from scipy.spatial.transform import Rotation
 
-from demo2eval.domain.contracts import Claim, Contract, InstanceSpec, Pose, SceneSpec
+from demo2eval.domain.contracts import Claim, InstanceSpec, Pose, SceneSpec
+from demo2eval.domain.recording import sample_index
 from demo2eval.reconstruction.calibration import mesh_silhouette, project, ray_plane
 from demo2eval.reconstruction.geometry import Mesh, geometry
 from demo2eval.runtime.provenance import digest
-
-
-class RigidAssembly(Contract):
-    anchor: str
-    members: tuple[str, ...] = Field(min_length=1)
-    xy_radius_m: float = Field(default=0.05, gt=0)
-    yaw_radius_rad: float = Field(default=np.pi, gt=0, le=np.pi)
-    anchor_sensor: str | None = None
-
-
-class AssemblyPlan(Contract):
-    """Shared internal transforms are hypotheses; only initial XY/yaw is estimated here."""
-
-    version: str = "rigid-initialization-1"
-    assemblies: tuple[RigidAssembly, ...] = Field(min_length=1)
-    anchor_sensor: str
-    optimization_width: int = Field(default=320, ge=80, le=1280)
-    search_iterations: int = Field(default=24, ge=1, le=100)
-    seed: int = Field(default=0, ge=0)
-    positive_weight: float = Field(default=0.35, gt=0, le=4)
-    allow_partial_anchors: bool = False
-
-
-class InitializationRecipe(Contract):
-    version: Literal["source-initialization-1"] = "source-initialization-1"
-    reference: Path
-    plan: Path
-
-
-def fit_initial_assemblies(scene, bundle, models, reference_path: Path, plan: AssemblyPlan):
-    """Fit declared assemblies using first-frame masks in all source camera clocks.
-
-    The station, shape and internal assembly transforms remain conditional priors.
-    No future actions, object paths or task outcomes enter this localization tool.
-    """
-    from demo2eval.domain.contracts import read_contract
-    from demo2eval.domain.protocol import EpisodeState, LocalizationReference
-    from demo2eval.reconstruction.calibration import RecordedRig
-    from demo2eval.reconstruction.state import (
-        episode_instances,
-        observed_robot_initial_state,
-        reset_mechanism_poses,
-        station_signature,
-    )
-
-    reference = read_contract(reference_path, LocalizationReference)
-    packet = (reference_path.parent / reference.masks).resolve()
-    if reference.episode != bundle.episode or digest(packet) != reference.masks_sha256:
-        raise ValueError("initial observations differ from their declared episode or packet hash")
-    mask_data = np.load(packet, allow_pickle=False)
-    for stream in bundle.streams:
-        if stream.kind == "rgb" and reference.source_sha256.get(stream.name) != digest(
-            stream.resource
-        ):
-            raise ValueError("initial reference source video changed")
-    initial, robots = {}, []
-    for robot in scene.robots:
-        initial[robot.name] = observed_robot_initial_state(robot, bundle)
-        q = tuple(initial[robot.name].joints_rad[name] for name in robot.joints)
-        g = tuple(initial[robot.name].gripper[name] for name in robot.gripper_channels)
-        robots.append(robot.model_copy(update={"initial_joint_rad": q, "initial_gripper": g}))
-    scene = SceneSpec.model_validate(
-        scene.model_copy(
-            update={
-                "case": bundle.episode,
-                "robots": tuple(robots),
-            }
-        ).model_dump()
-    )
-    rig = RecordedRig(scene, bundle, models)
-    members = [name for a in plan.assemblies for name in a.members]
-    if len(set(members)) != len(members) or set(members) != episode_instances(
-        scene, reference.context_instances
-    ):
-        raise ValueError("assembly plan must initialize every episode object/context exactly once")
-    instances = {i.name: i for i in scene.instances}
-    assets = {a.name: a for a in scene.assets}
-    meshes = {name: geometry(assets[instances[name].asset])[0] for name in members}
-    sensors = {s.name: s for s in scene.sensors}
-    rows = []
-    for observation in reference.observations:
-        sensor = sensors[observation.sensor]
-        width, height = sensor.resolution
-        scale = min(1, plan.optimization_width / width)
-        size = (round(width * scale), round(height * scale))
-        target = mask_data[observation.mask]
-        if target.dtype != bool or target.shape != (height, width) or not target.any():
-            raise ValueError("initial masks need native sensor resolution and positive support")
-        target = cv2.resize(target.astype("uint8"), size, interpolation=cv2.INTER_NEAREST) > 0
-        rows.append(
-            {
-                "observation": observation,
-                "pose": rig.camera(sensor.name, 0),
-                "k": tuple(np.array(sensor.intrinsics) * scale),
-                "size": size,
-                "target": target,
-                "scale": scale,
-                "distance": cv2.distanceTransform((~target).astype("uint8"), cv2.DIST_L2, 3),
-            }
-        )
-
-    def silhouettes(poses, row):
-        name = row["observation"].instance
-        mesh, pose = meshes[name], poses[name]
-        transformed = Mesh(
-            Rotation.from_quat(pose.quaternion_xyzw).apply(mesh.vertices) + pose.position_m,
-            mesh.faces,
-        )
-        return mesh_silhouette([transformed], row["pose"], row["k"], row["size"])
-
-    poses, fits = {}, []
-    for assembly in plan.assemblies:
-        if assembly.anchor not in assembly.members:
-            raise ValueError("assembly anchor must be a declared member")
-        selected = [r for r in rows if r["observation"].instance in assembly.members]
-        anchor = next(
-            (
-                r
-                for r in selected
-                if r["observation"].instance == assembly.anchor
-                and r["observation"].sensor == (assembly.anchor_sensor or plan.anchor_sensor)
-                and r["observation"].visibility == "silhouette"
-            ),
-            None,
-        )
-        if anchor is None and plan.allow_partial_anchors:
-            anchor = next(
-                (
-                    r
-                    for r in selected
-                    if r["observation"].instance == assembly.anchor
-                    and r["observation"].sensor == (assembly.anchor_sensor or plan.anchor_sensor)
-                ),
-                None,
-            )
-        if anchor is None:
-            raise ValueError("anchor sensor needs an explicit initial anchor silhouette")
-        pivot = np.array(instances[assembly.anchor].pose.position_m)
-        yy, xx = np.nonzero(anchor["target"])
-        seed = ray_plane(
-            (float(xx.mean()), float(yy.mean())), anchor["pose"], anchor["k"], pivot[2]
-        )[:2]
-
-        def transform(values, *, pivot=pivot, assembly=assembly):
-            delta = Rotation.from_euler("z", values[2])
-            shift = np.r_[values[:2] - pivot[:2], 0]
-            result = {}
-            for name in assembly.members:
-                pose = instances[name].pose
-                result[name] = Pose(
-                    position_m=delta.apply(np.array(pose.position_m) - pivot) + pivot + shift,
-                    quaternion_xyzw=(delta * Rotation.from_quat(pose.quaternion_xyzw)).as_quat(),
-                )
-            return result
-
-        def loss(values, details=False, *, transform=transform, selected=selected):
-            proposal, errors, measured = transform(values), [], []
-            for row in selected:
-                rendered = silhouettes(proposal, row)
-                target, observation = row["target"], row["observation"]
-                distance = cv2.distanceTransform((~rendered).astype("uint8"), cv2.DIST_L2, 3)
-                positive = float(distance[target].mean()) if rendered.any() else 100.0
-                part = {
-                    "sensor": observation.sensor,
-                    "instance": observation.instance,
-                    "positive_mean_px": positive / row["scale"],
-                }
-                if observation.visibility == "silhouette":
-                    iou = float((rendered & target).sum() / (rendered | target).sum())
-                    symmetric = positive + (
-                        row["distance"][rendered].mean() if rendered.any() else 100.0
-                    )
-                    error = symmetric + 4 * (1 - iou)
-                    part.update(iou=iou, symmetric_mean_px=float(symmetric / row["scale"]))
-                else:
-                    error = plan.positive_weight * positive
-                errors.append(error)
-                measured.append(part)
-            return measured if details else float(np.mean(errors) + max(errors))
-
-        radius = assembly.xy_radius_m
-        bounds = [
-            (seed[0] - radius, seed[0] + radius),
-            (seed[1] - radius, seed[1] + radius),
-            (-assembly.yaw_radius_rad, assembly.yaw_radius_rad),
-        ]
-        search = differential_evolution(
-            loss,
-            bounds,
-            seed=plan.seed,
-            popsize=6,
-            maxiter=plan.search_iterations,
-            x0=(*seed, 0),
-            polish=False,
-        )
-        refine = minimize(
-            loss, search.x, method="Powell", bounds=bounds, options={"maxfev": 500, "xtol": 1e-5}
-        )
-        best = refine.x if refine.fun < search.fun else search.x
-        poses.update(transform(best))
-        fits.append(
-            {
-                "anchor": assembly.anchor,
-                "members": list(assembly.members),
-                "xy_yaw": best.tolist(),
-                "observations": loss(best, True),
-            }
-        )
-    result = scene.model_copy(
-        update={
-            "instances": tuple(
-                i.model_copy(update={"pose": poses[i.name]}) if i.name in poses else i
-                for i in scene.instances
-            )
-        }
-    )
-    result = reset_mechanism_poses(result)
-    state = EpisodeState(
-        version="episode-state-2",
-        episode=bundle.episode,
-        world_frame=scene.world_frame,
-        robots=initial,
-        object_poses=poses,
-        context_instances=reference.context_instances,
-        station_sha256=station_signature(scene, reference.context_instances),
-        reference_sha256=digest(reference_path),
-        provenance=Claim(
-            kind="estimated",
-            source=f"{reference_path}/{digest(reference_path)}",
-            note="All first RGB views; shared shape/rig/internal transforms are priors; "
-            "XY/yaw only. Native occlusion and dynamics still require checking.",
-        ),
-    )
-    return (
-        result,
-        state,
-        {
-            "episode": bundle.episode,
-            "fits": fits,
-            "native_acceptance": False,
-            "reference_sha256": digest(reference_path),
-            "source_frame": 0,
-        },
-    )
-
-
-def assembly_main(argv=None):
-    """Managed Python capability entry; outputs contain no raw source image or control array."""
-    import argparse
-    import json
-
-    from demo2eval.adapters.datasets import read_episode
-    from demo2eval.adapters.robots.description import geometry_models
-    from demo2eval.domain.contracts import read_contract, write_contract
-
-    parser = argparse.ArgumentParser()
-    for name in ("scene", "episode", "models", "robot-asset", "reference", "plan", "output"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--bindings", type=Path)
-    args = parser.parse_args(argv)
-    scene = read_contract(args.scene, SceneSpec)
-    bundle = read_episode(args.episode, bindings=args.bindings)
-    models = geometry_models(scene, args.robot_asset, args.models, args.output / "geometry-cache")
-    result, state, report = fit_initial_assemblies(
-        scene,
-        bundle,
-        models,
-        args.reference,
-        read_contract(args.plan, AssemblyPlan),
-    )
-    args.output.mkdir(parents=True, exist_ok=True)
-    write_contract(args.output / "scene.yaml", result)
-    write_contract(args.output / "initial-state.yaml", state)
-    (args.output / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-
-
-def suggest_crop(scene: SceneSpec, camera: str, margin_px: int = 40) -> tuple[int, int, int, int]:
-    """Propose inference context from uncertain initial geometry, never a visibility verdict."""
-    sensor = next(s for s in scene.sensors if s.name == camera)
-    if sensor.motion != "fixed" or margin_px < 1:
-        raise ValueError("crop proposal needs a fixed anchor and a positive pixel margin")
-    assets = {a.name: a for a in scene.assets}
-    points = []
-    for instance in scene.instances:
-        if instance.name in scene.task.objects:
-            mesh, _ = geometry(assets[instance.asset])
-            points.extend(
-                Rotation.from_quat(instance.pose.quaternion_xyzw).apply(mesh.vertices)
-                + instance.pose.position_m
-            )
-    pixels, visible = project(np.array(points), sensor.pose, sensor.intrinsics)
-    width, height = sensor.resolution
-    if not visible.all():
-        return (0, 0, width, height)
-    low = np.floor(pixels.min(0)).astype(int) - margin_px
-    high = np.ceil(pixels.max(0)).astype(int) + margin_px + 1
-    bounds = (max(0, low[0]), max(0, low[1]), min(width, high[0]), min(height, high[1]))
-    if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
-        return (0, 0, width, height)
-    return tuple(map(int, bounds))
 
 
 def initial_masks(
@@ -332,14 +29,10 @@ def initial_masks(
     data = np.load(source, allow_pickle=False)
     if reference_frame < 0:
         raise ValueError("initial reference frame must be nonnegative")
-    rows = [
-        i
-        for i, n in enumerate(data["names"])
-        if str(n).split("/")[-3:] == [case, camera, str(reference_frame)]
-    ]
-    if len(rows) != 1 or prompt not in data["prompts"]:
+    row = sample_index(data["names"], case).get((camera, reference_frame))
+    if row is None or prompt not in data["prompts"]:
         raise ValueError("initialization needs one explicit source frame and prompt")
-    row, column = rows[0], list(data["prompts"]).index(prompt)
+    column = list(data["prompts"]).index(prompt)
     masks = data[f"m_{row}_{column}"]
     if curation is None and f"s_{row}_{column}" not in data:
         raise ValueError("missing mask confidence; provide explicit curation provenance")
@@ -364,7 +57,6 @@ def initial_masks(
         yy, xx = np.nonzero(mask)
         if (scores is not None and scores[index] < confidence) or len(xx) < 9:
             continue
-        # A clipped detection cannot constrain its complete shape or object count.
         if (
             xx.min() <= crop[0]
             or yy.min() <= crop[1]
@@ -384,7 +76,6 @@ def initial_masks(
 
 
 def associate_masks(objects, masks, sensor) -> dict[str, int]:
-    """Image order is not an object identity or a shared-asset instance order."""
     from scipy.optimize import linear_sum_assignment
 
     if not objects or len(objects) != len(masks):
@@ -600,7 +291,6 @@ def fit_supported_instances(
     if radial:
         best.x[1] = best.x[0]
     overlaps, poses = evaluate(best.x, details=True)
-    # Match image-ordered detections to existing identities through their initial projected centers.
     association = associate_masks(prior_objects, observations, sensor)
     replacements = {
         instance.name: InstanceSpec(
@@ -710,54 +400,12 @@ def fit_instance_shapes(
     }
 
 
-def refit_initial_instances(
-    scene: SceneSpec,
-    source: Path,
-    camera: str,
-    support: str,
-    prompt: str,
-    objects: tuple[str, ...],
-    *,
-    postures: tuple[str, ...],
-) -> tuple[SceneSpec, dict]:
-    """Refit initial poses while preserving independently identified shapes and identities."""
-    sensor = next(s for s in scene.sensors if s.name == camera)
-    instances = [next(i for i in scene.instances if i.name == name) for name in objects]
-    if len(set(objects)) != len(objects):
-        raise ValueError("initial object identities must be distinct")
-    assets = {a.name: a for a in scene.assets}
-    if any(sum(i.asset == item.asset for i in scene.instances) != 1 for item in instances):
-        raise ValueError("fixed-shape refitting requires independent asset identities")
-    masks = initial_masks(source, scene.case, camera, prompt, sensor.resolution, 0.5)
-    association = associate_masks(instances, masks, sensor)
-    reports = {}
-    for instance in instances:
-        asset = assets[instance.asset]
-        scene, report = fit_supported_instances(
-            scene,
-            source,
-            camera,
-            support,
-            asset.name,
-            prompt,
-            (asset.dimensions_m, asset.dimensions_m),
-            postures=postures,
-            mask_indices=(association[instance.name],),
-        )
-        reports[instance.name] = {"source_mask": association[instance.name], **report}
-    return scene, reports
-
-
 def main():
     import argparse
-    import sys
 
     import yaml
 
     from demo2eval.domain.contracts import read_contract, write_contract
-
-    if len(sys.argv) > 1 and sys.argv[1] == "assemblies":
-        return assembly_main(sys.argv[2:])
 
     parser = argparse.ArgumentParser()
     for name in ["scene", "masks", "output"]:

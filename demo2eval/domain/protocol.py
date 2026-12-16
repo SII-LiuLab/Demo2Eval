@@ -3,87 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-import numpy as np
 from pydantic import Field, model_validator
 
 from demo2eval.domain.contracts import Claim, Contract, Finite, Pose
-
-
-class ImageFitPlan(Contract):
-    """Within-episode observation roles, separate from benchmark episode splits."""
-
-    version: Literal["image-fit-plan-1"] = "image-fit-plan-1"
-    fitting: tuple[str, ...] = Field(min_length=1)
-    context: tuple[str, ...] = ()
-    held: tuple[str, ...] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def distinct_roles(self):
-        names = (*self.fitting, *self.context, *self.held)
-        if len(names) != len(set(names)) or any(not name.strip() for name in names):
-            raise ValueError("image roles must be nonempty, unique and disjoint")
-        return self
-
-    def rows(self, names, purpose: Literal["inference", "fitting", "evaluation"]):
-        names = list(map(str, names))
-        expected = {*self.fitting, *self.context, *self.held}
-        if len(names) != len(set(names)) or set(names) != expected:
-            raise ValueError("packet identities must exactly match the declared image plan")
-        if purpose not in {"inference", "fitting", "evaluation"}:
-            raise ValueError("unknown image selection purpose")
-        selected = {
-            "inference": (*self.fitting, *self.context),
-            "fitting": self.fitting,
-            "evaluation": self.held,
-        }[purpose]
-        return [names.index(name) for name in selected]
-
-    def fitting_rows(self, names, masks: np.ndarray, *, min_pixels: int = 1):
-        rows = self.rows(names, "fitting")
-        if (
-            masks.ndim != 3
-            or masks.dtype != np.bool_
-            or len(masks) != len(names)
-            or isinstance(min_pixels, bool)
-            or not isinstance(min_pixels, int)
-            or min_pixels < 1
-        ):
-            raise ValueError(
-                "fitting support needs aligned boolean NHW masks and a positive minimum"
-            )
-        missing = [str(names[i]) for i in rows if masks[i].sum() < min_pixels]
-        if missing:
-            raise ValueError(
-                "insufficient fitting support; declare context separately: " + ", ".join(missing)
-            )
-        return rows
-
-    def model_rows(
-        self,
-        names,
-        generated_masks: np.ndarray,
-        *,
-        max_generated_fraction: float,
-        include_context: bool = False,
-    ):
-        """Explicitly opt into context; reject model input dominated by completion priors."""
-        rows = self.rows(names, "inference" if include_context else "fitting")
-        if (
-            generated_masks.ndim != 3
-            or generated_masks.dtype != np.bool_
-            or len(generated_masks) != len(names)
-            or not np.isfinite(max_generated_fraction)
-            or not 0 <= max_generated_fraction <= 1
-        ):
-            raise ValueError("model context needs aligned generated-pixel masks and a valid limit")
-        excessive = [
-            str(names[i]) for i in rows if generated_masks[i].mean() > max_generated_fraction
-        ]
-        if excessive:
-            raise ValueError(
-                "model input exceeds its generated-pixel budget: " + ", ".join(excessive)
-            )
-        return rows
 
 
 class CameraPoint(Contract):
@@ -127,8 +49,6 @@ class CameraMaskObservation(Contract):
     prompt: str
     class_label: str
     split: Literal["fit", "check"]
-    # Host-owned exact body identities, e.g. ("arm/finger_a", "arm/finger_b").
-    # Empty retains the full semantic-class silhouette.
     robot_parts: tuple[str, ...] = ()
 
     @model_validator(mode="after")
@@ -246,103 +166,4 @@ class EpisodeState(Contract):
             self.station_sha256 is None or self.reference_sha256 is None
         ):
             raise ValueError("bound initialization needs station and observation reference hashes")
-        return self
-
-
-class DevelopmentUse(Contract):
-    episode: str
-    experiment: str
-    reason: str = Field(min_length=1)
-
-
-class DevelopmentAccess(Contract):
-    version: Literal["development-access-1"] = "development-access-1"
-    protected_batch: Path
-    protected_batch_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    consumed: tuple[DevelopmentUse, ...]
-
-
-class IndependenceError(ValueError):
-    """An episode consumed by development is no longer an independent holdout."""
-
-
-class ViewProtocol(Contract):
-    version: str
-    group: str
-    batch_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    camera_access: Literal["all_declared", "batch_declared"]
-    unseen_view_generalization: bool
-    data_splits: Literal["unchanged"]
-    acceptance_thresholds: Literal["unchanged"]
-    reason: str
-    claims: str
-
-    @model_validator(mode="after")
-    def honest_scope(self):
-        if self.camera_access == "all_declared" and self.unseen_view_generalization:
-            raise ValueError("calibrated views cannot claim unseen-view generalization")
-        return self
-
-
-class ImageTrack(Contract):
-    sensor: str
-    object: str
-    prompt: str
-    knots: tuple[tuple[int, Finite, Finite], ...] = Field(min_length=2)
-    radius_px: Finite = Field(gt=0)
-    ambiguity_px: Finite = Field(ge=0)
-
-    @model_validator(mode="after")
-    def ordered_knots(self):
-        frames = [k[0] for k in self.knots]
-        if frames[0] < 0 or any(b <= a for a, b in zip(frames[:-1], frames[1:], strict=True)):
-            raise ValueError("image identity knots need distinct increasing source frames")
-        return self
-
-
-class InstanceReferencePlan(Contract):
-    version: Literal["sam-instance-association-1"]
-    episode: str
-    initial_masks: dict[str, Path]
-    tracks: tuple[ImageTrack, ...]
-    provenance: Claim
-
-    @model_validator(mode="after")
-    def independent_identity(self):
-        pairs = [(t.sensor, t.object) for t in self.tracks]
-        if len(set(pairs)) != len(pairs) or self.provenance.kind != "estimated":
-            raise ValueError("SAM associations need distinct tracks and estimated provenance")
-        return self
-
-
-class InitialObservation(Contract):
-    sensor: str
-    instance: str
-    mask: str
-    visibility: Literal["silhouette", "positive"]
-    uncertainty_px: float = Field(default=0, ge=0, allow_inf_nan=False)
-
-
-class LocalizationReference(Contract):
-    """Local first-frame masks; partial visibility supplies positive pixels only."""
-
-    version: Literal["localization-reference-1", "localization-reference-2"] = (
-        "localization-reference-1"
-    )
-    episode: str
-    masks: Path
-    masks_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    source_sha256: dict[str, str]
-    context_instances: tuple[str, ...] = ()
-    observations: tuple[InitialObservation, ...] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def unique_observations(self):
-        if self.version == "localization-reference-1" and any(
-            observation.uncertainty_px for observation in self.observations
-        ):
-            raise ValueError("source boundary uncertainty requires localization-reference-2")
-        pairs = [(o.sensor, o.instance) for o in self.observations]
-        if len(set(pairs)) != len(pairs):
-            raise ValueError("initial observation identities must be unique")
         return self

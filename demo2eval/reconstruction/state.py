@@ -3,45 +3,20 @@ from __future__ import annotations
 import hashlib
 import json
 
-from demo2eval.domain.contracts import Claim, SceneSpec
+from demo2eval.domain.contracts import SceneSpec
 from demo2eval.domain.protocol import (
     EpisodeState,
-    RobotInitialState,
 )
 from demo2eval.runtime.provenance import digest
-
-
-def observed_robot_initial_state(robot, bundle) -> RobotInitialState:
-    """Map first measured joints by adapter names, rather than assuming scene column order."""
-    from demo2eval.adapters.datasets import command_timeline
-
-    names = bundle.joints_per_arm[robot.name]
-    if set(names) != set(robot.joints):
-        raise ValueError("recorded and scene joint identities differ")
-    timeline = command_timeline(bundle, robot.name, "state")
-    if timeline.units != ("rad",) * len(names) + ("normalized_opening",) * len(
-        robot.gripper_channels
-    ):
-        raise ValueError("initial state needs explicitly mapped radians and normalized opening")
-    first = timeline.positions[0]
-    channels = dict(zip(timeline.channels, first, strict=True))
-    gripper = first[len(names) :]
-    return RobotInitialState(
-        joints_rad={name: float(channels[name]) for name in robot.joints},
-        gripper=dict(zip(robot.gripper_channels, gripper, strict=True)),
-        provenance=Claim(kind="measured", source=f"{bundle.episode}/{robot.name}/feedback/0"),
-    )
 
 
 def episode_instances(scene: SceneSpec, context: tuple[str, ...] = ()) -> set[str]:
     assets = {a.name: a for a in scene.assets}
     required = {*scene.task.objects, *context}
     required.update(i.name for i in scene.instances if assets[i.asset].dynamic)
-    if scene.task.container:
-        required.add(scene.task.container)
+    required.update(scene.task.containers)
     if not required <= {i.name for i in scene.instances}:
         raise ValueError("episode context references an unknown instance")
-    # Internal parts are derived from their assembly, never localized independently.
     return required - {j.child for j in scene.joints}
 
 
@@ -123,29 +98,6 @@ def station_signature(scene: SceneSpec, context: tuple[str, ...] = ()) -> str:
     if scene.joints:
         value["intrinsic_mechanisms"] = [j.model_dump(mode="json") for j in scene.joints]
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def snapshot_episode_state(scene: SceneSpec, reference: EpisodeState, source: str) -> EpisodeState:
-    """Bind the exact requested legal reset; never substitute a stale template layout."""
-    if reference.episode != scene.case or reference.world_frame != scene.world_frame:
-        raise ValueError("native reset snapshot belongs to another episode or world frame")
-    names = episode_instances(scene, reference.context_instances)
-    state = reference.model_copy(
-        update={
-            "object_poses": {i.name: i.pose for i in scene.instances if i.name in names},
-            "station_sha256": station_signature(scene, reference.context_instances),
-            "provenance": Claim(
-                kind="derived",
-                source=source,
-                note="Exact pre-execution candidate reset. Original robot reset, observation "
-                "reference and context retained; no new localization or native-quality claim.",
-            ),
-        }
-    )
-    initialized = apply_episode_state(scene, state)
-    if initialized.robots != scene.robots or initialized.instances != scene.instances:
-        raise ValueError("candidate reset differs from the original measured robot initialization")
-    return state
 
 
 def apply_episode_state(scene: SceneSpec, state: EpisodeState) -> SceneSpec:

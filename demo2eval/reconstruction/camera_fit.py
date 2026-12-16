@@ -1,5 +1,3 @@
-"""Constrain cameras with depth-ordered entities and each image's actual clock."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -12,6 +10,7 @@ from scipy.optimize import differential_evolution, minimize
 from scipy.spatial.transform import Rotation
 
 from demo2eval.domain.contracts import AssetSpec, Claim, Contract, Finite, Pose, SceneSpec, Vec3
+from demo2eval.domain.recording import frame_key
 from demo2eval.reconstruction.calibration import (
     Landmark,
     LineLandmark,
@@ -27,12 +26,6 @@ from demo2eval.runtime.provenance import digest
 
 
 def silhouette_loss(target: np.ndarray, predicted: np.ndarray, distance=None) -> float:
-    """Symmetric source-pixel distance; disappearing cannot beat a visible proposal.
-
-    Each nonempty directed distance is bounded by the image's Manhattan diameter.
-    Keep a finite penalty above both distances plus the maximum IoU term so bounded
-    optimizers cannot exploit missing geometry. This is a proposal loss, not acceptance.
-    """
     if not predicted.any():
         return float(2 * sum(target.shape) + 5)
     if distance is None:
@@ -177,11 +170,7 @@ def robot_part_labels(
     *,
     first_label: int | None = None,
 ) -> tuple[dict[str, int], dict[str, int]]:
-    """Resolve exact host-declared bodies; disjoint or identical groups share one render.
-
-    Temporary IDs follow scene classes (and any caller-reserved instance IDs).
-    No body aliases, descendants or embodiment defaults are inferred.
-    """
+    """Resolve exact host-declared bodies; disjoint or identical groups share one render."""
     groups = {}
     for prompt, parts in targets.items():
         if not parts or len(set(parts)) != len(parts):
@@ -242,7 +231,6 @@ def initial_world(
         values = rig.state_at_image(robot.name, camera, frame)
         joints = model.state_map(robot.joints, values[:-1], float(values[-1]))
         if any(part.startswith(robot.name + "/") for part in robot_labels):
-            # Keep original body/geom order and every occluder; only semantic tags change.
             for body in model.bodies:
                 name = body.attrib["name"]
                 bodies = robot_meshes(model, joints, robot.pose, body_names=(name,))
@@ -326,7 +314,7 @@ def fit_camera(
         found = [
             i
             for i, name in enumerate(data["names"])
-            if str(name).split("/")[1:] == [scene.case, camera_name, str(frame)]
+            if frame_key(name)[1:] == (scene.case, camera_name, frame)
         ]
         if len(found) != 1:
             raise ValueError("camera fitting requires one explicit reference per source frame")

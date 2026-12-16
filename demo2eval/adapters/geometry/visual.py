@@ -1,5 +1,3 @@
-"""Material-preserving foreground import. Internal coordinates are metres, Z up."""
-
 from __future__ import annotations
 
 import io
@@ -15,61 +13,7 @@ import trimesh
 
 from demo2eval.domain.contracts import MaterialSpec
 
-# glTF Y up -> DEMO2EVAL Z up; exporters apply the inverse only at the file boundary.
 Y_TO_Z = np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1.0]])
-
-
-def scene_visual_diagnostics(scene):
-    """Report local metric bounds before native rendering; fidelity remains separate."""
-    rows = {}
-    for asset in scene.assets:
-        if not asset.visual_asset:
-            continue
-        try:
-            visual = load_visual(asset.visual_asset)
-            bounds = np.asarray(visual.scene.bounds)
-            dimensions = bounds[1] - bounds[0]
-            declared = np.asarray(asset.dimensions_m)
-            rows[asset.name] = {
-                "visual_dimensions_m": dimensions.tolist(),
-                "declared_dimensions_m": declared.tolist(),
-                "local_center_m": bounds.mean(0).tolist(),
-                "dimension_ratio": (dimensions / declared).tolist(),
-                "dimensions_consistent": bool(
-                    np.allclose(dimensions, declared, rtol=0.05, atol=1e-6)
-                ),
-                "scope": "glTF Y-up to shared Z-up readback; mismatch may be scale, axes or "
-                "intentional overhang; feedback only",
-            }
-            if asset.shape == "mesh" and asset.visual_source:
-                from scipy.spatial import cKDTree
-
-                from demo2eval.reconstruction.geometry import read_stl
-
-                reference = read_stl(asset.visual_source)
-                pieces = [part for _name, part in visual.pieces()]
-                transported = trimesh.util.concatenate(pieces)
-
-                def witnesses(vertices, faces):
-                    # All vertices and face centroids, not only axis-aligned bounds.
-                    return np.concatenate((vertices, vertices[faces].mean(1)))
-
-                expected = witnesses(reference.vertices, reference.faces)
-                actual = witnesses(transported.vertices, transported.faces)
-                forward = cKDTree(actual).query(expected)[0]
-                backward = cKDTree(expected).query(actual)[0]
-                rows[asset.name]["surface_transport"] = {
-                    "scope": "All vertex/triangle-centroid witnesses after standard glTF "
-                    "transport. Different tessellation/detail can differ intentionally; "
-                    "this is an axis/offset diagnostic, not physical acceptance.",
-                    "reference_to_visual_max_m": float(forward.max()),
-                    "visual_to_reference_max_m": float(backward.max()),
-                    "reference_to_visual_p95_m": float(np.percentile(forward, 95)),
-                    "visual_to_reference_p95_m": float(np.percentile(backward, 95)),
-                }
-        except (ValueError, OSError) as error:
-            rows[asset.name] = {"error": str(error), "dimensions_consistent": None}
-    return rows
 
 
 @dataclass
@@ -81,7 +25,6 @@ class VisualAsset:
     samplers: dict[str, dict[str, tuple[str, str]]] = dataclass_field(default_factory=dict)
 
     def pieces(self):
-        """Yield instances with graph transforms baked, without joining material boundaries."""
         for node in self.scene.graph.nodes_geometry:
             matrix, geometry = self.scene.graph[node]
             part = self.scene.geometry[geometry].copy()
@@ -93,13 +36,11 @@ class VisualAsset:
             yield str(node), part
 
     def decorate_gltf(self, document):
-        """Keep standard HDR emission when trimesh re-exports its material view."""
         for material in document.get("materials", []):
             fields = {**material.get("pbrMetallicRoughness", {}), **material}
             modes = {"repeat": 10497, "clamp": 33071, "mirror": 33648}
             for field, wrap in self.samplers.get(material.get("name"), {}).items():
                 if field in fields:
-                    # Exporters may deduplicate an image across different source samplers.
                     texture = dict(document["textures"][fields[field]["index"]])
                     texture["sampler"] = len(document.setdefault("samplers", []))
                     fields[field]["index"] = len(document["textures"])
@@ -121,7 +62,6 @@ class VisualAsset:
         for node, part in self.pieces():
             material = getattr(part.visual, "material", None)
             uv = getattr(part.visual, "uv", None)
-            # Exact-position welding diagnoses geometry independently of UV/normal seams.
             points, inverse = np.unique(part.vertices, axis=0, return_inverse=True)
             faces = inverse[part.faces]
             welded = trimesh.Trimesh(points, faces, process=False)
@@ -213,7 +153,6 @@ def load_visual(
         from demo2eval.adapters.geometry.gltf import read_glb
 
         document, chunks, _ = read_glb(source)
-        # trimesh rejects opaque chunks; omit them only in this temporary mesh view.
         known = [(kind, data) for kind, data in chunks if kind in {b"JSON", b"BIN\0"}]
         body = b"".join(struct.pack("<I4s", len(data), kind) + data for kind, data in known)
         mesh_source = io.BytesIO(struct.pack("<4sII", b"glTF", 2, len(body) + 12) + body)
@@ -275,7 +214,6 @@ def load_visual(
         for sampler in document.get("samplers", []):
             if any(key in sampler for key in ("minFilter", "magFilter")):
                 unsupported.append("source texture filtering (renderer-selected filtering used)")
-    # Isaac's pinned trimesh 4.5 and the CPU tool's 5.x share this scene-loading API.
     scene = trimesh.load(
         mesh_source, file_type=suffix[1:], force="scene", process=False, group_material=False
     )
@@ -292,9 +230,7 @@ def load_visual(
             material = mesh.visual.material
             if hasattr(material, "to_pbr"):
                 mesh.visual.material = material.to_pbr()
-                # OBJ's material identity must survive conversion for named editing.
                 mesh.visual.material.name = material.name
-                # Phong MTL has no metallic channel; glTF's omitted default is metallic=1.
                 mesh.visual.material.metallicFactor = 0.0
                 unsupported.append("MTL metallicity absent; dielectric conversion prior")
     if suffix == ".glb" or up_axis == "y":
@@ -378,7 +314,6 @@ def override_factor(factor, settings: MaterialSpec):
 
 
 def override_base(material, settings: MaterialSpec):
-    """Resolve one named override identically for native authoring and glTF export."""
     from PIL import Image
 
     if settings.texture:
@@ -432,8 +367,6 @@ def append_glb(document, binary, visual: VisualAsset, name: str, matrix, overrid
         if settings.texture:
             _, image = override_base(None, settings)
             pbr["baseColorTexture"] = embed(image)
-        # With no replacement, keep this material's own embedded image and UV convention.
-        # trimesh already converts its lower-left UVs back to glTF's upper-left UVs.
         extensions = entry.setdefault("extensions", {})
         extensions["KHR_materials_ior"] = {"ior": settings.ior}
         extensions["KHR_materials_transmission"] = {"transmissionFactor": settings.transmission}
@@ -562,7 +495,6 @@ def usd_material(stage, path: Path, name: str, material, *, namespace: str, samp
         node.CreateIdAttr("UsdUVTexture")
         node.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(file.name))
         node.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set(space)
-        # glTF defaults to REPEAT. USD metadata fallback is black for ordinary PNGs.
         wrap = (samplers or {}).get(field, ("repeat", "repeat"))
         for axis, value in zip(("wrapS", "wrapT"), wrap, strict=True):
             node.CreateInput(axis, Sdf.ValueTypeNames.Token).Set(value)
@@ -585,7 +517,6 @@ def usd_material(stage, path: Path, name: str, material, *, namespace: str, samp
     connect(base, "diffuseColor", "rgb")
     if alpha != "OPAQUE":
         connect(base, "opacity", "a")
-    # glTF packed metallic/roughness is linear: G roughness, B metallic.
     packed = texture(
         "metallicRoughnessTexture", "raw", (1, values["roughness"][1], values["metallic"][1], 1)
     )

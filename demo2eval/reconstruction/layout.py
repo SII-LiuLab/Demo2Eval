@@ -1,9 +1,3 @@
-"""Deterministic photograph-to-reset registration in the scene's metric world.
-
-Single-view fits recover x/y/yaw conditional on a support plane and rest orientation.
-They output full poses, not independently identified six-degree-of-freedom estimates.
-"""
-
 from __future__ import annotations
 
 import time
@@ -99,7 +93,6 @@ class LayoutRecipe(Contract):
     groups: tuple[LayoutGroup, ...] = Field(min_length=1)
     tolerance_px: float = Field(default=5, gt=0, allow_inf_nan=False)
     reference: LayoutReference | None = None
-    # Photograph stem -> anchor -> observed edge. Case facts stay out of the fitter.
     directions: dict[str, dict[str, LayoutDirection]] = Field(default_factory=dict)
     additional_checks: dict[str, tuple[LayoutViewCheck, ...]] = Field(default_factory=dict)
     provenance: Claim | None = None
@@ -159,7 +152,6 @@ def direction_error_deg(direction: LayoutDirection, pose: Pose, camera) -> float
 
 
 def relative_layout_pose(prior: Pose, reference_fit: Pose, target_fit: Pose) -> Pose:
-    """Transfer observed XY/yaw changes while retaining a labelled parent registration residual."""
     delta = (
         Rotation.from_quat(target_fit.quaternion_xyzw)
         * Rotation.from_quat(reference_fit.quaternion_xyzw).inv()
@@ -215,7 +207,6 @@ def detect_support(image: np.ndarray, recipe: ImageSupport) -> list[np.ndarray]:
             if not contours:
                 raise ValueError("template seed lacks measured foreground support")
             contour = min(contours, key=lambda c: abs(cv2.pointPolygonTest(c, (x, y), True)))
-            # Prefer a component containing the seed; the template may centre on a face edge.
             containing = [c for c in contours if cv2.pointPolygonTest(c, (x, y), False) >= 0]
             if containing:
                 contour = max(containing, key=cv2.contourArea)
@@ -241,7 +232,6 @@ def detect_support(image: np.ndarray, recipe: ImageSupport) -> list[np.ndarray]:
 
 
 def contour_metrics(target: np.ndarray, predicted: np.ndarray) -> dict:
-    """Outer silhouette agreement, without allowing empty support to count as a match."""
     if not target.any() or not predicted.any():
         raise ValueError("cannot score an empty observed or projected object")
 
@@ -289,7 +279,6 @@ def fit_supported_pose(vertices, target, camera, support_z, prior, yaw_span, *, 
         camera.intrinsics,
         support_z - rotated[:, 2].min(),
     )
-    # Full-frame rasterization is reused for the final score; optimize in a local image crop.
     ys, xs = centre
     margin = 24
     x0, y0 = max(0, int(xs.min()) - margin), max(0, int(ys.min()) - margin)
@@ -446,7 +435,6 @@ def register_layouts(recipe: LayoutRecipe, output: Path) -> dict:
                 )
                 if recipe.reference:
                     fitted = relative_layout_pose(old, reference_fits[name], fitted)
-                    # Score the pose actually consumed, never the intermediate zero-residual fit.
                     predicted, result = project_supported_pose(
                         meshes[name].vertices, target, camera, fitted, direction
                     )
@@ -496,7 +484,6 @@ def register_layouts(recipe: LayoutRecipe, output: Path) -> dict:
                 ),
             ),
         )
-        # Validate the actual consumer contract, not merely an optimizer result.
         initialize_scene(scene, initial)
         write_contract(output / f"{path.stem}.yaml", initial)
         np.savez_compressed(output / f"{path.stem}.npz", **masks)
@@ -574,7 +561,6 @@ def audit_native_projection(
 
 
 def audit_layout_check(scene: SceneSpec, check: LayoutCheck, report: dict) -> dict:
-    """Gate every declared view at reset, using native readback rather than requested poses."""
     views = {}
     for view in check.views:
         result = audit_native_projection(
@@ -585,9 +571,45 @@ def audit_layout_check(scene: SceneSpec, check: LayoutCheck, report: dict) -> di
             for name, row in result["objects"].items()
         )
         views[view.camera] = result
-    # Preserve the single-view report contract for existing batch consumers.
     result = dict(views[check.camera])
     if check.additional_views:
         result["views"] = views
     result["accepted"] = all(view["accepted"] for view in views.values())
     return result
+
+
+def fit_masks(scene, observations, camera_name, prompt, members, *, yaw_deg=0):
+    """Refit the reset on its existing support, never on a later grasp observation."""
+    from demo2eval.reconstruction.initialization import associate_masks, initial_masks
+    from demo2eval.runtime.provenance import digest
+
+    camera = next(s for s in scene.sensors if s.name == camera_name)
+    if camera.motion != "fixed" or not camera.pose or any(camera.distortion):
+        raise ValueError("mask fitting requires a calibrated fixed, undistorted camera")
+    masks = initial_masks(observations, scene.case, camera.name, prompt, camera.resolution, 0.65)
+    objects = [i for i in scene.instances if i.name in members]
+    if len(members) != len(objects):
+        raise ValueError("mask fit requires distinct known instances")
+    matched = associate_masks(objects, masks, camera)
+    changed, reports = {}, {}
+    for item in objects:
+        asset = next(a for a in scene.assets if a.name == item.asset)
+        vertices = geometry(asset)[0].vertices
+        target = masks[matched[item.name]]
+        _, before = project_supported_pose(vertices, target, camera, item.pose)
+        up = Rotation.from_quat(item.pose.quaternion_xyzw).as_matrix()[2]
+        floor = item.pose.position_m[2] + np.min(vertices @ up)
+        pose, _, after = fit_supported_pose(
+            vertices, target, camera, floor, item.pose, np.deg2rad(yaw_deg)
+        )
+        if after["contour_mean_px"] < before["contour_mean_px"] and after["iou"] >= before["iou"]:
+            changed[item.name] = item.model_copy(update={"pose": pose})
+        reports[item.name] = dict(before=before, after=after, used=item.name in changed)
+    if not changed:
+        raise ValueError("no visible support improved, check camera and scale")
+    updated = tuple(changed.get(i.name, i) for i in scene.instances)
+    return scene.model_copy(update={"instances": updated}), {
+        "source_sha256": digest(observations),
+        "scope": "frame-zero XY/yaw conditional on support",
+        "fits": reports,
+    }
