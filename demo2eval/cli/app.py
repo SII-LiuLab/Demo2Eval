@@ -13,8 +13,8 @@ import yaml
 from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
 from demo2eval.cli import evaluation as evaluation_commands
 from demo2eval.cli import native
+from demo2eval.dashboard import DEFAULT_PORT, open_dashboard
 from demo2eval.domain.contracts import SceneSpec, read_contract
-from demo2eval.refinement.dashboard import DEFAULT_PORT, open_dashboard
 from demo2eval.runtime.capabilities import Registry
 from demo2eval.runtime.config import resolve_document, write_snapshot
 from demo2eval.runtime.jobs import JobSpec, Runner
@@ -210,7 +210,7 @@ def main(argv=None):
         return int(result.get("stop", {}).get("reason") not in {"checkpoint", "awaiting_proposal"})
     elif args.command == "dashboard":
         if args.export:
-            from demo2eval.refinement.dashboard import export_report
+            from demo2eval.dashboard import export_report
 
             if not args.runs:
                 parser.error("--export requires at least one run")

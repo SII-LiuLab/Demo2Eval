@@ -217,25 +217,32 @@ uv run --no-sync demo2eval dashboard workbench/example/run workbench/another-cas
 uv run --no-sync demo2eval dashboard
 ```
 
-Use the tabs to switch runs. Each tab shows a task and its run directory
-label, so two reconstructions of the same episode remain identifiable.
-Choose a round, a camera and a comparison source. The left view can show the
-original, the baseline, the previous round, the adopted scene or the SSIM
-leader when that comparison exists. Use synchronized playback and open the
-matched frames to inspect precise moments. Review the artifacts beside the
-view when you need the scene, trace, visual scores or tool diagnostics.
+Choose a run and camera. **Latest** follows new rounds. Select a round in
+the table to hold it. The task result, physics checks and adopted round are
+separate decisions. The table shows mean SSIM across cameras and wall time
+for replay and scoring.
 
-For adoption, start with the native task and physics audits. Compare at reset,
-contact, release and from a displaced view. Read SSIM and PSNR alongside the
-failure modes visible in the image, such as missing room coverage or a
-misregistered tabletop edge. A high metric and the recorded adoption can
-refer to different rounds.
+For full frame sequences the player links the two videos by frame progress.
+The slider uses replay video seconds. Some recordings encode a different
+playback rate from the acquisition clock. Choose **Frame pairs** or **Events**
+and click a sheet to inspect capture times. An event can use the nearest
+recorded exposure. Offline reports contain verified sheets only.
+
+| Panel | What to check |
+|---|---|
+| Physics | Inspect failed and unknown checks, penetration and tracking error. Peak lift is the highest simulated z minus its initial value. Net shift is the 3D distance from start to finish. Both are in mm. |
+| Contacts | Check each arm and object for load duration, drift relative to the hand during unsupported motion and peak normal force. |
+| Camera | Compare frame counts, maximum absolute capture offset and image metrics for this camera. Regions use estimated masks when available. Temporal residual measures change in adjacent image differences. |
+| Review | Read the decision, change and proposed next step. Cache read rate divides reported hits by input tokens across calls with both counts. Open artifacts in the live viewer. |
+
+A dash means missing evidence. Motion in simulation alone cannot establish
+real-world trajectory error or policy agreement.
 
 Pass `--open-dashboard` to `refine` to open the browser as replay starts.
 Use `--no-dashboard` for a replay command that runs without a viewer.
-`dashboard --remove workbench/example/run` removes a tab and preserves the run
+`dashboard --remove workbench/example/run` removes an entry and preserves the run
 files and the URLs of other runs. A damaged record shows an error on its own
-tab. Use `dashboard --stop` to close the viewer and retain its saved run list. When
+entry. Use `dashboard --stop` to close the viewer and retain its saved run list. When
 the default port is occupied, choose another with `dashboard --port 8770`
 and use `refine --dashboard-port 8770` for the corresponding replay. The
 viewer code and layout are the same on either port.

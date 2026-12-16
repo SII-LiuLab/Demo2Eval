@@ -211,4 +211,4 @@ demo2eval dashboard workbench/example/run --export workbench/review.html
 
 导出完整对照视频时，`demo2eval export-video --episode EPISODE --rollout ROUND --output comparison.mp4` 默认逐帧读取所有原生机位视频，省去全量 RGB 数组。`--frames` 只用于完整帧缓存。失败轮次仅可用 `--diagnostic` 导出诊断视频，清单保留原判。
 
-本地工作台可随运行更新。通过按钮或 `?lang=en`、`?lang=zh-CN` 切换语言。导出使用新文件名，离线 HTML 内嵌校验过的对照图和结果摘要，不访问实时接口。分享前核对内容与使用权限。公开项目页独立发布。
+本地工作台默认显示英文，可随运行更新。通过按钮或 `?lang=en`、`?lang=zh-CN` 切换语言。导出使用新文件名，离线 HTML 内嵌校验过的对照图和结果摘要，不访问实时接口。分享前核对内容与使用权限。公开项目页独立发布。

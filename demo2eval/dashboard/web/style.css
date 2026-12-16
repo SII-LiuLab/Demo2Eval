@@ -1,0 +1,86 @@
+:root {
+  --ink:#17282b; --quiet:#52656a; --rule:#d6dfdf; --accent:#006b60; --wash:#e4f3ef;
+  font:15px/1.48 "IBM Plex Sans", "Segoe UI", Arial, sans-serif;
+  color:var(--ink); background:#fafbfa; font-variant-numeric:tabular-nums;
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body,p,h3 {margin:0}
+.wrap {width:min(94%,1410px); margin:auto}
+.row {display:flex; align-items:center; flex-wrap:wrap; gap:12px}
+header {background:white; border-bottom:1px solid var(--rule); color:var(--quiet)}
+header .row {height:60px}
+strong {font-size:21px; color:var(--ink); letter-spacing:-.85px}
+strong span,a,button,.pass {color:var(--accent)}
+#connection {margin-left:auto}
+button,select {background:white; border:1px solid var(--rule); border-radius:6px; padding:7px 10px; cursor:pointer; font:inherit}
+button {font-weight:600}
+select {min-width:0; max-width:100%; color:inherit}
+button:hover,select:hover {background:var(--wash)}
+button:disabled {opacity:.45; cursor:default}
+:focus-visible {outline:3px solid #32877e; outline-offset:2px}
+#controls {margin-top:26px}
+#run {font-size:19px; font-weight:600; letter-spacing:-.35px}
+#outcome {margin-left:auto}
+#outcome::before {content:"●"; margin-right:7px; font-size:12px}
+.warn {color:#9c470b}
+#progress,p,#caption,small,#decision {font-size:14px; color:var(--quiet); overflow-wrap:anywhere}
+#progress {margin:9px 0 22px; white-space:pre-wrap}
+#workspace {display:grid; grid-template-columns:minmax(0,1fr) minmax(365px,31%); gap:24px}
+#stage,aside {min-width:0; background:white; border:1px solid var(--rule); border-radius:10px}
+#stage {min-height:452px; padding:16px; display:flex; flex-direction:column; gap:14px}
+#source {margin-left:auto}
+#media {flex:1; display:flex; align-items:center; justify-content:center; min-height:130px; background:#f4f6f5}
+#media button {width:100%; padding:0; border:0; cursor:zoom-in}
+#zoom {padding:0; border:0; cursor:zoom-out; max-width:98vw}
+#zoom img {display:block; width:min(96vw,2048px); max-height:94vh; object-fit:contain}
+#zoom::backdrop {background:#101a20cc}
+#media img,video {display:block; width:100%; max-height:51vh; min-width:0; object-fit:contain}
+video {flex:1; background:#17282b}
+#caption {justify-content:center; font-variant-numeric:tabular-nums}
+#caption button {padding:4px 14px; font-size:17px}
+#seek {flex:1; accent-color:var(--accent); min-width:60px}
+#play {background:var(--accent); color:white; min-width:75px}
+aside {position:relative; overflow:hidden}
+#tabs {gap:0; border-bottom:1px solid var(--rule)}
+#tabs button {flex:1; padding:15px 0 12px; border:none; border-radius:0; color:var(--quiet)}
+#tabs [aria-pressed=true] {box-shadow:inset 0 -3px var(--accent); color:var(--accent); background:var(--wash)}
+#evidence {position:absolute; inset:51px 0 0; padding:10px 18px 18px; overflow:auto}
+#evidence p {margin:8px 0; white-space:pre-line}
+.metric {display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px solid #e9eeee; overflow-wrap:anywhere}
+.metric span {color:var(--quiet)}
+.metric b {text-align:right; min-width:max-content}
+h3 {margin:18px 0 4px; font-size:15px; overflow-wrap:anywhere}
+details {margin-top:18px}
+summary {color:var(--accent); cursor:pointer}
+a {display:inline-block; margin:6px 12px 0 0; overflow-wrap:anywhere}
+#history {overflow:auto; margin:24px 0; max-height:37vh}
+table {width:100%; border-collapse:collapse; text-align:right; white-space:nowrap; font-size:14px}
+th,td {padding:9px 7px; border-bottom:1px solid var(--rule)}
+th {color:var(--quiet); font-weight:500}
+th:first-child,td:first-child {text-align:left}
+#history th {position:sticky; top:0; background:#fafbfa}
+tr[aria-current=true] {background:var(--wash)}
+td button {border:none; padding:3px 7px; background:transparent}
+@media(max-width:940px) {
+  #workspace {display:block}
+  #stage {min-height:auto}
+  aside {margin-top:16px}
+  #evidence {position:static; max-height:65vh}
+  #run {width:100%}
+}
+@media(max-width:540px) {
+  :root {font-size:14px}
+  .row {gap:7px}
+  header .row>span {display:none}
+  #connection {font-size:11px}
+  #controls {margin-top:16px}
+  #stage {padding:10px}
+  #stage select {flex:auto; max-width:49%; padding-inline:4px}
+  #media {flex-direction:column}
+  #zoom img {width:auto; max-height:none}
+  video {width:100%; flex:none; max-height:27vh}
+  #caption {font-size:12px}
+  #caption button {padding:5px 8px}
+  #stage #rate {flex:none}
+}

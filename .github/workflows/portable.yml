@@ -14,7 +14,7 @@ jobs:
           uv run --no-sync ruff check demo2eval tests examples scripts
           uv run --no-sync ruff format --check demo2eval tests examples scripts
           uv run --no-sync pytest -q
-          node --check demo2eval/refinement/web/app.js
+          for file in demo2eval/dashboard/web/*.js; do node --check "$file"; done
           uv run --no-sync demo2eval doctor
           uv run --no-sync python examples/offline.py workbench/example
           uv run --no-sync demo2eval adapt workbench/example/mapping.yaml --output workbench/example/synthetic

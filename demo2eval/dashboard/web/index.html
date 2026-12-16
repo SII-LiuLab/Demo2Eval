@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo2Eval · Replay</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><div class="wrap row">
+    <strong>Demo<span>2</span>Eval</strong><span data-zh="重放">Replay</span>
+    <small id="connection" role="status"></small><button id="language">中文</button>
+  </div></header>
+  <main class="wrap">
+    <div class="row" id="controls">
+      <select id="run" aria-label="Run"></select><select id="round" aria-label="Round"></select>
+      <b id="outcome"></b><span id="decision"></span>
+    </div>
+    <p id="progress" role="status"></p>
+    <section id="workspace" hidden>
+      <div id="stage">
+        <div class="row">
+          <select id="camera" aria-label="Camera"></select>
+          <select id="source" aria-label="Comparison"></select>
+        </div>
+        <div id="media"></div>
+        <div id="playback" class="row" hidden>
+          <button id="play"></button><input id="seek" type="range" min="0" step=".01" value="0" aria-label="Seek">
+          <output id="time"></output>
+          <select id="rate" aria-label="Speed"><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        </div>
+        <div class="row" id="caption"></div>
+      </div>
+      <aside>
+        <nav id="tabs" class="row"></nav>
+        <div id="evidence"></div>
+      </aside>
+    </section>
+    <div id="history"></div>
+  </main>
+  <dialog id="zoom"></dialog>
+  <script src="/viewer.js"></script>
+  <script src="/evidence.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

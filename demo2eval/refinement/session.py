@@ -46,7 +46,6 @@ def _manifest(case: Case, scene: SceneSpec, bundle, backend: Path) -> dict:
         p
         for p in source_files(package)
         if p.suffix == ".py"
-        and (p.parent.name != "refinement" or p.name != "dashboard.py")
         and p.is_relative_to(package)
         and p.relative_to(package).parts[0]
         in {

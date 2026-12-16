@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from demo2eval.dashboard.runs import detail
 from demo2eval.refinement import responses
 from demo2eval.refinement.agent import (
     _split_evidence,
@@ -14,7 +15,6 @@ from demo2eval.refinement.agent import (
     run_agent,
 )
 from demo2eval.refinement.config import Agents
-from demo2eval.refinement.dashboard import _detail
 from demo2eval.runtime.layout import atomic_json, saved
 
 
@@ -80,7 +80,7 @@ def test_responses_prefix_usage_and_reuse(monkeypatch, tmp_path):
     assert json.loads(payload[1]["text"]) == {"reset": packet["reset"], "remaining_replays": 1}
     assert payload[0]["type"] == "input_image" and not b["store"]
     atomic_json(tmp_path / "run.json", dict(status="finished", task="test", rounds=[{"number": 1}]))
-    assert _detail(tmp_path)["rounds"][0]["architect_usage"] == [usage, usage]
+    assert detail(tmp_path)["rounds"][0]["architect_usage"] == [usage, usage]
     other = tmp_path / "second.png"
     other.write_bytes(b"second-image")
     ordered = tmp_path / "image-order"

@@ -212,4 +212,4 @@ demo2eval dashboard workbench/example/run --export workbench/review.html
 
 `demo2eval export-video --episode EPISODE --rollout ROUND --output comparison.mp4` streams all native camera videos without a full RGB array. Use `--frames` for a complete frame buffer. Failed rounds require `--diagnostic` and keep their original result in the manifest.
 
-The loopback dashboard follows registered runs. Switch languages on the page or use `?lang=en` or `?lang=zh-CN`. The offline HTML embeds verified comparison images and evaluation summaries. It uses a new output path and does not poll. Review content and permissions before sharing. The public site is independent.
+The [replay workbench](guide.md#review-in-the-replay-workbench) opens in English and follows registered runs. Switch languages on the page or use `?lang=en` or `?lang=zh-CN`. The offline HTML embeds verified comparison images and evaluation summaries. It uses a new output path and does not poll. Review content and permissions before sharing. The public site is independent.

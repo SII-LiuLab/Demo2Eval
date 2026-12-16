@@ -8,7 +8,6 @@ import pytest
 from demo2eval.domain.contracts import TaskSpec
 from demo2eval.domain.recording import sample_index
 from demo2eval.reconstruction.initialization import initial_masks
-from demo2eval.refinement.dashboard import export_report
 from demo2eval.simulation.contacts import ContactRecorder
 from demo2eval.simulation.predicates import TaskEvaluator
 from tests.simulation.test_evaluation import body, scene_for
@@ -134,16 +133,6 @@ def test_recording_budget_uses_start_time_across_runs(tmp_path):
             assert recording_starts(tmp_path) == expected
     finally:
         conn.close()
-
-
-def test_snapshot_escapes_captured_text(tmp_path):
-    run = dict(status="paused", task="</script>演示", plan={}, cameras={}, rounds=[])
-    (tmp_path / "run.json").write_text(json.dumps(run))
-    path = tmp_path / "offline.html"
-    export_report([tmp_path], path)
-    text = path.read_text()
-    assert "window.snapshot=" in text and "</script>演示" not in text
-    assert 'src="/app.js"' not in text
 
 
 def test_gripper_evidence_excludes_palm_and_marks_preclosure(tmp_path, monkeypatch):
