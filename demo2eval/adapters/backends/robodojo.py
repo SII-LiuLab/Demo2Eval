@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from demo2eval.adapters.robots.description import describe, validate_source
+from demo2eval.adapters.robots import describe, validate_source
 from demo2eval.domain.contracts import SceneSpec
 from demo2eval.reconstruction.geometry import geometry
 from demo2eval.runtime.provenance import digest

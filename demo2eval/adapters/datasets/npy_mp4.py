@@ -19,19 +19,6 @@ class NpyMp4Adapter:
     def discover(self, root: Path) -> list[Path]:
         return sorted(p.parent for p in root.glob("*/*/metadata.json"))
 
-    def select_episode(self, root: Path, identity: str) -> Path:
-        if (root / "metadata.json").is_file() or (root / "trajectory.h5").is_file():
-            candidates = [root] if root.name == identity else []
-        else:
-            candidates = [p for p in self.discover(root) if p.name == identity]
-        if len(candidates) != 1:
-            raise ValueError(
-                f"expected one episode {identity!r} under {root}; found {len(candidates)}. "
-                "Pass the dataset root containing session/episode directories, "
-                "or that episode's directory."
-            )
-        return candidates[0]
-
     def read(self, root: Path, check_video: bool = True) -> EvidenceBundle:
         meta = json.loads((root / "metadata.json").read_text())
         if meta["schema_version"] != 1:

@@ -3,14 +3,14 @@ from pathlib import Path
 
 import yaml
 
-from demo2eval.adapters.backends.robodojo import (
+from demo2eval.adapters.backends import (
     compile_bundle,
     robot_asset_from_run,
     runtime_inputs,
     scene_inputs,
     snapshot,
 )
-from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
+from demo2eval.adapters.datasets import read_case
 from demo2eval.domain.contracts import SceneSpec, read_contract
 from demo2eval.runtime.capabilities import Registry, dependency_inputs
 from demo2eval.runtime.config import resolve_document
@@ -234,23 +234,11 @@ def dispatch(args, parser):
         parser.error("--capture-buffers requires complete capture without --capture-frames")
     scene = read_contract(args.scene, SceneSpec)
     if args.command == "replay":
-        from demo2eval.adapters.datasets import read_episode
-
         try:
             require_hard_servo(scene, args.source)
+            bundle = read_case(args.raw, scene.case, bindings=args.bindings)
         except ValueError as exc:
             parser.error(str(exc))
-        episode = (
-            args.raw if args.raw.is_file() else NpyMp4Adapter().select_episode(args.raw, scene.case)
-        )
-        bundle = read_episode(
-            episode,
-            bindings=args.bindings,
-        )
-        if bundle.episode != scene.case:
-            parser.error(
-                "recording identity differs from the scene; provide explicit episode binding"
-            )
     if args.robot_from_run:
         args.robot_asset = robot_asset_from_run(
             args.workbench / "ledger.sqlite", args.robot_from_run, scene

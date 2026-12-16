@@ -54,7 +54,7 @@ def prepare_tool(
     if case_path.is_file():
         inputs[str(case_path)] = digest(case_path)
     if action.operation == "camera-registration":
-        from demo2eval.adapters.backends.robodojo import scene_inputs
+        from demo2eval.adapters.backends import scene_inputs
         from demo2eval.adapters.datasets import read_episode
 
         case = load_case(case_path)

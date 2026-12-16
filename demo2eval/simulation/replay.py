@@ -17,10 +17,9 @@ from demo2eval.adapters.datasets import (
     content_fingerprint,
     measured_states,
     presentation_rate,
-    read_episode,
+    read_case,
     recording_origin,
 )
-from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
 from demo2eval.adapters.datasets.video import VideoWriter
 from demo2eval.domain.time import MeasuredTrajectory
 from demo2eval.runtime.provenance import digest
@@ -113,15 +112,12 @@ def run(
 
     require_hard_servo(spec, source)
 
-    episode = raw if raw.is_file() else NpyMp4Adapter().select_episode(raw, spec.case)
     bindings = (
         Path(os.environ["DEMO2EVAL_EVIDENCE_BINDINGS"])
         if os.environ.get("DEMO2EVAL_EVIDENCE_BINDINGS")
         else None
     )
-    evidence = read_episode(episode, bindings=bindings)
-    if evidence.episode != spec.case:
-        raise ValueError("recording identity differs from the declared scene case")
+    evidence = read_case(raw, spec.case, bindings=bindings)
     source_hashes = {str(path): digest(path) for path in evidence.input_files}
     timelines = {
         r.name: MeasuredTrajectory(command_timeline(evidence, r.name, "state"))

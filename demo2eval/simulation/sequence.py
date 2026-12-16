@@ -233,8 +233,7 @@ class RelationSequence:
 
 def verify_trace(scene, report, trace):
     """Re-evaluate the ordered relations directly from the signed native arrays."""
-    from demo2eval.adapters.robots.description import describe
-    from demo2eval.adapters.robots.gripper import gripper_adapter
+    from demo2eval.adapters.robots import describe, gripper_adapter
     from demo2eval.simulation.predicates import BodyState, TaskEvaluator
 
     times = trace["time_s"]

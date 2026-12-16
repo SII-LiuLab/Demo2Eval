@@ -16,7 +16,7 @@ def actor_contacts(scene, trace, tracks=None):
     """Named finger/support intervals, not a learned grasp or task-success predicate."""
     import xml.etree.ElementTree as ET
 
-    from demo2eval.adapters.robots.description import describe
+    from demo2eval.adapters.robots import describe
 
     required = {
         "contacts_force_xyz_N_depth_m_count",
@@ -246,8 +246,7 @@ def _decompose(scene, report, trace):
         }
     release = None
     if {"gripper_position_si", "gripper_joint_names"} <= trace.keys():
-        from demo2eval.adapters.robots.description import describe
-        from demo2eval.adapters.robots.gripper import gripper_adapter
+        from demo2eval.adapters.robots import describe, gripper_adapter
 
         robots = {r.name: r for r in scene.robots}
         release = all(

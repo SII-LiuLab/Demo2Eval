@@ -70,4 +70,4 @@ uv run --no-sync demo2eval init "$RECORDING" \
 }
 ```
 
-[Apache-2.0](LICENSE) · [第三方说明](NOTICE)
+[适配器接口](docs/guide.zh-CN.md#适配器接口) · [Apache-2.0](LICENSE) · [第三方说明](NOTICE)

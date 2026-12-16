@@ -2,7 +2,7 @@ from pathlib import Path
 
 import yaml
 
-from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
+from demo2eval.adapters.datasets import read_episode
 from demo2eval.domain.contracts import SceneSpec, read_contract
 from demo2eval.runtime.provenance import digest
 
@@ -84,9 +84,7 @@ def measure_motion(args, parser):
 
     from demo2eval.rendering.metrics import instance_motion
 
-    report, traces = instance_motion(
-        NpyMp4Adapter().read(args.episode), args.reference, args.rollout
-    )
+    report, traces = instance_motion(read_episode(args.episode), args.reference, args.rollout)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(yaml.safe_dump(report, sort_keys=False))
     np.savez_compressed(args.output.with_suffix(".npz"), **traces)
@@ -123,7 +121,6 @@ def export_video(args, parser):
 def score_episode(args, parser):
     import numpy as np
 
-    from demo2eval.adapters.datasets import read_episode
     from demo2eval.rendering.metrics import score_rollout
 
     bindings = args.bindings

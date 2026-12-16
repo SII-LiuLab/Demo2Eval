@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from demo2eval.adapters.backends.robodojo import compile_bundle, runtime_inputs, scene_inputs
+from demo2eval.adapters.backends import compile_bundle, runtime_inputs, scene_inputs
 from demo2eval.domain.contracts import SceneSpec
 from demo2eval.refinement.config import Case
 from demo2eval.runtime.jobs import JobSpec, Runner

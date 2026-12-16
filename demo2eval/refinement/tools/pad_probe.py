@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from demo2eval.adapters.backends.robodojo import (
+from demo2eval.adapters.backends import (
     compile_bundle,
     runtime_inputs,
     scene_inputs,

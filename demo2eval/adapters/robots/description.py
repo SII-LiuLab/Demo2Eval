@@ -4,6 +4,16 @@ from pathlib import Path
 from demo2eval.domain.contracts import RobotSpec
 from demo2eval.domain.embodiment import Embodiment
 
+COLLISION_TAG = "demo2eval_collision"
+EXCLUSION_TAG = "demo2eval_contact_exclusion"
+
+
+def normalize_urdf_extensions(robot: ET.Element) -> None:
+    """Read historical robot assets without altering their bytes."""
+    legacy = {"arise_collision": COLLISION_TAG, "arise_contact_exclusion": EXCLUSION_TAG}
+    for element in robot:
+        element.tag = legacy.get(element.tag, element.tag)
+
 
 def load_hardware(path: Path) -> Embodiment:
     from demo2eval.runtime.config import resolve_document

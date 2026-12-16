@@ -6,7 +6,7 @@ from pydantic import Field
 from scipy.spatial.transform import Rotation
 
 from demo2eval.adapters.datasets import frame, read_episode
-from demo2eval.adapters.robots.description import geometry_models
+from demo2eval.adapters.robots import geometry_models
 from demo2eval.domain.contracts import Contract, Finite, Vec3, read_contract
 from demo2eval.reconstruction.calibration import RecordedRig, line_reprojection_error, project
 from demo2eval.refinement.tools.station import rectified

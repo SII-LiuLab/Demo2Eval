@@ -72,7 +72,7 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
 
         settings = read_configuration(Path(async_config))
         if settings.yam_station_profile is not None:
-            from demo2eval.adapters.robots.description import describe
+            from demo2eval.adapters.robots import describe
             from demo2eval.adapters.robots.yam_station import bind_profile, read_profile
 
             station = read_profile(settings.yam_station_profile)

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from demo2eval.adapters.backends.robodojo import snapshot
+from demo2eval.adapters.backends import snapshot
 from demo2eval.adapters.datasets import read_episode
 from demo2eval.domain.contracts import (
     SceneSpec,
@@ -295,7 +295,7 @@ def _record(case, root, state, bundle, candidate, job, source):
 def _check(case, runner, scene, bundle, cameras, plan, profile, registration):
     config = case.model_dump(mode="json")
     ledger = runner.root / "ledger.sqlite"
-    from demo2eval.adapters.backends.robodojo import validate_hardware
+    from demo2eval.adapters.backends import validate_hardware
 
     if scene.robots:
         validate_hardware(scene, case.robot_asset, case.initial_joint_tolerance_rad)

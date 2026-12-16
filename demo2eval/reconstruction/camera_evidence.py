@@ -124,7 +124,7 @@ def _refit(sensor, rig, observations):
 
 def registration(case, scene, action, directory):
     from demo2eval.adapters.datasets import read_episode
-    from demo2eval.adapters.robots.description import geometry_models
+    from demo2eval.adapters.robots import geometry_models
     from demo2eval.domain.contracts import read_contract
 
     if not action.reference or not action.max_rmse_px:
@@ -392,7 +392,7 @@ def main():
     import yaml
 
     from demo2eval.adapters.datasets import read_episode
-    from demo2eval.adapters.robots.description import geometry_models
+    from demo2eval.adapters.robots import geometry_models
     from demo2eval.domain.contracts import read_contract
 
     parser = argparse.ArgumentParser()

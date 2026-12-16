@@ -7,8 +7,6 @@ import os
 import time
 from pathlib import Path
 
-from demo2eval.adapters.robots import COLLISION_TAG, EXCLUSION_TAG, normalize_urdf_extensions
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -84,6 +82,12 @@ def import_robot(source: Path, output: Path):
     import omni.kit.commands
     from isaacsim.core.utils.extensions import enable_extension
     from pxr import Usd, UsdPhysics
+
+    from demo2eval.adapters.robots.description import (
+        COLLISION_TAG,
+        EXCLUSION_TAG,
+        normalize_urdf_extensions,
+    )
 
     enable_extension("isaacsim.asset.importer.urdf")
     ok, config = omni.kit.commands.execute("URDFCreateImportConfig")

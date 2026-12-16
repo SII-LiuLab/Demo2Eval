@@ -66,7 +66,7 @@ uv run --no-sync demo2eval robot-source "$YAM_MODELS" workbench/example/robot/ya
 
 ## Optional AsyncSim controller
 
-Both paired conditions use AsyncSim and the same ManiMux controller. The AsyncSim checkout requires repository access. Fetch the two top-level pins, then prepare a local ManiMux copy with Demo2Eval's [clock compatibility patch](../patches/manimux-paired-clocks.patch). The patch adds synchronous waiting and timing receipts to the existing runtime. The preparation script writes its output under the ignored `workbench/` directory. See the [closed-loop walkthrough](guide.md#run-a-closed-loop-policy) for the paired configs and timing checks.
+Both paired conditions use AsyncSim and the same ManiMux controller. The AsyncSim checkout requires repository access. Fetch the two top-level pins, then prepare a local ManiMux copy with Demo2Eval's [clock compatibility patch](../scripts/manimux-paired-clocks.patch). The patch adds synchronous waiting and timing receipts to the existing runtime. The preparation script writes its output under the ignored `workbench/` directory. See the [closed-loop walkthrough](guide.md#run-a-closed-loop-policy) for the paired configs and timing checks.
 
 ```sh
 git submodule update --init --checkout AsyncSim ManiMux

@@ -1,13 +1,13 @@
-"""Robot input format conventions."""
+"""Resolve measured hardware, kinematics and gripper coordinates."""
 
-from xml.etree.ElementTree import Element
+from .description import describe, geometry_models, load_hardware, validate_source
+from .gripper import GripperAdapter, gripper_adapter
 
-COLLISION_TAG = "demo2eval_collision"
-EXCLUSION_TAG = "demo2eval_contact_exclusion"
-
-
-def normalize_urdf_extensions(robot: Element) -> None:
-    """Read historical robot assets without altering their bytes."""
-    legacy = {"arise_collision": COLLISION_TAG, "arise_contact_exclusion": EXCLUSION_TAG}
-    for element in robot:
-        element.tag = legacy.get(element.tag, element.tag)
+__all__ = [
+    "GripperAdapter",
+    "describe",
+    "geometry_models",
+    "gripper_adapter",
+    "load_hardware",
+    "validate_source",
+]

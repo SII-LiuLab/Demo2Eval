@@ -1,6 +1,6 @@
 # Demo2Eval 使用指南
 
-[新本体与录制初始化](start.zh-CN.md)
+[新本体与录制初始化](start.zh-CN.md) · [适配器接口](#适配器接口)
 
 [接触诊断、分割、双语工作台与离线导出](refinement.zh-CN.md)
 
@@ -74,11 +74,11 @@ YAM 的 NPY/MP4 录制可用 `seed-yam` 从本机模型、物件清单、初态�
 替换模板值。`EPISODE` 指向录制目录，`YAM_MODELS` 指向匹配硬件的 i2rt 模型来源。
 在清单里为每个物件标注可见机位、源帧和视频 SHA256。在 `initial.yaml` 的机器人初态中
 填写实测反馈首行。清单、初态与任务使用相同物件名。把位姿、标定和硬件先验的估计依据写入
-相应配置。[YAM 模板](../cases/yam-stack/)
+相应配置。[YAM 模板](../examples/yam-stack/)
 
 ```sh
 mkdir -p workbench/example
-cp cases/yam-stack/*.yaml workbench/example/
+cp examples/yam-stack/*.yaml workbench/example/
 # 按录制填写复制来的四份 YAML，再执行 seed-yam。
 uv run --no-sync demo2eval seed-yam "$EPISODE" \
   --model-source "$YAM_MODELS" \
@@ -338,9 +338,33 @@ uv run --no-sync demo2eval bundle check workbench/example/deployment-bundle
 | 遇到的情况 | 到哪里看 |
 | --- | --- |
 | 找不到录制、场景或资产 | 先看录制回执，再核对 case 路径、`configs/local.yaml` 的别名和场景内引用。 |
-| 一直在等待 GPU | 看工作台的排队原因，核对同一个 GPU 账本、当前显存和剩余额度。 |
+| 一直在等待 GPU | 查看同一个 GPU 账本的排队事件，核对当前显存和剩余额度。 |
 | 启动或动力学阶段中断 | 看原生日志、已有的 `progress.json` 与 `replay.yaml`，从第一个失败的阶段排查。 |
 | 任务成功但画面有明显偏差 | 按视角与阶段看对齐帧，用相机标定、原生语义标签、渲染覆盖和可选深度诊断定位问题。 |
 | 已完成的运行没有显示 | 用 `demo2eval dashboard RUN_DIR` 加入准确的输出目录。账本可以位于另一个 workbench。 |
 
 单独导出对照或处理诊断，可查看 `demo2eval export-video --help` 和 `demo2eval diagnose --help`。
+
+## 适配器接口
+
+通过包级入口连接录制、本体和运行时。完成 [CPU 示例](../README.zh-CN.md#从-cpu-示例开始) 后，可以直接读取首帧及其时间戳，无需启动仿真器。
+
+```python
+from pathlib import Path
+from demo2eval.adapters import datasets
+
+episode = datasets.read_episode(Path("workbench/first/synthetic"))
+arm, camera = episode.arms[0], episode.sensors[0].name
+timeline = datasets.command_timeline(episode, arm, "state")
+origin = datasets.recording_origin(episode, [timeline])
+times = datasets.camera_times(episode, camera, origin)
+print(episode.episode, times[0], datasets.frame(episode, camera, 0).shape)
+```
+
+| 包 | 入口 | 职责 |
+|---|---|---|
+| [datasets](../demo2eval/adapters/datasets/) | `read_episode` 读取单条录制。`read_case(root, identity, bindings=...)` 还会从 NPY/MP4 集合中选取录制并核对 ID。 | 返回 `EvidenceBundle`，保留通道名称、单位、原始时间戳和缺失观测。 |
+| [robots](../demo2eval/adapters/robots/) | `load_hardware` 读取本体，`describe` 绑定机器人规格，`validate_source` 检查资产。 | 用 `geometry_models` 计算运动学，用 `gripper_adapter` 处理实测开度。关节方向、限位和传动标定随本体声明。 |
+| [backends](../demo2eval/adapters/backends/) | `validate_hardware`、`snapshot` 和 `compile_bundle` 准备原生重放。`bundle` 管理分发，`asyncsim` 处理控制器配置和时钟审计。 | 写入独立运行目录。任务判据由 [simulation](../demo2eval/simulation/) 计算，采用决定由 [refinement](../demo2eval/refinement/) 负责。 |
+
+新增适配器时给出最小可复现输入、预期单位、一个歧义或失败样例和验证命令。分别报告 CPU 与原生验证范围。公开示例不要包含原始私有录制、本机路径或密钥。未完成的运行应沿用原代码版本。

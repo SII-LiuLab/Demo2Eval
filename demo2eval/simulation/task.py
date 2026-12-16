@@ -8,8 +8,7 @@ from env.environment.task_env import TaskEnv
 from env.observation_manager.obs_manager import ObsManager
 from env.robot_manager.control_manager import MetaControl
 
-from demo2eval.adapters.robots.description import describe
-from demo2eval.adapters.robots.gripper import gripper_adapter
+from demo2eval.adapters.robots import describe, gripper_adapter
 from demo2eval.simulation.gripper import SDKGripperController
 from demo2eval.simulation.predicates import TaskEvaluator
 from demo2eval.simulation.registration import scene

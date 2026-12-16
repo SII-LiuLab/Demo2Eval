@@ -66,7 +66,7 @@ uv run --no-sync demo2eval robot-source "$YAM_MODELS" workbench/example/robot/ya
 
 ## 可选的 AsyncSim 控制端
 
-配对的同步、异步模式都走 AsyncSim 和同一套 ManiMux 控制器。检出 AsyncSim 需要仓库访问权限。初始化两个根目录子模块后，准备一份本地 ManiMux 副本，并应用 Demo2Eval 的[时序兼容补丁](../patches/manimux-paired-clocks.patch)。补丁为现有运行时加入同步等待和时序回执。准备脚本输出到 Git 忽略的 `workbench/` 目录。[闭环使用指南](guide.zh-CN.md#运行闭环策略)列出了配对配置和验收项。
+配对的同步、异步模式都走 AsyncSim 和同一套 ManiMux 控制器。检出 AsyncSim 需要仓库访问权限。初始化两个根目录子模块后，准备一份本地 ManiMux 副本，并应用 Demo2Eval 的[时序兼容补丁](../scripts/manimux-paired-clocks.patch)。补丁为现有运行时加入同步等待和时序回执。准备脚本输出到 Git 忽略的 `workbench/` 目录。[闭环使用指南](guide.zh-CN.md#运行闭环策略)列出了配对配置和验收项。
 
 ```sh
 git submodule update --init --checkout AsyncSim ManiMux

@@ -195,8 +195,7 @@ def contact_summary(trace, limit: int = 6) -> list[dict]:
 
 def execution_io(scene: SceneSpec, trace) -> dict:
     """Read-only wiring/tracking facts; contact or tracking errors are not causal labels."""
-    from demo2eval.adapters.robots.description import describe
-    from demo2eval.adapters.robots.gripper import gripper_adapter
+    from demo2eval.adapters.robots import describe, gripper_adapter
     from demo2eval.simulation.predicates import trajectory_rmse
 
     needed = {"time_s", "joint_rad", "command_joint_rad", "applied_joint_target_rad"}

@@ -10,7 +10,25 @@ import numpy as np
 
 from demo2eval.domain.contracts import EvidenceBundle
 from demo2eval.domain.recording import HdfBindings
-from demo2eval.domain.time import clock_seconds, unix_ns
+from demo2eval.domain.time import CommandTimeline, clock_seconds, unix_ns
+
+from .npy_mp4 import NpyMp4Adapter
+from .video import decode_frame, video_frames, video_info
+
+__all__ = [
+    "camera_times",
+    "command_timeline",
+    "content_fingerprint",
+    "frame",
+    "frame_rate",
+    "frames",
+    "measured_states",
+    "presentation_rate",
+    "read_bindings",
+    "read_case",
+    "read_episode",
+    "recording_origin",
+]
 
 if TYPE_CHECKING:
     from demo2eval.adapters.datasets.droid_raw import DroidBindings
@@ -36,7 +54,7 @@ def content_fingerprint(bundle: EvidenceBundle, *, cameras=None) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
-def read_bindings(source: Path, path: Path):
+def read_bindings(source: Path, path: Path) -> HdfBindings | DroidBindings:
     from demo2eval.domain.contracts import read_contract
 
     if source.is_dir() and (source / "trajectory.h5").is_file():
@@ -46,6 +64,21 @@ def read_bindings(source: Path, path: Path):
     if source.suffix.lower() in {".h5", ".hdf5"}:
         return read_contract(path, HdfBindings)
     raise ValueError("this recording format has no binding contract")
+
+
+def read_case(root: Path, identity: str, *, bindings: Path | None = None) -> EvidenceBundle:
+    """Resolve a scene's recording once, with the same rules in the CLI and replay worker."""
+    if root.is_dir() and not any((root / f).is_file() for f in ("metadata.json", "trajectory.h5")):
+        matches = [p for p in NpyMp4Adapter().discover(root) if p.name == identity]
+        if len(matches) != 1:
+            raise ValueError(
+                f"expected one episode {identity!r} under {root}; found {len(matches)}"
+            )
+        root = matches[0]
+    bundle = read_episode(root, bindings=bindings)
+    if bundle.episode != identity:
+        raise ValueError(f"recording {bundle.episode!r} differs from scene case {identity!r}")
+    return bundle
 
 
 def read_episode(
@@ -78,8 +111,6 @@ def read_episode(
             raise ValueError("RoboDojo requires HdfBindings or a binding Path")
         return RoboDojoHdf5Adapter().read(path, bindings)
     if path.is_dir() and (path / "metadata.json").is_file():
-        from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
-
         if bindings is not None:
             raise ValueError("HDF5 bindings cannot override a different recording format")
         return NpyMp4Adapter().read(path, check_video=check_video)
@@ -89,15 +120,17 @@ def read_episode(
     )
 
 
+def _camera(bundle: EvidenceBundle, name: str):
+    return next(s for s in bundle.streams if s.kind == "rgb" and s.name == name)
+
+
 def frame(bundle: EvidenceBundle, camera: str, index: int) -> np.ndarray:
     if bundle.adapter == "robodojo-hdf5-1":
         from demo2eval.adapters.datasets.robodojo_hdf5 import RoboDojoHdf5Adapter
 
         return RoboDojoHdf5Adapter().frame(bundle, camera, index)
     if bundle.adapter in {"npy-mp4-v1", "droid-raw-1"}:
-        from demo2eval.adapters.datasets.video import decode_frame
-
-        stream = next(s for s in bundle.streams if s.name == camera and s.kind == "rgb")
+        stream = _camera(bundle, camera)
         return decode_frame(stream.resource, index)
     raise ValueError("unregistered recording adapter: " + bundle.adapter)
 
@@ -110,9 +143,7 @@ def frames(bundle: EvidenceBundle, camera: str):
         with RoboDojoHdf5Adapter().frames(bundle, camera) as images:
             yield images
     elif bundle.adapter in {"npy-mp4-v1", "droid-raw-1"}:
-        from demo2eval.adapters.datasets.video import video_frames
-
-        stream = next(s for s in bundle.streams if s.name == camera and s.kind == "rgb")
+        stream = _camera(bundle, camera)
         with video_frames(stream.resource) as images:
             yield images
     else:
@@ -120,7 +151,7 @@ def frames(bundle: EvidenceBundle, camera: str):
 
 
 def camera_times(bundle: EvidenceBundle, camera: str, origin_ns: int = 0) -> np.ndarray:
-    stream = next(s for s in bundle.streams if s.name == camera and s.kind == "rgb")
+    stream = _camera(bundle, camera)
     if bundle.adapter == "droid-raw-1":
         from demo2eval.adapters.datasets.droid_raw import DroidRawAdapter
 
@@ -145,7 +176,7 @@ def camera_times(bundle: EvidenceBundle, camera: str, origin_ns: int = 0) -> np.
 
 def command_timeline(
     bundle: EvidenceBundle, arm: str, source: str, gripper_source: str | None = None
-):
+) -> CommandTimeline:
     if bundle.adapter == "robodojo-hdf5-1":
         from demo2eval.adapters.datasets.robodojo_hdf5 import RoboDojoHdf5Adapter
 
@@ -192,11 +223,6 @@ def recording_origin(bundle: EvidenceBundle, timelines) -> int:
 
 
 def measured_states(bundle: EvidenceBundle, arm: str, origin: int):
-    if bundle.adapter == "droid-raw-1":
-        timeline = command_timeline(bundle, arm, "state")
-        times = timeline.times_s[:, 0] + (timeline.origin_ns - origin) * 1e-9
-        width = len(bundle.joints_per_arm[arm])
-        return times, timeline.positions[:, :width], timeline.positions[:, width:]
     if bundle.adapter == "npy-mp4-v1":
         times = (np.load(bundle.root / f"{arm}-feedback-timestamp-ns.npy") - origin).astype(
             float
@@ -207,22 +233,23 @@ def measured_states(bundle: EvidenceBundle, arm: str, origin: int):
             np.load(bundle.root / f"{arm}-gripper_pos.npy"),
         )
     timeline = command_timeline(bundle, arm, "state")
-    if timeline.clock_kind != "relative_s" or origin != 0:
+    times = timeline.times_s[:, 0]
+    if timeline.clock_kind == "unix_ns":
+        times = times + (timeline.origin_ns - origin) * 1e-9
+    elif timeline.clock_kind != "relative_s" or origin != 0:
         raise ValueError("measured state clocks require an explicit supported reference")
     width = len(bundle.joints_per_arm[arm])
-    return timeline.times_s[:, 0], timeline.positions[:, :width], timeline.positions[:, width:]
+    return times, timeline.positions[:, :width], timeline.positions[:, width:]
 
 
 def frame_rate(bundle: EvidenceBundle, camera: str) -> float:
-    stream = next(s for s in bundle.streams if s.name == camera and s.kind == "rgb")
+    stream = _camera(bundle, camera)
     if bundle.adapter == "droid-raw-1":
         raise ValueError(
             "DROID camera timing is nonuniform; nominal MP4 FPS is not capture frequency"
         )
     if bundle.adapter == "npy-mp4-v1":
         from fractions import Fraction
-
-        from demo2eval.adapters.datasets.video import video_info
 
         return float(Fraction(video_info(stream.resource)["r_frame_rate"]))
     if stream.clock is None or stream.clock.frequency_hz is None:
@@ -232,7 +259,7 @@ def frame_rate(bundle: EvidenceBundle, camera: str) -> float:
 
 def presentation_rate(bundle: EvidenceBundle, camera: str, duration_s: float) -> float:
     if bundle.adapter == "droid-raw-1":
-        stream = next(s for s in bundle.streams if s.name == camera and s.kind == "rgb")
+        stream = _camera(bundle, camera)
         if not np.isfinite(duration_s) or duration_s <= 0:
             raise ValueError("video presentation requires a positive complete duration")
         return stream.samples / duration_s

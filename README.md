@@ -70,4 +70,4 @@ Check joint order and camera timestamps in `workbench/draft/intake.json`. Fill i
 }
 ```
 
-[Apache-2.0](LICENSE) · [Third-party notices](NOTICE)
+[Adapter interfaces](docs/guide.md#adapter-interfaces) · [Apache-2.0](LICENSE) · [Third-party notices](NOTICE)

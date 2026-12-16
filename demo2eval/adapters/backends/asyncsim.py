@@ -20,6 +20,16 @@ from demo2eval.domain.contracts import Contract, SceneSpec
 from demo2eval.runtime.config import resolve_document
 from demo2eval.runtime.process import isolated_environment, spawn_process, terminate_process
 
+__all__ = [
+    "AsyncEvaluation",
+    "audit_timing",
+    "check_sources",
+    "evaluate",
+    "probe_controller",
+    "read_configuration",
+    "source_inputs",
+]
+
 
 class AsyncEvaluation(Contract):
     version: Literal["asyncsim-evaluation-1"] = "asyncsim-evaluation-1"

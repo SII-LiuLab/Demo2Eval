@@ -5,7 +5,7 @@ import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from demo2eval.adapters.robots.description import describe
+from demo2eval.adapters.robots import describe
 from demo2eval.domain.contracts import SceneSpec, read_contract
 
 _CONSTRUCTION_DEFAULTS = {}

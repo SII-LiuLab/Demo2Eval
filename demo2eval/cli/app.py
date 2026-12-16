@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
+from demo2eval.adapters.datasets import read_episode
 from demo2eval.cli import evaluation as evaluation_commands
 from demo2eval.cli import native
 from demo2eval.dashboard import DEFAULT_PORT, open_dashboard
@@ -292,6 +292,8 @@ def main(argv=None):
             )
         print(args.output.resolve())
     elif args.command == "inventory":
+        from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
+
         adapter = NpyMp4Adapter()
         results = []
         with Store(args.workbench / "ledger.sqlite") as store:
@@ -317,7 +319,7 @@ def main(argv=None):
             yaml.safe_dump(
                 audit_catalog(
                     read_contract(args.scene, SceneSpec),
-                    NpyMp4Adapter().read(args.episode),
+                    read_episode(args.episode),
                     read_contract(args.catalog, ObjectCatalog),
                 ),
                 sort_keys=False,

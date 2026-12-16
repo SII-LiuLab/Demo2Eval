@@ -5,9 +5,9 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from demo2eval.adapters.backends.robodojo import validate_hardware
+from demo2eval.adapters.backends import validate_hardware
 from demo2eval.adapters.datasets import command_timeline, read_episode
-from demo2eval.adapters.robots.description import load_hardware
+from demo2eval.adapters.robots import load_hardware
 from demo2eval.domain.contracts import SceneSpec, read_contract, write_contract
 from demo2eval.refinement.config import Case, write_case
 from demo2eval.refinement.session import _cameras, _check_recorded_controls

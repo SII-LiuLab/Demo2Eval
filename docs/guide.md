@@ -1,6 +1,6 @@
 # Demo2Eval user guide
 
-[Bring a new robot or recording](start.md)
+[Bring a new robot or recording](start.md) · [Adapter interfaces](#adapter-interfaces)
 
 [Contact diagnostics, segmentation and bilingual offline review](refinement.md)
 
@@ -93,11 +93,11 @@ i2rt checkout. In the catalog, identify each object by its observed camera
 and frame and record the source video's SHA256. Copy the measured first
 feedback row into the robot reset in `initial.yaml`. Use the same object names
 in the catalog, initial state and task. Record the basis for estimated poses,
-camera calibration and hardware priors. [YAM templates](../cases/yam-stack/)
+camera calibration and hardware priors. [YAM templates](../examples/yam-stack/)
 
 ```sh
 mkdir -p workbench/example
-cp cases/yam-stack/*.yaml workbench/example/
+cp examples/yam-stack/*.yaml workbench/example/
 # Fill the four copied YAML files using your recording before invoking seed-yam.
 uv run --no-sync demo2eval seed-yam "$EPISODE" \
   --model-source "$YAM_MODELS" \
@@ -418,10 +418,39 @@ budget. Keep measured replay artifacts read-only.
 | Situation | Where to look |
 | --- | --- |
 | The plan cannot read a recording or asset | Check intake, the path alias in `configs/local.yaml`, and the explicit episode and scene bindings. |
-| A queued job has not started | Read the queue reason in the workbench. Check the shared ledger, available GPU memory and remaining allowance. |
+| A queued job has not started | Check the queue events in the shared ledger, available GPU memory and remaining allowance. |
 | Replay stops during startup or dynamics | Review the job log, `progress.json` when present, and `replay.yaml`. Start with the first failed preparation or physical readback. |
 | The scene looks wrong with successful physics | Inspect the matched frames by phase and camera. Use calibration overlays, native labels, renderer coverage and the optional depth diagnostics to isolate which asset needs work. |
 | A completed run is missing from the viewer | Add that exact output directory through `demo2eval dashboard RUN_DIR`. Its ledger can live in a different workbench. |
 
 For individual exports and diagnostics, use `demo2eval export-video --help`
 and `demo2eval diagnose --help`.
+
+## Adapter interfaces
+
+Use the package entry points to connect a recording, a robot and a runtime.
+After the [CPU example](../README.md#start-on-cpu), inspect the first frame
+and its timestamp without loading a simulator.
+
+```python
+from pathlib import Path
+from demo2eval.adapters import datasets
+
+episode = datasets.read_episode(Path("workbench/first/synthetic"))
+arm, camera = episode.arms[0], episode.sensors[0].name
+timeline = datasets.command_timeline(episode, arm, "state")
+origin = datasets.recording_origin(episode, [timeline])
+times = datasets.camera_times(episode, camera, origin)
+print(episode.episode, times[0], datasets.frame(episode, camera, 0).shape)
+```
+
+| Package | Entry points | Boundary |
+|---|---|---|
+| [datasets](../demo2eval/adapters/datasets/) | `read_episode` reads one recording. `read_case(root, identity, bindings=...)` also resolves an NPY/MP4 collection and checks the episode ID. | Return an `EvidenceBundle`. Preserve named channels, units, original timestamps and missing observations. |
+| [robots](../demo2eval/adapters/robots/) | `load_hardware` reads an embodiment. `describe` binds it to a robot spec. `validate_source` checks the supplied assets. | Use `geometry_models` for kinematics and `gripper_adapter` for measured opening. Keep joint signs, limits and transmission calibration with the hardware. |
+| [backends](../demo2eval/adapters/backends/) | `validate_hardware`, `snapshot` and `compile_bundle` prepare native replay. `bundle` handles distribution. `asyncsim` owns controller setup and clock audits. | Write into a dedicated runtime. Keep success predicates in [simulation](../demo2eval/simulation/) and adoption decisions in [refinement](../demo2eval/refinement/). |
+
+For a new adapter, include a small reproducible input, the expected units,
+one ambiguous or failing case and the command you ran. Report CPU and native
+evidence separately. Keep raw recordings, machine paths and credentials out
+of public examples. Pin the original revision for an unfinished run.

@@ -16,7 +16,7 @@ def observed_opening(scene, trace):
         return recorded
     if not {"gripper_joint_names", "gripper_position_si"} <= trace.keys():
         return None
-    from demo2eval.adapters.robots.description import describe
+    from demo2eval.adapters.robots import describe
 
     names, coordinates = trace["gripper_joint_names"], trace["gripper_position_si"]
     return np.column_stack(

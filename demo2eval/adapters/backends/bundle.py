@@ -15,7 +15,7 @@ import yaml
 from pydantic import Field, model_validator
 
 from demo2eval.adapters.backends.robodojo import compile_bundle, scene_layout, snapshot
-from demo2eval.adapters.robots.description import describe
+from demo2eval.adapters.robots import describe
 from demo2eval.domain.contracts import (
     Claim,
     Contract,
@@ -31,6 +31,16 @@ from demo2eval.domain.timing import EvaluationTiming
 from demo2eval.runtime.layout import package_root, source_files
 from demo2eval.runtime.provenance import digest
 from demo2eval.runtime.store import Store
+
+__all__ = [
+    "CaseInitialization",
+    "create",
+    "initialize_scene",
+    "install",
+    "load_scene",
+    "validate",
+    "validate_installation",
+]
 
 PREFIX = "bundle://"
 

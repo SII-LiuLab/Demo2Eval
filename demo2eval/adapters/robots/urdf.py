@@ -16,7 +16,11 @@ import scipy
 import trimesh
 from scipy.spatial.transform import Rotation
 
-from demo2eval.adapters.robots import COLLISION_TAG, EXCLUSION_TAG, normalize_urdf_extensions
+from demo2eval.adapters.robots.description import (
+    COLLISION_TAG,
+    EXCLUSION_TAG,
+    normalize_urdf_extensions,
+)
 from demo2eval.adapters.robots.model import GeometryModel, numbers
 from demo2eval.domain.embodiment import FingerTransmission
 

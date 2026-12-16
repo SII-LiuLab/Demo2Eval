@@ -40,7 +40,7 @@ def prepare(project: Path, output: Path) -> None:
     if checked_out != revision:
         raise ValueError("ManiMux differs from the recorded revision. Check out its submodule pin.")
 
-    patch = project / "patches/manimux-paired-clocks.patch"
+    patch = project / "scripts/manimux-paired-clocks.patch"
     receipt = {
         "source_revision": revision,
         "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),

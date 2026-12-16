@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from demo2eval.adapters.backends.robodojo import scene_inputs
+from demo2eval.adapters.backends import scene_inputs
 from demo2eval.adapters.datasets import command_timeline
 from demo2eval.domain.contracts import (
     ExecutionProfiles,
@@ -170,7 +170,7 @@ def _verify_resume(config: dict, versions: dict, frozen: dict, state: dict, ledg
 def _check_recorded_controls(case: Case, scene: SceneSpec, bundle, arm_source: str):
     import numpy as np
 
-    from demo2eval.adapters.robots.description import describe
+    from demo2eval.adapters.robots import describe
 
     gripper = case.gripper_source or ("state" if arm_source == "state-trajectory" else arm_source)
     selected = {"state" if arm_source == "state-trajectory" else arm_source, gripper}
@@ -235,7 +235,7 @@ def clearance_plan(case, scene, bundle):
 
     import numpy as np
 
-    from demo2eval.adapters.robots.description import geometry_models
+    from demo2eval.adapters.robots import geometry_models
     from demo2eval.reconstruction.calibration import mounted_camera_clearance
     from demo2eval.simulation.diagnostics import support_clearance
 

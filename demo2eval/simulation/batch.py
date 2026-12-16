@@ -11,7 +11,8 @@ from typing import Literal
 import yaml
 from pydantic import Field, model_serializer, model_validator
 
-from demo2eval.adapters.backends import bundle, robodojo
+from demo2eval.adapters import backends
+from demo2eval.adapters.backends import bundle
 from demo2eval.domain.contracts import Contract, SceneSpec, read_contract, write_contract
 from demo2eval.runtime.capabilities import Registry
 from demo2eval.runtime.config import resolve_document
@@ -259,9 +260,9 @@ def _prepare_candidate(plan, source, identity, runtime, workbench, policy_hz):
         return path
     if runtime.exists():
         raise ValueError(f"incomplete candidate preparation needs inspection: {runtime}")
-    robodojo.snapshot(plan.robodojo, runtime, workbench / "ledger.sqlite")
+    backends.snapshot(plan.robodojo, runtime, workbench / "ledger.sqlite")
     write_contract(path, scene)
-    robodojo.compile_bundle(
+    backends.compile_bundle(
         scene,
         path,
         runtime,
@@ -563,7 +564,7 @@ def launch_batch(plan_path: Path, directory: Path, workbench: Path, *, limit=Non
         if task.scene is not None:
             inputs.append(task.scene)
             inputs.extend(
-                robodojo.scene_inputs(read_contract(task.scene, SceneSpec), task.robot_asset)
+                backends.scene_inputs(read_contract(task.scene, SceneSpec), task.robot_asset)
             )
         endpoint = read_policy(task.policy)
         inputs.append(endpoint.local_server.configuration)

@@ -252,3 +252,16 @@ def test_init_binds_a_new_arm_without_inventing_a_scene(tmp_path):
     description.write_text(yaml.safe_dump(dict(robot, arm_joints=["elbow", "shoulder"])))
     assert main([*args[:-1], str(tmp_path / "bad")]) == 1
     assert not (tmp_path / "bad").exists()
+
+
+def test_read_case_checks_the_recorded_identity(tmp_path):
+    from demo2eval.adapters import datasets
+
+    source = tmp_path / "episode.hdf5"
+    recording(source, 25)
+    mapping = tmp_path / "bindings.yaml"
+    mapping.write_text(bindings().model_dump_json())
+    episode = datasets.read_episode(source, bindings=mapping)
+    assert datasets.read_case(source, episode.episode, bindings=mapping) == episode
+    with pytest.raises(ValueError, match="differs from scene"):
+        datasets.read_case(source, "another-episode", bindings=mapping)
