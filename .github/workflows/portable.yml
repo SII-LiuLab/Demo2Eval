@@ -1,0 +1,22 @@
+name: Portable checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: uv sync --python 3.11 --locked --extra dev --extra vision --extra policy-client
+      - run: |
+          uv run --no-sync ruff check demo2eval tests examples scripts
+          uv run --no-sync ruff format --check demo2eval tests examples scripts
+          uv run --no-sync pytest -q
+          node --check demo2eval/refinement/web/app.js
+          uv run --no-sync demo2eval doctor
+          uv run --no-sync python examples/offline.py workbench/example
+          uv run --no-sync demo2eval adapt workbench/example/mapping.yaml --output workbench/example/synthetic
+          uv run --no-sync demo2eval ingest workbench/example/synthetic --replay-source state
+          uv build --wheel
