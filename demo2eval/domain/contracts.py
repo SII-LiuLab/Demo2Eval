@@ -1,10 +1,8 @@
-"""Versioned boundaries for evidence, scenes, tools and evaluation."""
-
 from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import numpy as np
 import yaml
@@ -17,6 +15,21 @@ Quat = tuple[Finite, Finite, Finite, Finite]
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CompactContract(Contract):
+    """Keep hashes stable across runtimes without dropping explicit zero-valued settings."""
+
+    omit_defaults: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        values = handler(self)
+        for key in self.omit_defaults:
+            field = type(self).model_fields[key]
+            if getattr(self, key) == field.get_default(call_default_factory=True):
+                values.pop(key, None)
+        return values
 
 
 class EvidenceKind(StrEnum):
@@ -61,7 +74,7 @@ class ClockSpec(Contract):
     provenance: Claim
 
 
-class StreamSpec(Contract):
+class StreamSpec(CompactContract):
     name: str
     kind: Literal["rgb", "depth", "state", "action", "force", "audio", "other"]
     resource: Path
@@ -73,6 +86,9 @@ class StreamSpec(Contract):
     channels: tuple[str, ...] = ()
     provenance: Claim
     dataset_key: str | None = None
+    decoded_color_order: Literal["BGR"] | None = None
+
+    omit_defaults = ("decoded_color_order",)
 
 
 class SensorSpec(Contract):

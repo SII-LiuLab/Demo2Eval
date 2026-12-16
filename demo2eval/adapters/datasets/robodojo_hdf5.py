@@ -1,5 +1,3 @@
-"""Read original RoboDojo HDF5 without inventing calibration or capture clocks."""
-
 from __future__ import annotations
 
 import io
@@ -149,6 +147,8 @@ class RoboDojoHdf5Adapter:
                                 ),
                             )
                         )
+            if not bindings.encoded_color.keys() <= data["vision"].keys():
+                raise ValueError("encoded color binding names an absent camera")
             for camera in data["vision"]:
                 key = f"vision/{camera}/colors"
                 colors = data[key]
@@ -160,6 +160,13 @@ class RoboDojoHdf5Adapter:
                     source=f"{path}#{key}",
                     note="Image identity/resolution only; camera calibration is absent.",
                 )
+                color = bindings.encoded_color.get(camera)
+                if color:
+                    if colors.ndim == 4 or not color.evidence.is_file():
+                        raise ValueError(
+                            "encoded color binding needs encoded frames and source evidence"
+                        )
+                    extra_files.append(color.evidence.resolve())
                 sensors.append(
                     SensorSpec(
                         name=camera, kind="rgb", resolution=(shape[1], shape[0]), provenance=claim
@@ -174,7 +181,8 @@ class RoboDojoHdf5Adapter:
                         unit="rgb_uint8",
                         clock=clock(camera),
                         dataset_key=key,
-                        provenance=claim,
+                        provenance=color.provenance if color else claim,
+                        decoded_color_order="BGR" if color and color.order == "BGR" else None,
                     )
                 )
             instruction = _text(data["instruction"][()])
@@ -216,7 +224,7 @@ class RoboDojoHdf5Adapter:
             raise ValueError("camera identity or frame index is outside this recording")
         with h5py.File(stream.resource, "r") as data:
             source = data[stream.dataset_key]
-            return self._pixels(bundle, camera, source[index], source.attrs.get("color_order"))
+            return self._pixels(bundle, stream, source[index], source.attrs.get("color_order"))
 
     @contextmanager
     def frames(self, bundle: EvidenceBundle, camera: str):
@@ -226,18 +234,20 @@ class RoboDojoHdf5Adapter:
             if len(source) != stream.samples:
                 raise ValueError("source image count changed after recording admission")
             order = source.attrs.get("color_order")
-            yield (self._pixels(bundle, camera, source[i], order) for i in range(len(source)))
+            yield (self._pixels(bundle, stream, source[i], order) for i in range(len(source)))
 
     @staticmethod
-    def _pixels(bundle: EvidenceBundle, camera: str, raw, order) -> np.ndarray:
+    def _pixels(bundle: EvidenceBundle, stream: StreamSpec, raw, order) -> np.ndarray:
         if getattr(raw, "ndim", 0) == 3:
             if _text(order).upper() != "RGB" or raw.dtype != np.uint8:
                 raise ValueError("uncompressed HDF images require explicit uint8 RGB pixels")
             pixels = np.asarray(raw)
         else:
             with Image.open(io.BytesIO(raw.tobytes())) as image:
-                pixels = np.asarray(image.convert("RGB")).copy()
-        sensor = next(s for s in bundle.sensors if s.name == camera)
+                pixels = np.array(image if image.mode == "RGB" else image.convert("RGB"))
+            if stream.decoded_color_order == "BGR":
+                pixels = np.ascontiguousarray(pixels[..., ::-1])
+        sensor = next(s for s in bundle.sensors if s.name == stream.name)
         if pixels.shape != (*sensor.resolution[::-1], 3):
             raise ValueError("decoded image dimensions disagree with source camera metadata")
         return pixels

@@ -3,16 +3,57 @@ from __future__ import annotations
 import json
 import subprocess
 from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 
 
+class VideoWriter:
+    """Stream RGB frames to the native recorder or a comparison export."""
+
+    def __init__(
+        self, path: Path, size: tuple[int, int], fps: float | Fraction, *, comparison=False
+    ):
+        w, h = size
+        path.parent.mkdir(parents=True, exist_ok=True)
+        encoder = ["-c:v", "libx264", "-preset", "fast"]
+        if comparison:
+            encoder.extend(["-threads", "4"])
+        encoder.extend(["-crf", "18" if comparison else "20", "-pix_fmt", "yuv420p"])
+        if comparison:
+            encoder.extend(["-movflags", "+faststart"])
+        raw = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps)]
+        self.proc = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-y", *raw, "-i", "pipe:0", "-an", *encoder, str(path)],
+            stdin=subprocess.PIPE,
+        )
+
+    def write(self, image):
+        self.proc.stdin.write(np.ascontiguousarray(image[..., :3], dtype=np.uint8))
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            if self.proc.wait(timeout=60):
+                raise RuntimeError("video encoder failed")
+        finally:
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait(timeout=10)
+
+
 @contextmanager
-def video_frames(path: Path):
+def video_frames(path: Path, *, select: tuple[int, ...] | None = None):
     """Decode native RGB sequentially and close ffmpeg on partial consumption."""
     info = video_info(path)
     w, h = int(info["width"]), int(info["height"])
+    filters = []
+    if select is not None:
+        if not select or any(type(i) is not int or i < 0 for i in select):
+            raise ValueError("select nonnegative video frame numbers")
+        expr = "+".join(f"eq(n,{i})" for i in select)
+        filters = ["-vf", f"select='{expr}'", "-vsync", "0"]
     process = subprocess.Popen(
         [
             "ffmpeg",
@@ -22,6 +63,7 @@ def video_frames(path: Path):
             "1",
             "-i",
             str(path),
+            *filters,
             "-threads",
             "1",
             "-f",
@@ -87,7 +129,6 @@ def decode_frame(path: Path, index: int, size: tuple[int, int] | None = None) ->
     width, height = size or (int(info["width"]), int(info["height"]))
     if index < 0 or index >= int(info["nb_frames"]):
         raise IndexError(f"video frame outside recording: {index}")
-    # MP4 index selects a recorded row; its PTS is not the camera clock.
     vf = f"select=eq(n\\,{index}),scale={width}:{height}"
     r = subprocess.run(
         [

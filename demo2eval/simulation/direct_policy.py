@@ -1,9 +1,3 @@
-"""Explicit direct joint-position deployment for arbitrary named embodiments.
-
-Keeps the legacy RoboDojo teleoperation/ramp deployment separate. This adapter is
-selected only by an explicit direct protocol; it does not identify real controls.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -43,10 +37,9 @@ class DirectPolicyEnvironment:
         if self.eval_cfg.get("record_video", False):
             from pathlib import Path
 
-            from demo2eval.simulation.replay import VideoWriter
+            from demo2eval.adapters.datasets.video import VideoWriter
 
             directory = Path(self.save_dir)
-            directory.mkdir(parents=True, exist_ok=True)
             for name, view in observation["vision"].items():
                 frame = np.asarray(view["color"])
                 if name not in self._writers:
@@ -103,7 +96,6 @@ class DirectPolicyEnvironment:
             self._writers.clear()
 
     def save_video(self, *args):
-        # Frames already stream to owned files during each policy observation.
         pass
 
     def close(self):

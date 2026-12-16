@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 
 def content_fingerprint(bundle: EvidenceBundle, *, cameras=None) -> str:
-    """Source identity independent of episode labels and machine paths."""
     import hashlib
     import json
 
@@ -38,7 +37,6 @@ def content_fingerprint(bundle: EvidenceBundle, *, cameras=None) -> str:
 
 
 def read_bindings(source: Path, path: Path):
-    """Select the source's small binding contract without opening its data."""
     from demo2eval.domain.contracts import read_contract
 
     if source.is_dir() and (source / "trajectory.h5").is_file():
@@ -233,32 +231,9 @@ def frame_rate(bundle: EvidenceBundle, camera: str) -> float:
 
 
 def presentation_rate(bundle: EvidenceBundle, camera: str, duration_s: float) -> float:
-    """A codec cadence is distinct from the source camera's capture clock."""
     if bundle.adapter == "droid-raw-1":
         stream = next(s for s in bundle.streams if s.name == camera and s.kind == "rgb")
         if not np.isfinite(duration_s) or duration_s <= 0:
             raise ValueError("video presentation requires a positive complete duration")
         return stream.samples / duration_s
     return frame_rate(bundle, camera)
-
-
-def admitted_views(batch: Path, group: str, names: tuple[str, ...], protocol: Path | None = None):
-    import yaml
-
-    from demo2eval.domain.protocol import ViewProtocol
-    from demo2eval.runtime.provenance import digest
-
-    held = set()
-    split = yaml.safe_load(batch.read_text())["groups"][group]
-    if protocol:
-        from demo2eval.domain.contracts import read_contract
-
-        access = read_contract(protocol, ViewProtocol)
-        if access.batch_sha256 != digest(batch) or access.group != group:
-            raise ValueError("view protocol differs from its frozen source split")
-        if access.camera_access == "all_declared":
-            return names
-    held.update(split.get("held_views", []))
-    if split.get("held_view"):
-        held.add(split["held_view"])
-    return tuple(name for name in names if name not in held)

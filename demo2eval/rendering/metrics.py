@@ -1,5 +1,3 @@
-"""Frozen, camera-specific image comparisons; no registration at scoring time."""
-
 from __future__ import annotations
 
 import hashlib
@@ -15,27 +13,8 @@ from demo2eval.adapters.datasets import camera_times, content_fingerprint, read_
 from demo2eval.adapters.datasets import frames as recording_frames
 from demo2eval.adapters.datasets.video import video_frames
 from demo2eval.domain.contracts import EvidenceBundle
-from demo2eval.domain.recording import HdfBindings
+from demo2eval.domain.recording import HdfBindings, sample_index
 from demo2eval.runtime.provenance import digest
-
-
-def initial_image_metrics(images: dict, rendered) -> dict:
-    """Exact local source/native initial RGB; no registration, resampling or view dropping."""
-    from PIL import Image
-
-    metrics = {}
-    for name, path in images.items():
-        with Image.open(path) as source:
-            reference = np.asarray(source.convert("RGB"))
-        native = rendered[name]
-        values = image_metrics(reference, native)
-        metrics[f"visual.{name}.ssim"] = values["ssim"]
-        metrics[f"visual.{name}.rmse"] = float(
-            np.sqrt(np.square(reference.astype(float) / 255 - native.astype(float) / 255).mean())
-        )
-    metrics["visual.ssim_worst"] = min(metrics[f"visual.{name}.ssim"] for name in images)
-    metrics["visual.rmse_worst"] = max(metrics[f"visual.{name}.rmse"] for name in images)
-    return metrics
 
 
 def image_metrics(reference: np.ndarray, rendered: np.ndarray, region=None) -> dict:
@@ -45,39 +24,45 @@ def image_metrics(reference: np.ndarray, rendered: np.ndarray, region=None) -> d
     if reference.dtype != np.uint8 or rendered.dtype != np.uint8 or min(reference.shape[:2]) < 11:
         raise ValueError("visual comparison requires uint8 pixels and an 11-pixel SSIM window")
     a, b = reference.astype(np.float32) / 255, rendered.astype(np.float32) / 255
-    valid = np.ones(a.shape[:2], bool) if region is None else np.asarray(region, bool)
-    if valid.shape != a.shape[:2]:
-        raise ValueError("region shape differs from the sensor")
-    if not valid.any():
-        return {"psnr_db": None, "ssim": None, "pixels": 0}
-    mse = float(np.square(a - b)[valid].mean())
-    # The explicit 100 dB cap represents exact equality, not an infinite JSON value.
+    valid = None if region is None else np.asarray(region, bool)
+    error = np.square(a - b)
+    if valid is not None:
+        if valid.shape != a.shape[:2]:
+            raise ValueError("region shape differs from the sensor")
+        if not valid.any():
+            return {"psnr_db": None, "ssim": None, "pixels": 0}
+        error = error[valid]
+    mse = float(error.mean())
     psnr = min(100.0, -10 * math.log10(mse)) if mse > 0 else 100.0
 
     def blur(x):
         return cv2.GaussianBlur(x, (11, 11), 1.5, borderType=cv2.BORDER_REFLECT_101)
 
-    ma, mb = blur(a), blur(b)
-    va, vb = np.maximum(0, blur(a * a) - ma * ma), np.maximum(0, blur(b * b) - mb * mb)
-    cov = blur(a * b) - ma * mb
-    score = ((2 * ma * mb + 0.01**2) * (2 * cov + 0.03**2)) / (
-        (ma * ma + mb * mb + 0.01**2) * (va + vb + 0.03**2)
-    )
-    # Exclude boundary windows; local regions must not include unrelated neighboring pixels.
-    interior = cv2.erode(valid.astype(np.uint8), np.ones((11, 11), np.uint8)) > 0
-    interior[:5] = interior[-5:] = False
-    interior[:, :5] = interior[:, -5:] = False
+    rows = max(1, 51200 // a.shape[1])
+    score = np.empty((a.shape[0] - 10, a.shape[1] - 10, 3), np.float32)
+    for i in range(0, len(score), rows):
+        strip = slice(i, i + rows + 10)
+        x, y = a[strip], b[strip]
+        ma, mb = blur(x), blur(y)
+        va, vb = np.maximum(0, blur(x * x) - ma * ma), np.maximum(0, blur(y * y) - mb * mb)
+        cov = blur(x * y) - ma * mb
+        block = ((2 * ma * mb + 0.01**2) * (2 * cov + 0.03**2)) / (
+            (ma * ma + mb * mb + 0.01**2) * (va + vb + 0.03**2)
+        )
+        score[i : i + rows] = block[5:-5, 5:-5]
+    if valid is not None:
+        interior = cv2.erode(valid.astype(np.uint8), np.ones((11, 11), np.uint8)) > 0
+        score = score[interior[5:-5, 5:-5]]
     return {
         "psnr_db": psnr,
-        "ssim": float(score[interior].mean()) if interior.any() else None,
-        "pixels": int(valid.sum()),
-        "ssim_pixels": int(interior.sum()),
+        "ssim": float(score.mean()) if score.size else None,
+        "pixels": error.size // 3,
+        "ssim_pixels": score.size // 3,
         "exact_match": mse == 0,
     }
 
 
 def boundary_error(reference: np.ndarray, rendered: np.ndarray) -> float | None:
-    """Symmetric visible-mask boundary distance in pixels, without alignment."""
     if reference.shape != rendered.shape or reference.ndim != 2:
         raise ValueError("boundary masks need matching two-dimensional pixels")
     if not reference.any() or not rendered.any():
@@ -89,7 +74,6 @@ def boundary_error(reference: np.ndarray, rendered: np.ndarray) -> float | None:
 
 
 def region_perceptual(reference, rendered, support, perceptual):
-    """Use one source-derived pixel box; small objects must not vanish in room-size pooling."""
     y, x = np.where(support)
     if not len(x):
         return None
@@ -261,23 +245,14 @@ def score_rollout(
     if diagnostic and not keyframes_path.is_file():
         raise ValueError("diagnostic scoring needs explicitly recorded keyframes")
     keyframes = np.load(keyframes_path, allow_pickle=False) if diagnostic else None
-    references = {}
-    if ref is not None:
-        for i, name in enumerate(ref["names"]):
-            _, identity, camera, index = str(name).split("/")
-            if identity == evidence.episode:
-                references[(camera, int(index))] = i
-    arrays, views = {}, {}
-    complete = not diagnostic
-    for stream in evidence.streams:
-        if stream.kind != "rgb" or stream.name not in selected:
-            continue
+    references = sample_index(ref["names"], evidence.episode) if ref is not None else {}
+
+    def score_view(stream):
+        arrays = {}
         name = stream.name
         path = rollout / f"{name}.mp4"
         if keyframes is None and not path.is_file():
-            views[name] = {"status": "missing_render"}
-            complete = False
-            continue
+            return name, {"status": "missing_render"}, arrays
         captured = trace[f"capture_{name}_s"]
         # Integer epoch subtraction avoids losing sub-millisecond timestamp precision.
         reference_s = camera_times(evidence, name, origin)
@@ -336,7 +311,6 @@ def score_rollout(
             series.append([result["ssim"], result["psnr_db"]])
             perceptual_series.append(perceptual(image, render) if perceptual else None)
             residual = (image.astype(np.float32) - render.astype(np.float32)) / 255
-            # Adjacent original frames only; sparse diagnostics cannot invent motion rates.
             if previous_index is not None and index == previous_index + 1:
                 temporal.append(float(np.mean(np.abs(residual - previous_residual))))
             previous_residual, previous_index = residual, index
@@ -347,7 +321,6 @@ def score_rollout(
                 j = list(ref["prompts"]).index(prompt)
                 predicted = ref[f"m_{ref_index}_{j}"]
                 if len(predicted) == 0:
-                    # An empty prediction is not evidence of an absent object.
                     continue
                 region = predicted.any(0).squeeze()
                 metric = image_metrics(image, render, region)
@@ -362,9 +335,6 @@ def score_rollout(
                         intersection = mask_iou(region, silhouette)
                         boundary = boundary_error(region, silhouette)
                     elif (region_roles or {}).get(prompt) == "foreground":
-                        # A declared physical foreground class absent from the native
-                        # scene has no silhouette overlap. A radiance-only background
-                        # has no independently comparable semantic geometry.
                         intersection = 0.0
                 perceptual_region = None
                 if perceptual:
@@ -444,7 +414,22 @@ def score_rollout(
                     else None
                 )
             view["role_regions"][role] = grouped
-        views[name] = view
+        return name, view, arrays
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    from demo2eval.runtime.jobs import available_ram_gib
+
+    streams = [s for s in evidence.streams if s.kind == "rgb" and s.name in selected]
+    arrays, views = {}, {}
+    workers = (
+        1 if perceptual or diagnostic or (available_ram_gib() or 0) < 8 else min(3, len(streams))
+    )
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for name, view, values in pool.map(score_view, streams):
+            views[name] = view
+            arrays.update(values)
+    complete = not diagnostic and all(v.get("status") != "missing_render" for v in views.values())
     native_path = rollout / "replay.yaml"
     native = yaml.safe_load(native_path.read_text()) if native_path.is_file() else {}
     conditions = {
@@ -534,6 +519,7 @@ def main():
     parser.add_argument("--region-roles", default="{}")
     parser.add_argument("--diagnostic", action="store_true")
     args = parser.parse_args()
+    cv2.setNumThreads(1)  # The worker already parallelizes independent camera streams.
     perceptual = None
     if bool(args.alexnet) != bool(args.lpips_linear):
         parser.error("provide both LPIPS weight files")

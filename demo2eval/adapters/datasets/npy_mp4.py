@@ -16,62 +16,10 @@ from demo2eval.domain.time import (
 class NpyMp4Adapter:
     name = "npy-mp4-v1"
 
-    def stage_views(self, source: Path, destination: Path, cameras: tuple[str, ...]) -> dict:
-        """Copy a source-preserving view projection; never link writable files to raw data."""
-        import shutil
-
-        metadata = json.loads((source / "metadata.json").read_text())
-        names = {c["name"] for c in metadata["cameras"]}
-        if not cameras or len(set(cameras)) != len(cameras) or not set(cameras) <= names:
-            raise ValueError("select distinct source camera identities")
-        if destination.exists() or destination.name != source.name:
-            raise ValueError("use a fresh directory retaining the original episode identity")
-        metadata["cameras"] = [c for c in metadata["cameras"] if c["name"] in cameras]
-        camera_files = {
-            f"{name}{suffix}" for name in names for suffix in ("-images-rgb.mp4", "-timestamp.npy")
-        }
-        selected = {
-            f"{name}{suffix}"
-            for name in cameras
-            for suffix in ("-images-rgb.mp4", "-timestamp.npy")
-        }
-        robot_prefixes = tuple(
-            prefix + arm + "-"
-            for arm in metadata["arm_names"]
-            for prefix in ("", "action-", "controller-", "sent-")
-        )
-        files = [
-            p
-            for p in source.iterdir()
-            if p.name in selected
-            or (
-                p.is_file()
-                and p.suffix == ".npy"
-                and p.name not in camera_files
-                and p.name.startswith(robot_prefixes)
-            )
-        ]
-        if not selected <= {p.name for p in files}:
-            raise ValueError("selected camera is missing RGB or its source clock")
-        destination.mkdir(parents=True)
-        for path in files:
-            shutil.copyfile(path, destination / path.name)
-        (destination / "metadata.json").write_text(json.dumps(metadata, indent=2))
-        bundle = self.read(destination)
-        return {
-            "episode": bundle.episode,
-            "cameras": list(cameras),
-            "source": str(source.resolve()),
-            "destination": str(destination.resolve()),
-            "scope": "copied source-view projection; clocks/actions unchanged; "
-            "process access contract, not malicious-read isolation",
-        }
-
     def discover(self, root: Path) -> list[Path]:
         return sorted(p.parent for p in root.glob("*/*/metadata.json"))
 
     def select_episode(self, root: Path, identity: str) -> Path:
-        """Accept a dataset root or one explicit episode, and reject ambiguous identities."""
         if (root / "metadata.json").is_file() or (root / "trajectory.h5").is_file():
             candidates = [root] if root.name == identity else []
         else:
@@ -97,7 +45,6 @@ class NpyMp4Adapter:
             arr = np.load(root / f"{arm}-joint_pos.npy", mmap_mode="r", allow_pickle=False)
             if arr.ndim != 2 or arr.shape[1] != int(meta["num_arm_joints"]):
                 raise ValueError(f"joint shape contradicts metadata: {arm}")
-            # The recorder indexes joints; the robot adapter must validate these names.
             joints[arm] = tuple(f"joint{i + 1}" for i in range(arr.shape[1]))
             for prefix, filename, timefile, source in [
                 (

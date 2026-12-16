@@ -1,8 +1,5 @@
-"""Unlabelled delivery videos and explicitly labelled, host-only evidence reviews."""
-
 import json
 import math
-import subprocess
 from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
@@ -12,22 +9,22 @@ import yaml
 from PIL import Image
 
 from demo2eval.adapters.datasets import frames as recording_frames
-from demo2eval.adapters.datasets import read_bindings, read_episode
-from demo2eval.adapters.datasets.video import video_frames, video_info
+from demo2eval.adapters.datasets import presentation_rate, read_bindings, read_episode
+from demo2eval.adapters.datasets.video import VideoWriter, video_frames, video_info
 from demo2eval.domain.recording import HdfBindings
 from demo2eval.runtime.provenance import digest
 
 
 def _review_video_frames(path, chosen, expected):
-    wanted, selected, count = set(map(int, chosen)), {}, 0
-    with video_frames(path) as frames:
-        for index, pixels in enumerate(frames):
-            if index in wanted:
-                selected[index] = pixels
-            count += 1
-    if count != expected or set(selected) != wanted:
+    wanted = set(map(int, chosen))
+    if expected < 1 or any(i < 0 or i >= expected for i in wanted):
+        raise ValueError("review frame outside stored capture")
+    indices = sorted(wanted | {int(expected) - 1})
+    with video_frames(path, select=(*indices, int(expected))) as frames:
+        selected = list(frames)
+    if len(selected) != len(indices):
         raise ValueError("review video contradicts stored capture frame identities")
-    return selected
+    return {i: v for i, v in zip(indices, selected, strict=True) if i in wanted}
 
 
 def paired_review(
@@ -145,7 +142,6 @@ def paired_review(
                 else 0
             )
             source_times = camera_times(bundle, camera, origin) if trace is not None else None
-            # Keep later phases visible without shrinking every tile into one wide strip.
             for page, group in enumerate(np.array_split(chosen, (len(chosen) + 3) // 4)):
                 labels = (
                     ("SOURCE", "NATIVE")
@@ -288,7 +284,7 @@ def paired_review(
 def export_comparison(
     episode: Path,
     rollout: Path,
-    frames: Path,
+    frames: Path | None,
     output: Path,
     *,
     bindings: HdfBindings | None = None,
@@ -297,15 +293,11 @@ def export_comparison(
     diagnostic: bool = False,
     appearance: bool = False,
 ) -> dict:
-    """Export all source-frame identities as N columns × two rows, without overlays.
-
-    Columns preserve native pixels, letterboxing different heights. This explicit
-    frame-index comparison requires equal per-view counts. Asynchronous/ragged
-    recordings need a separately declared timing/layout recipe; never drop a view
-    or silently resample its clock to fit the grid.
-    """
+    """Export all source-frame identities as N columns × two rows, without overlays."""
     bundle = read_episode(episode, bindings=bindings)
-    if frames.resolve() != (rollout / "frames.npz").resolve() and not appearance:
+    if appearance and frames is None:
+        raise ValueError("appearance export requires a complete frame buffer")
+    if frames and frames.resolve() != (rollout / "frames.npz").resolve() and not appearance:
         raise ValueError(
             "external frame buffers require an explicit offline appearance declaration"
         )
@@ -339,103 +331,74 @@ def export_comparison(
         or (not diagnostic and report.get("task_outcome", {}).get("success") is not True)
     ):
         raise ValueError("comparison requires an audited complete rollout of this source episode")
-    with (
-        np.load(frames, allow_pickle=False) as data,
-        np.load(rollout / "replay.npz", allow_pickle=False) as trace,
-    ):
-        images = {name: data[f"rgb_{name}"] for name in views}
+    sizes = {s.name: s.resolution for s in bundle.sensors}
+    videos = {name: rollout / f"{name}.mp4" for name in views}
+    inputs = [frames] if frames else list(videos.values())
+    if any(p.resolve() == v.resolve() for p in destinations_paths for v in videos.values()):
+        raise ValueError("export must not overwrite a captured video")
+    with np.load(rollout / "replay.npz", allow_pickle=False) as trace:
         for name in views:
-            indices = data[f"indices_{name}"]
             if (
-                not np.array_equal(indices, np.arange(count))
-                or not np.array_equal(indices, trace[f"capture_{name}_indices"])
+                not np.array_equal(trace[f"capture_{name}_indices"], np.arange(count))
                 or len(trace[f"capture_{name}_s"]) != count
-                or images[name].shape
-                != (count, *next(s.resolution[::-1] for s in bundle.sensors if s.name == name), 3)
             ):
                 raise ValueError(
                     "comparison needs complete, matching native source-frame identities"
                 )
-    widths = [images[name].shape[2] for name in views]
-    row_height = max(images[name].shape[1] for name in views)
+    widths = [sizes[name][0] for name in views]
+    row_height = max(sizes[name][1] for name in views)
     width = sum(widths) + sum(widths) % 2
     height = 2 * row_height
-    fps = Fraction(str(count / report["duration_s"])).limit_denominator(1_000_000)
+    rates = {presentation_rate(bundle, name, report["duration_s"]) for name in views}
+    fps = Fraction(str(rates.pop() if len(rates) == 1 else count / report["duration_s"]))
+    fps = fps.limit_denominator(1_000_000)
     destinations = {"comparison": (output, height)}
     if simulation:
         destinations["simulation"] = (simulation, row_height + row_height % 2)
-    processes = {}
-    try:
+    with ExitStack() as stack:
+        writers = {}
         for name, (path, h) in destinations.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            processes[name] = subprocess.Popen(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-y",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "rgb24",
-                    "-s",
-                    f"{width}x{h}",
-                    "-r",
-                    str(fps),
-                    "-i",
-                    "pipe:0",
-                    "-an",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "fast",
-                    "-threads",
-                    "4",
-                    "-crf",
-                    "18",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-movflags",
-                    "+faststart",
-                    str(path),
-                ],
-                stdin=subprocess.PIPE,
-            )
-        with ExitStack() as stack:
-            sources = {name: stack.enter_context(recording_frames(bundle, name)) for name in views}
-            for index in range(count):
-                top = Image.new("RGB", (width, row_height))
-                bottom = Image.new("RGB", (width, row_height))
-                x = 0
-                for name, w in zip(views, widths, strict=True):
-                    reference = next(sources[name])
-                    if reference.shape != images[name][index].shape:
-                        raise ValueError("source and simulation pixel dimensions differ")
-                    offset = (x, (row_height - reference.shape[0]) // 2)
-                    top.paste(Image.fromarray(reference), offset)
-                    bottom.paste(Image.fromarray(images[name][index]), offset)
-                    x += w
-                combined = Image.new("RGB", (width, height))
-                combined.paste(top, (0, 0))
-                combined.paste(bottom, (0, row_height))
-                processes["comparison"].stdin.write(combined.tobytes())
-                if simulation:
-                    plain = Image.new("RGB", (width, destinations["simulation"][1]))
-                    plain.paste(bottom, (0, 0))
-                    processes["simulation"].stdin.write(plain.tobytes())
-                if index in {0, count // 2, count - 1}:
-                    combined.save(output.with_name(output.stem + f"-{index:06d}.jpg"), quality=92)
-            if any(next(source, None) is not None for source in sources.values()):
-                raise ValueError("source images exceed their declared sample count")
-        for process in processes.values():
-            process.stdin.close()
-            if process.wait(timeout=60) != 0:
-                raise RuntimeError("comparison video encoding failed")
-    finally:
-        for process in processes.values():
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=10)
+            writers[name] = VideoWriter(path, (width, h), fps, comparison=True)
+            stack.callback(writers[name].close)
+        sources = {name: stack.enter_context(recording_frames(bundle, name)) for name in views}
+        if frames:
+            data = stack.enter_context(np.load(frames, allow_pickle=False))
+            if not all(np.array_equal(data[f"indices_{k}"], np.arange(count)) for k in views):
+                raise ValueError(
+                    "comparison needs complete, matching native source-frame identities"
+                )
+            images = {k: iter(data[f"rgb_{k}"]) for k in views}
+        else:
+            images = {k: stack.enter_context(video_frames(v)) for k, v in videos.items()}
+        canvas = np.zeros((height + row_height % 2, width, 3), dtype=np.uint8)
+        for index in range(count):
+            x = 0
+            for name, w in zip(views, widths, strict=True):
+                reference = next(sources[name], None)
+                simulated = next(images[name], None)
+                if reference is None or simulated is None:
+                    raise ValueError("missing source or native video frames")
+                if reference.shape != simulated.shape or reference.shape != (
+                    *sizes[name][::-1],
+                    3,
+                ):
+                    raise ValueError("source and simulation pixel dimensions differ")
+                y = (row_height - len(reference)) // 2
+                for image in (reference, simulated):
+                    if image.dtype != np.uint8:
+                        raise ValueError("expected uint8 RGB pixels")
+                    canvas[y : y + len(image), x : x + w] = image
+                    y += row_height
+                x += w
+            writers["comparison"].write(canvas[:height])
+            if simulation:
+                writers["simulation"].write(canvas[row_height:])
+            if index in {0, count // 2, count - 1}:
+                Image.fromarray(canvas[:height]).save(
+                    output.with_name(output.stem + f"-{index:06d}.jpg"), quality=92
+                )
+        if any(next(it, None) is not None for it in (*sources.values(), *images.values())):
+            raise ValueError("source or native images exceed their declared sample count")
     result = {
         "episode": bundle.episode,
         "layout": {"columns": len(views), "rows": 2},
@@ -445,10 +408,12 @@ def export_comparison(
         "physical_duration_s": report["duration_s"],
         "text_overlay": False,
         "task_success": report["task_outcome"]["success"],
-        "timing": "frame-index comparison paced to full physical duration; source clocks "
-        "and precise native capture times remain in recording metadata and replay.npz",
+        "timing": "Frame-index comparison at the common source presentation rate where available. "
+        "Recording clocks and replay.npz specify the source and native capture times.",
         "policy_observation_certified": False,
-        "frames_kind": "offline appearance" if appearance else "native camera RGB",
+        "frames_kind": "offline appearance"
+        if appearance
+        else ("native camera RGB" if frames else "decoded native MP4"),
         "adapter_bindings": (
             read_bindings(episode, bindings) if isinstance(bindings, Path) else bindings
         ).model_dump(mode="json")
@@ -459,7 +424,7 @@ def export_comparison(
         },
         "sources": {
             str(p): digest(p)
-            for p in (*bundle.input_files, frames, rollout / "replay.yaml", rollout / "replay.npz")
+            for p in (*bundle.input_files, *inputs, rollout / "replay.yaml", rollout / "replay.npz")
         },
         "videos": {
             name: {"path": str(path), "sha256": digest(path), "info": video_info(path)}
