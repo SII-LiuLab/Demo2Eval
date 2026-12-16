@@ -12,6 +12,12 @@ from demo2eval.reconstruction.calibration import (
     transfer_local_pose,
 )
 from demo2eval.refinement.memory import history, observation
+from demo2eval.refinement.tools.contact_fit import (
+    _sampled_face_margin,
+    contact_window_readback,
+    slice_clearances,
+)
+from examples.offline import example_scene
 
 
 def test_recording_sidecar_does_not_erase_a_start_recorded_at_another_path(tmp_path):
@@ -174,6 +180,72 @@ def test_planar_fit_and_base_relative_observation():
         fit_planar_pose(xy * 0, pixels, camera, k, pos[2])
 
 
+def test_native_sections_distinguish_the_opening_from_cooked_solids():
+    spans = [((-3, -1), (-3, 3)), ((1, 3), (-3, 3)), ((-1, 1), (1, 3)), ((-1, 1), (-3, -1))]
+    pieces = [np.array(list(product(x, y, (-1, 1))), dtype=float) for x, y in spans]
+    probes = [(0, 0), (2, 0)]
+    assert slice_clearances(pieces, probes, [0, 2]) == [[1, -1], [None, None]]
+    solid = np.array(list(product((-0.5, 0.5), repeat=3)))
+    assert slice_clearances([*pieces, solid], probes, [0])[0][0] == -0.5
+    face = np.array(list(product(np.arange(-4, 5, 2) / 1000, repeat=2)))
+    face = np.c_[face, np.zeros(len(face))]
+    normals = np.tile([0, 0, 1], (len(face), 1))
+    assert _sampled_face_margin(face, normals, [0, 0, 0], 12)[:2] == pytest.approx((4, 2))
+    outside = _sampled_face_margin(face, normals, [0.005, 0, 0], 12)
+    assert outside[:2] == pytest.approx((-1, 2))
+    assert np.allclose(outside[2], [1, 0, 0])
+
+
+def test_window_readback_distinguishes_overlapping_and_separate_link_load():
+    partners = ["tool/first", "tool/second"]
+    impulse = [
+        [0.004, 0, 0, 0, 0, 0, 0.0002, 0, 0, 0],
+        [0.004, 0, 0, 0, 0, 0, -0.0001, 0, 0, 0],
+        [0.004, 0, 1, 0, 0, 0, -0.0002, 0, 0, 0],
+        [0.008, 0, 0, 0, 0, 0, 0.0002, 0, 0, 0],
+        [0.012, 0, 1, 0, 0, 0, -0.0002, 0, 0, 0],
+    ]
+    measurement = contact_window_readback(
+        example_scene(),
+        {"time_s": np.array([0.004, 0.008, 0.012]), "link_names": np.array(partners)},
+        {
+            "subjects": np.array(["lower"]),
+            "filters": np.array(partners),
+            "normal_impulses": np.array(impulse),
+            "friction_impulses": np.empty((0, 9)),
+        },
+        {"subject": "lower", "start_s": 0.004, "end_s": 0.012, "partners": partners},
+    )
+    assert measurement["paired_link_normal_load"]["rows"] == [[*partners, 2, 2, 1, 1]]
+
+
+@pytest.mark.parametrize("use_closest", [False, True])
+def test_local_load_ray_reports_the_requested_body_instead_of_nearest_actor(use_closest):
+    from demo2eval.refinement.tools.pad_probe import _load_rays
+
+    class Query:
+        def raycast_all(self, _, direction, distance, record):
+            assert direction == (0, 0, -1) and distance == 0.04
+            if not use_closest:
+                record({"rigidBody": "/other", "distance": 0.01, "normal": (0, 0, 1)})
+                record(pad)
+
+        def raycast_closest(self, *_):
+            assert use_closest
+            return pad
+
+    pad = {"hit": True, "rigidBody": "/pad", "distance": 0.019, "normal": (0, 0, 1)}
+    result = _load_rays(
+        Query(),
+        "/pad",
+        np.array([0, 0, 0, 0, 0, 0, 1]),
+        1,
+        [{"point_local_m": [0, 0, 0], "normal_local": [0, 0, 1]}],
+    )
+    assert result["matched_points"] == 1
+    assert result["contact_rays"][0]["signed_surface_offset_mm"] == 1.0
+
+
 def test_camera_refit_ignores_check_pixels():
     from types import SimpleNamespace
 
@@ -213,3 +285,18 @@ def test_camera_refit_ignores_check_pixels():
     assert candidate == _refit(camera, rig, [*fit, check])
     uv, _ = project(points, candidate.pose, candidate.intrinsics)
     assert np.linalg.norm(uv - pixels, axis=1).mean() < 1
+
+
+def test_collision_inventory_reaches_the_next_turn_without_native_paths():
+    from demo2eval.refinement.tools.readback import _summary
+
+    body = {
+        "declared_active_colliders": ["a", "b"],
+        "unexpected_active_colliders": [],
+        "valid": True,
+        "contact_materials": {"native_path": "x" * 5000},
+    }
+    item = dict(status="measured", facts={"asset_boundaries": {"assets": {"/World/tool": body}}})
+    result = _summary(item)
+    assert result["status"] == "measured"
+    assert result["facts"]["assets"] == {"tool": {"active": 2, "unexpected": 0, "valid": True}}

@@ -1,0 +1,18 @@
+# Copy to your case. Adjust target names, dimensions and resource paths.
+blender: ${blender}
+actions:
+- id: reset-from-silhouettes
+  operation: mask-fit
+  target: bowl
+  members: [bowl_blue, bowl_green, bowl_pink]
+  camera: cam_head
+  reference: ${project}/workbench/example/masks.npz
+  yaw_deg: 0
+  aim: Correct frame-zero position on the measured support and recheck a displaced view.
+  auto: true
+- id: rounded-lip
+  operation: blender-form
+  target: blue_bowl
+  reference: ${project}/workbench/example/vessel.json
+  aim: Check the visible inner lip against the collision envelope.
+  auto: false

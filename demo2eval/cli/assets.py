@@ -1,5 +1,3 @@
-"""Small foreground asset CLI, shared by direct users and fixed host workers."""
-
 from __future__ import annotations
 
 import json
@@ -65,7 +63,7 @@ def add_parser(sub):
 def dispatch(args):
     if args.asset_operation == "background-import":
         from demo2eval.domain.contracts import SceneSpec, read_contract, write_contract
-        from demo2eval.refinement.tools import bind_background
+        from demo2eval.refinement.tools.fields import bind_background
 
         scene = bind_background(read_contract(args.scene, SceneSpec), args.artifact)
         write_contract(args.output, scene)

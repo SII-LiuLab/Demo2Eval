@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
-from demo2eval.domain.contracts import Contract
+from demo2eval.domain.contracts import Contract, Finite
 from demo2eval.refinement.config import Agents
 from demo2eval.runtime.layout import atomic_json
 from demo2eval.runtime.process import isolated_environment, spawn_process, terminate_process
@@ -42,6 +42,26 @@ class ReconstructionPlan(Contract):
     steps: tuple[ReconstructionStep, ...] = Field(min_length=1, max_length=3)
     check: str = Field(min_length=1, max_length=1100)
     if_rejected: str = Field(min_length=1, max_length=800)
+
+
+class ContactWindow(Contract):
+    subject: str = Field(min_length=1)
+    start_s: Finite = Field(ge=0)
+    end_s: Finite = Field(gt=0)
+    partners: tuple[str, ...] = ()
+    palm_link: str | None = None
+    opening_threshold: Finite | None = Field(default=None, ge=0, le=1)
+    reference_axis_local: tuple[Finite, ...] | None = Field(
+        default=None, min_length=3, max_length=3
+    )
+
+    @model_validator(mode="after")
+    def chronological(self):
+        if self.end_s <= self.start_s or len(set(self.partners)) != len(self.partners):
+            raise ValueError("contact window needs increasing times and distinct partners")
+        if self.reference_axis_local == (0, 0, 0):
+            raise ValueError("contact reference axis must have nonzero length")
+        return self
 
 
 class ImageCrop(Contract):
@@ -300,3 +320,7 @@ def run_agent(
             if event.get("type") == "error":
                 receipt["cli_error"] = str(event.get("message"))[:1000]
         atomic_json(receipt_path, receipt)
+
+
+def _packet_text(packet):
+    return json.dumps(packet, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"

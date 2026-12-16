@@ -1,5 +1,3 @@
-"""Fit visible box edges in a fixed metric camera rig, with separate view checks."""
-
 from pathlib import Path
 from typing import Literal
 
@@ -8,7 +6,12 @@ from pydantic import Field
 from scipy.spatial.transform import Rotation
 
 from demo2eval.domain.contracts import Contract, Finite, Pose, read_contract
-from demo2eval.reconstruction.calibration import project, ray_plane
+from demo2eval.reconstruction.calibration import (
+    fit_planar_pose,
+    project,
+    ray_plane,
+    transfer_local_pose,
+)
 from demo2eval.refinement.agent import Edit, Proposal
 from demo2eval.refinement.candidate import apply_edits
 from demo2eval.runtime.artifacts import referenced_files
@@ -31,6 +34,163 @@ class SupportEvidence(Contract):
     fit: tuple[Corner, ...] = Field(min_length=3, max_length=48)
     check: tuple[Corner, ...] = Field(min_length=2, max_length=48)
     tolerance_px: Finite = Field(gt=0)
+
+
+Pixel = tuple[Finite, Finite]
+
+
+class PlaneView(Contract):
+    camera: str
+    frame: int = Field(ge=0)
+    marks: tuple[tuple[Pixel, Pixel], ...] = Field(min_length=3, max_length=32)
+
+
+class PlanarEvidence(Contract):
+    episode: str
+    world_frame: str
+    instance: str
+    height_m: Finite
+    scale_basis: str = Field(min_length=1, max_length=500)
+    fit: PlaneView
+    check: tuple[PlaneView, ...] = Field(min_length=1, max_length=8)
+    diagnose_camera: bool = False
+
+
+def capture_pose(trace, camera, frame):
+    slots = np.flatnonzero(trace[f"capture_{camera}_indices"] == frame)
+    if len(slots) != 1:
+        raise ValueError("source observation lacks an exact native capture pose")
+    row = trace[f"capture_pose_{camera}_m_xyzw"][slots[0]]
+    return Pose(position_m=row[:3], quaternion_xyzw=row[3:])
+
+
+def rectified(sensor, pixels):
+    import cv2
+
+    fx, fy, cx, cy = sensor.intrinsics
+    matrix = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+    if any(sensor.distortion):
+        pixels = cv2.undistortPoints(pixels, matrix, np.asarray(sensor.distortion), P=matrix)[:, 0]
+    return pixels, matrix
+
+
+def _camera_plane_readback(world, pixels, pose, intrinsics):
+    import cv2
+
+    if len(pixels) < 4:
+        return {"status": "unavailable", "reason": "camera pose needs at least four plane marks"}
+    fx, fy, cx, cy = intrinsics
+    k = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+    try:
+        ok, rvec, tvec = cv2.solvePnP(
+            np.ascontiguousarray(world), np.ascontiguousarray(pixels), k, np.zeros(5)
+        )
+    except cv2.error:
+        ok = False
+    if not ok:
+        return {"status": "unavailable", "reason": "marks could not identify a camera projection"}
+    rotation = Rotation.from_rotvec(rvec.ravel()).inv()
+    fitted = Pose(position_m=-rotation.apply(tvec.ravel()), quaternion_xyzw=rotation.as_quat())
+    projected, visible = project(world, fitted, intrinsics)
+    if not visible.all():
+        return {"status": "unavailable", "reason": "fitted plane lies behind the camera"}
+    delta = rotation * Rotation.from_quat(pose.quaternion_xyzw).inv()
+    return {
+        "scope": "Single-view pose conditioned on the fitted metric plane and declared lens. "
+        "These marks estimate this camera pose; check a displaced view before adopting a mount.",
+        "world_camera": fitted.model_dump(mode="json"),
+        "fit_rms_px": float(np.sqrt(np.mean(np.sum((projected - pixels) ** 2, axis=1)))),
+        "camera_shift_m": (np.asarray(fitted.position_m) - pose.position_m).tolist(),
+        "rotation_difference_deg": float(np.rad2deg(delta.magnitude())),
+    }
+
+
+def measure_planar_pose(case, scene, evidence_path, trace_path, instance_name):
+    """Fit a source-image plane with the saved station model and check separate views."""
+    import hashlib
+
+    from demo2eval.adapters.datasets import frame, read_episode
+
+    evidence = read_contract(evidence_path, PlanarEvidence)
+    if (evidence.episode, evidence.world_frame, evidence.instance) != (
+        scene.case,
+        scene.world_frame,
+        instance_name,
+    ):
+        raise ValueError("landmarks must name this episode, metric frame and instance")
+    instance = next((i for i in scene.instances if i.name == instance_name), None)
+    if instance is None:
+        raise ValueError("planar evidence names an unknown instance")
+    baseline = instance.pose
+    rotation = Rotation.from_quat(baseline.quaternion_xyzw)
+    if not np.allclose(rotation.apply([0, 0, 1]), [0, 0, 1]):
+        raise ValueError("planar pose fitting needs a horizontal reference plane")
+    height = evidence.height_m
+    original = baseline.model_copy(update={"position_m": (*baseline.position_m[:2], height)})
+    sensors = {s.name: s for s in scene.sensors}
+    bundle = read_episode(case.recording, bindings=case.bindings)
+    seen = set()
+    readings = []
+    with np.load(trace_path, allow_pickle=False) as trace:
+        if (str(trace["capture_pose_frame"]), str(trace["capture_pose_axes"])) != (
+            scene.world_frame,
+            "opencv_right_down_forward",
+        ):
+            raise ValueError("planar evidence needs registered native camera poses")
+        for view in (evidence.fit, *evidence.check):
+            key = view.camera, view.frame
+            sensor = sensors.get(view.camera)
+            if key in seen or sensor is None or sensor.intrinsics is None:
+                raise ValueError("use distinct camera frames with declared intrinsics")
+            seen.add(key)
+            source = frame(bundle, *key)
+            local, pixels = np.asarray(view.marks).transpose(1, 0, 2)
+            if not ((pixels >= 0) & (pixels < source.shape[:2][::-1])).all():
+                raise ValueError("landmark pixels lie outside the source frame")
+            pose = capture_pose(trace, *key)
+            pixels, _ = rectified(sensor, pixels)
+            if not readings:
+                fitted = fit_planar_pose(local, pixels, pose, sensor.intrinsics, height)
+                fit_origin = np.asarray(pose.position_m)
+            errors = []
+            for plane in (original, fitted):
+                world = (
+                    Rotation.from_quat(plane.quaternion_xyzw).apply(
+                        np.c_[local, np.zeros(len(local))]
+                    )
+                    + plane.position_m
+                )
+                predicted, visible = project(world, pose, sensor.intrinsics)
+                errors.append(
+                    float(np.sqrt(np.mean(np.sum((predicted - pixels) ** 2, axis=1))))
+                    if visible.all()
+                    else None
+                )
+            readings.append(
+                dict(
+                    camera=key[0],
+                    frame=key[1],
+                    camera_shift_m=float(np.linalg.norm(np.asarray(pose.position_m) - fit_origin)),
+                    baseline_px=errors[0],
+                    fitted_px=errors[1],
+                    source_rgb_sha256=hashlib.sha256(source.tobytes()).hexdigest(),
+                )
+            )
+            if evidence.diagnose_camera and len(readings) > 1:
+                readings[-1]["camera_plane_fit"] = _camera_plane_readback(
+                    world, pixels, pose, sensor.intrinsics
+                )
+    instance_pose = transfer_local_pose(baseline, original, fitted)
+    return {
+        "scope": "Conditional pose at the declared height and scale. Compare held views before "
+        "using it. The replay clock and calibrated camera pose are assumed.",
+        "scale_basis": evidence.scale_basis,
+        "evidence_sha256": digest(evidence_path),
+        "trace_sha256": digest(trace_path),
+        "conditional_instance_pose": instance_pose.model_dump(mode="json"),
+        "fit": readings[0],
+        "held_views": readings[1:],
+    }
 
 
 def fit_support(scene, asset, instance, evidence_path: Path, trace_path: Path):
@@ -63,14 +223,7 @@ def fit_support(scene, asset, instance, evidence_path: Path, trace_path: Path):
             sensor = sensors[camera]
             if sensor.intrinsics is None or sensor.resolution is None or any(sensor.distortion):
                 raise ValueError("support fitting needs a calibrated undistorted camera")
-            slots = np.flatnonzero(trace[f"capture_{camera}_indices"] == frame)
-            if len(slots) != 1:
-                raise ValueError("source observation lacks an exact native capture pose")
-            row = trace[f"capture_pose_{camera}_m_xyzw"][slots[0]]
-            cameras[camera, frame] = (
-                Pose(position_m=row[:3], quaternion_xyzw=row[3:]),
-                sensor.intrinsics,
-            )
+            cameras[camera, frame] = capture_pose(trace, camera, frame), sensor.intrinsics
     fit_keys = {(p.camera, p.frame) for p in evidence.fit}
     check_keys = {(p.camera, p.frame) for p in evidence.check}
     fit_origins = np.array([cameras[key][0].position_m for key in fit_keys])
@@ -215,17 +368,20 @@ def fit_wrist_edges(scene, asset, instance, camera, bundle, trace_path: Path):
     indexes = np.unique(np.rint(np.linspace(0.04, 0.93, 17) * (len(sample_ids) - 1)).astype(int))
     held_slots = {3, 7, 11, 15}
     samples = []
+
+    def line_segments(image):
+        lines = cv2.HoughLinesP(
+            cv2.Canny(image, 40, 100), 1, np.pi / 180, 36, minLineLength=68, maxLineGap=13
+        )
+        return () if lines is None else lines[:, 0]
+
     for j, i in enumerate(indexes):
         pose = Pose(position_m=camera_poses[i, :3], quaternion_xyzw=camera_poses[i, 3:])
         source = frame(bundle, camera.name, int(sample_ids[i]))
         r, g, b = source.astype(np.int16).transpose(2, 0, 1)
         segmented = np.uint8((r - b > 17) & (g - b > 4) & (r > 78)) * 255
         wood = cv2.morphologyEx(segmented, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-        spans = cv2.HoughLinesP(
-            cv2.Canny(wood, 40, 100), 1, np.pi / 180, 36, minLineLength=68, maxLineGap=13
-        )
-        if spans is None:
-            continue
+        channels = [line_segments(wood), line_segments(cv2.cvtColor(source, cv2.COLOR_RGB2GRAY))]
         uv, front = project(corners, pose, camera.intrinsics)
         link = Rotation.from_quat(pose.quaternion_xyzw) * mount.inv()
         for pair in pairs:
@@ -238,25 +394,28 @@ def fit_wrist_edges(scene, asset, instance, camera, bundle, trace_path: Path):
                 continue
             direction = np.subtract(b, a) / length
             normal = direction[::-1] * [-1, 1]
-            fits = []
-            for line in spans[:, 0]:
-                p = line.reshape(2, 2).astype(float)
-                d = p[1] - p[0]
-                span = np.linalg.norm(d)
-                interval = (p - a) @ direction
-                dev = np.mean(np.abs((p - a) @ normal))
-                if (
-                    abs((d / span) @ direction) > 0.966
-                    and dev < 50
-                    and interval.max() > 35
-                    and interval.min() < length - 35
-                ):
-                    fits.append((dev - 0.044 * span, p))
-            if fits:
+            for spans in channels:
+                fits = []
+                for line in spans:
+                    p = line.reshape(2, 2).astype(float)
+                    d = p[1] - p[0]
+                    span = np.linalg.norm(d)
+                    interval = (p - a) @ direction
+                    dev = np.mean(np.abs((p - a) @ normal))
+                    if (
+                        abs((d / span) @ direction) > 0.966
+                        and dev < 50
+                        and interval.max() > 35
+                        and interval.min() < length - 35
+                    ):
+                        fits.append((dev - 0.044 * span, p))
+                if not fits:
+                    continue
                 _, actual = min(fits, key=lambda x: x[0])
                 samples.append(
                     (j in held_slots, int(sample_ids[i]), pose.position_m, link, pair, actual)
                 )
+                break
     fit = [s for s in samples if not s[0]]
     check = [s for s in samples if s[0]]
     report = {

@@ -86,7 +86,8 @@ def test_background_preparation_carries_depth_diagnostics_into_replay(tmp_path, 
     from PIL import Image
 
     from demo2eval.refinement import background
-    from demo2eval.refinement.tools import Action, Toolbox, execute
+    from demo2eval.refinement.tools import Action, Toolbox
+    from demo2eval.refinement.tools.worker import execute
     from demo2eval.rendering.gaussian.field import GaussianCloud
 
     scene = example_scene()
@@ -316,7 +317,7 @@ def test_current_tool_trial_is_unavailable_to_the_reviewer(tmp_path):
     profile.write_text(
         "actions:\n"
         "- {id: wood, operation: imagegen-surface, target: table}\n"
-        "- {id: shell, operation: pet-optics, target: bottle}\n"
+        "- {id: shell, operation: blender-form, target: bottle}\n"
     )
     case = case_at(tmp_path, tool_profile=profile)
     current = {"tool_attempts": [{"id": "wood", "status": "completed"}]}
@@ -330,7 +331,7 @@ def test_support_fit_needs_a_displaced_check_view(tmp_path):
     import numpy as np
 
     from demo2eval.reconstruction.calibration import look_at, project
-    from demo2eval.refinement.station import Corner, SupportEvidence, fit_support
+    from demo2eval.refinement.tools.station import Corner, SupportEvidence, fit_support
 
     data = example_scene().model_dump(mode="json")
     source = {"kind": "estimated", "source": "bounded fixture"}
@@ -596,7 +597,7 @@ def test_reconstruction_plan_passes_the_combined_draft_to_the_owner(
     tools = tmp_path / "tools.yaml"
     tools.write_text(
         "actions:\n- {id: surface, operation: surface, target: block}\n"
-        "- {id: finish, operation: pet, target: block}\n"
+        "- {id: finish, operation: fitted-visual, target: block}\n"
     )
     case = case_at(tmp_path, tool_profile=tools)
     row = {

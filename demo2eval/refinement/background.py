@@ -1,5 +1,3 @@
-"""Prepare local Gaussian fields and collect camera diagnostics in one metric frame."""
-
 import json
 from contextlib import closing, nullcontext
 from pathlib import Path
@@ -10,12 +8,17 @@ from PIL import Image
 from pydantic import Field
 from scipy.spatial.transform import Rotation, Slerp
 
-from demo2eval.adapters.models.flashworld import SOURCE_COMMIT, decode_scene, query_cameras
+from demo2eval.adapters.models.flashworld import (
+    SOURCE_COMMIT,
+    decode_scene,
+    query_cameras,
+    read_profile,
+)
 from demo2eval.domain.contracts import Contract, Pose, SceneSpec
 from demo2eval.rendering.gaussian.field import GaussianCloud
 from demo2eval.rendering.gaussian.partition import partition_cloud, workspace_from_scene
 from demo2eval.rendering.gaussian.raster_sensor import RasterSensor, read_recipe
-from demo2eval.runtime.config import REFERENCE_SOURCES, resolve_document
+from demo2eval.runtime.config import resolve_document
 from demo2eval.runtime.jobs import JobSpec, Runner
 from demo2eval.runtime.layout import atomic_json
 from demo2eval.runtime.provenance import digest
@@ -47,7 +50,6 @@ class BackgroundPacket(Contract):
     episode: str
     world_frame: str
     conditioning_rgb: Path | None = None
-    # First pose belongs to conditioning_rgb. Later poses set the query baseline in metres.
     trajectory: tuple[Camera, ...] = Field(default=(), max_length=8)
     audit_views: tuple[AuditView, ...] = Field(default=(), max_length=8)
     fit_views: tuple[AuditView, ...] = Field(default=(), max_length=8)
@@ -59,47 +61,8 @@ class BackgroundPacket(Contract):
     seed: int = Field(default=123, ge=0, lt=2**32)
 
 
-class FlashWorldProfile(Contract):
-    executable: Path
-    source: Path
-    checkpoint: Path
-    checkpoint_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    hf_home: Path
-    wan_revision: str = Field(
-        default=REFERENCE_SOURCES["wan"]["revision"], pattern=r"^[0-9a-f]{40}$"
-    )
-    cuda_toolkit: Path
-    renderer_cache: Path
-    libraries: tuple[Path, ...] = ()
-    worker: Path | None = None
-    timeout_s: float = Field(default=900, ge=30, le=3600)
-    memory_gib: float = Field(default=48, gt=0)
-    gpu_memory_gib: float = Field(default=28, gt=0)
-    offload_vae: bool = False
-
-
-def read_profile(path: Path) -> FlashWorldProfile:
-    data, _ = resolve_document(path)
-    profile = FlashWorldProfile.model_validate(data)
-    files = (
-        profile.executable,
-        profile.source / "app.py",
-        profile.checkpoint,
-        *((profile.worker,) if profile.worker else ()),
-    )
-    directories = (profile.hf_home, profile.cuda_toolkit, *profile.libraries)
-    if not all(p.is_absolute() and p.is_file() for p in files):
-        raise ValueError("FlashWorld needs absolute existing Python, source, checkpoint and worker")
-    if not all(p.is_absolute() and p.is_dir() for p in directories):
-        raise ValueError("FlashWorld needs an existing local HF cache, toolkit and libraries")
-    if not profile.renderer_cache.is_absolute():
-        raise ValueError("FlashWorld renderer cache must be an absolute writable local path")
-    return profile
-
-
 def _read_packet(path: Path) -> BackgroundPacket:
     data, _ = resolve_document(path)
-    # Older local packets keep their byte identity for generation receipts.
     data.pop("min_depth_coverage", None)
     data.pop("max_median_relative_error", None)
     return BackgroundPacket.model_validate(data)
@@ -196,7 +159,6 @@ def fuse_depth(scene: SceneSpec, packet_path: Path, output: Path) -> dict:
             offset = target[v, u] - q[match, 2]
             tolerance = np.maximum(0.025, q[match, 2] * 0.05)
             agree[match] |= visible & (np.abs(offset) <= tolerance)
-            # A point in front of another measured surface creates an occluding floater.
             conflict[match] |= visible & (offset > tolerance)
         keep = agree & ~conflict
         px = np.clip(1.3 * z[keep, None] / np.array([k[0, 0], k[1, 1]]), 0.001, 0.04)
@@ -244,7 +206,6 @@ def fuse_depth(scene: SceneSpec, packet_path: Path, output: Path) -> dict:
 
 def _audit_view(rendered: dict, rgb: np.ndarray, target, valid) -> tuple[np.ndarray, dict]:
     depth, alpha = rendered["depth_z_m"], rendered["alpha"]
-    # Alpha defines support for the reported depth statistics.
     supported = (alpha >= 0.25) & np.isfinite(depth) & (depth > 0)
     color = np.clip(rendered["rgb"] / np.maximum(alpha[..., None], 1e-8), 0, 1)
     metrics = {
@@ -390,7 +351,6 @@ def generate(
         or provenance.get("query_sha256") != digest(cameras)
     ):
         raise ValueError("FlashWorld worker provenance differs from the pinned inputs")
-    # The pinned 24×480×704 route produces 4,055,040 raw samples at most.
     raw_limit = 4_055_040
     with ZipFile(raw) as archive:
         if sum(item.file_size for item in archive.infolist()) > raw_limit * 59 * 4 + 4096:
@@ -405,7 +365,6 @@ def generate(
             or not np.isfinite(attrs[:, 3]).all()
         ):
             raise ValueError("FlashWorld result exceeds the declared particle limit")
-        # Apply the author's export opacity threshold before transforming SH in CPU memory.
         visible = attrs[attrs[:, 3] >= 0.00025]
         raw_count = len(attrs)
         del attrs
@@ -456,10 +415,11 @@ def prepare_flashworld(
     output: Path,
     runner: Runner,
 ):
-    from demo2eval.refinement.tools import Toolbox, _bind_raster
+    from demo2eval.refinement.tools import Toolbox
+    from demo2eval.refinement.tools.fields import bind_raster
 
     field, classes, report = generate(scene, packet, profile, output, runner)
-    candidate, manifest = _bind_raster(
+    candidate, manifest = bind_raster(
         scene, Toolbox(actions=(), raster_profile=raster_profile), field, classes, output
     )
     raster = candidate.render.neural_background.render_recipe

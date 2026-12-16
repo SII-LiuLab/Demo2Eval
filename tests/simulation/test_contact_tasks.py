@@ -305,3 +305,34 @@ def test_frozen_pose_cannot_substitute_for_velocity_or_complete_clock():
     data["objects_velocity"][:] = 0
     data["time_s"][123] += 0.001
     assert not _motion_window(scene, data, pose)["passed"]
+
+
+def test_contact_archive_keeps_exact_row_bytes_and_empty_shapes(tmp_path):
+    from contextlib import ExitStack
+
+    from demo2eval.refinement.tools.contact_fit import read_window_impulses
+    from demo2eval.simulation.replay import ContactArchive
+
+    normal = np.arange(27, dtype=np.float32).reshape(3, 9)
+    normal[:, :2] = [(0, 0), (0, 1), (1, 1)]
+    friction = np.empty((0, 8), np.float32)
+    target = tmp_path / "contacts.npz"
+    with ExitStack() as stack:
+        out = ContactArchive(stack, tmp_path)
+        for stamp in (0.002, 0.004):
+            out.append(stamp, {"normal": normal, "friction": friction})
+        out.save(target, ("part", "other"), ("support", "arm/link"))
+    expected = np.concatenate(
+        [np.column_stack((np.full(len(normal), stamp), normal)) for stamp in (0.002, 0.004)]
+    )
+    with np.load(target, allow_pickle=False) as capture:
+        assert capture["normal_impulses"].tobytes() == expected.tobytes()
+        assert capture["normal_impulses"].dtype == expected.dtype
+        assert capture["friction_impulses"].shape == (0, 9)
+        assert capture["subjects"].tolist() == ["part", "other"]
+        assert capture["filters"].tolist() == ["support", "arm/link"]
+    window = read_window_impulses(
+        target, {}, dict(subject="part", start_s=0.003, end_s=0.004, partners=["arm_link"])
+    )
+    assert window["normal_impulses"].tobytes() == expected[4:5].tobytes()
+    assert window["friction_impulses"].shape == (0, 9)
