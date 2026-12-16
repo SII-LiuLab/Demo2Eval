@@ -106,7 +106,7 @@ RoboDojo 的 `XPolicyLab` 指向[上游项目](https://github.com/XPolicyLab/XPo
 
 生成新场需要 [FlashWorld](https://github.com/imlixinyang/FlashWorld)、对应检查点和 Wan 2.2 TI2V-5B Diffusers 快照。源码和权重版本见[参考清单](../demo2eval/runtime/reference-sources.toml)。按上游要求在独立 Python 中安装 FlashWorld，选用兼容 GPU 的 PyTorch／CUDA。存档环境使用 PyTorch 2.10 和 CUDA 12.8，参考卸载加载器需要约 64 GB 内存和 30 GB 显存余量。源码和 Wan 模型采用 Apache-2.0，FlashWorld 检查点采用 CC BY-NC-SA 4.0。
 
-按[渲染配置](../configs/rendering/gsplat.yaml)的版本安装 [gsplat](https://github.com/nerfstudio-project/gsplat)，配套安装 PyTorch、含 NVCC 的 CUDA Toolkit 和 Ninja。填写 `perception_python`、`gsplat_source`、`gsplat_toolkit` 和可写的 `gsplat_cache`。使用已有场时，配好登记过的渲染器和场景绑定即可。
+按[渲染配置](../configs/rendering/gsplat.yaml)的版本安装 [gsplat](https://github.com/nerfstudio-project/gsplat)，配套安装 PyTorch、含 NVCC 的 CUDA Toolkit、Ninja 和 Rich。填写 `perception_python`、`gsplat_source`、`gsplat_toolkit` 和可写的 `gsplat_cache`。使用已有场时，配好登记过的渲染器和场景绑定即可。
 
 按需安装 Hugging Face CLI，把快照放入本地工作目录。`ref` 读取程序所用的参考版本数据。
 
@@ -180,9 +180,7 @@ hf download "$(ref vggt_omega repository)" vggt_omega_1b_512.pt \
 | **Blender**，可选外壳建模和 GLB 材质 | 参考版本 **5.2.2 LTS**，下载 Linux 构建或同系列兼容补丁。GNU GPL，无需模型权重。[下载](https://www.blender.org/releases/5-2/) · [许可](https://www.blender.org/about/license/) | 工具配置的 `blender` 填可执行文件路径，也可在本地 `paths.blender` 配别名。给盒形资产与本地纹理启用 `operation: blender-shell`。核对 `blender.log`、GLB 材质和米制网格尺寸。 |
 | **Gmsh**，STEP 转三角网格 | 在 CAD Python 环境安装 `gmsh==4.14.1` 和 NumPy。GPL-2.0-or-later 及上游例外。[下载和许可](https://gmsh.info/) | [工具配置](../configs/tools.native.yaml)的 `step-cad` 使用 `tool_root/cad/.venv/bin/python`。通过 `doctor --tools` 检查，再查看 `asset step` 输出的米制包围盒。 |
 | **OpenUSD**，USD 依赖检查与网格导出 | 使用兼容的 `pxr`。与 Isaac 一起使用时，选择其配套 USD 库。遵循 OpenUSD 条款。[OpenUSD](https://openusd.org/) | `usd-mesh` 绑定 `usd_libraries`、`python_library`。核对导出单位和路径，用 `bundle check` 检查场景包。也可以在包配置中声明依赖文件清单。[场景包导出](guide.zh-CN.md#导出场景包) |
-| **NVIDIA Warp**，可选 GPU 几何查询 | 安装与 CUDA 环境匹配的 `warp-lang`，存档几何任务使用 1.11.0。Apache-2.0，无需模型权重。[安装](https://github.com/NVIDIA/warp/blob/main/docs/user_guide/installation.rst) | 接触实验填 `backend: warp`，相机拟合诊断可用 `--rasterizer warp`。核对点到网格距离或留出视角误差。默认几何查询使用 CPU。 |
-| **gsplat**，高斯光栅化 | 版本见[渲染配置](../configs/rendering/gsplat.yaml)（Apache-2.0），需匹配的 PyTorch、CUDA Toolkit（含 NVCC）和 Ninja。[源码](https://github.com/nerfstudio-project/gsplat) | 填 `perception_python`、`gsplat_source`、`gsplat_toolkit`、`gsplat_cache`。首次构建扩展后，用 `background audit` 查看预期视角。 |
-| **3DGRUT / 3DGUT、Isaac NuRec**，可选逐场景拟合和原生 USDZ 回放 | 拟合版本见[参考清单](../demo2eval/runtime/reference-sources.toml)（Apache-2.0）。原生回放使用 Isaac 5.1 的 NuRec 渲染环境和该场景的高斯 USDZ。[源码](https://github.com/nv-tlabs/3dgrut) · [Isaac NuRec](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/assets/usd_assets_nurec.html) | 保存拟合清单和度量配准。将 USDZ 哈希与世界坐标绑定在 `render.neural_background`，独立渲染路径使用已注册的 PLY 配方。查看原生画面、相机布局及回放审计。 |
+| **gsplat**，高斯光栅化 | 版本见[渲染配置](../configs/rendering/gsplat.yaml)（Apache-2.0），需匹配的 PyTorch、CUDA Toolkit（含 NVCC）、Ninja 和 Rich。[源码](https://github.com/nerfstudio-project/gsplat) | 填 `perception_python`、`gsplat_source`、`gsplat_toolkit`、`gsplat_cache`。首次构建扩展后，用 `background audit` 查看预期视角。 |
 | **World Labs Atlas、Niantic SPZ**，导入已准备的高斯场 | 使用已有 SPZ、原计划和 MIT 许可的 SPZ v3.0.0 Python 绑定。[SPZ 版本](https://github.com/nianticlabs/spz/tree/v3.0.0) | 用 `--spz-site` 指向解码器，核对计划、导入场和移位视角。[Atlas 本地导入](guide.zh-CN.md#导入已有的-atlas-背景) |
 | **Codex CLI、ImageGen**，可选在线评审与源片纹理生成 | 参考角色配置使用 Codex CLI 0.170.0 和 `gpt-6.2-sol`。安装后登录具备相应模型与工具的账户，权重由服务提供。[Codex CLI](https://developers.openai.com/codex/cli/) | 填 `agents.executable`、`agents.model`。启用 `imagegen-surface` 前授权来源裁剪，再查看结构化回执及纹理哈希。默认用人工评审。 |
 

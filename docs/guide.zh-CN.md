@@ -1,10 +1,13 @@
-# demo2eval 使用指南
+# Demo2Eval 使用指南
+
+[新本体与录制初始化](start.zh-CN.md)
+
+[接触诊断、分割、双语工作台与离线导出](refinement.zh-CN.md)
 
 [English](guide.md) · [环境配置](setup.zh-CN.md) · [项目展示](../README.zh-CN.md)
 
 以下命令在项目根目录执行。本指南从一条录制开始，到保存可复核的原生重放和采用决定。
 先按环境文档准备基础 Python。做真实重放时，再配置 Isaac Sim、RoboDojo 和对应机器人资产。
-[环境配置](setup.zh-CN.md)
 
 ## 先在 CPU 上走一遍
 
@@ -107,7 +110,7 @@ cp -n configs/budget.yaml workbench/example/budget.yaml
 1. 在 `configs/local.yaml` 填写实际的 `isaac_python`、`robodojo` 和 `robot_asset`。
 2. 在 `case.yaml` 指向当前的 `scene`、`recording` 和 `budget`。`${project}` 展开为项目根目录，
    case 文件里的普通相对路径按 case 所在目录展开。
-3. 根据录制回执设置 `replay_source`，必要时加 `gripper_source` 和 `bindings`。
+3. 机器人重放统一用 `state-trajectory` 和 `replay` 硬伺服配置。单独记录了夹爪指令时可指定 `gripper_source`，必要时加 `bindings`。
    如果提供 `contact_subjects`，使用场景里的实例名。
 4. 本地修改和评审使用 `agents: null`。第一次可以把 `max_rounds` 设为 3。
    原生重放一旦启动就占用一轮，包括运行失败的情况。排队与准备会留在账本中。
@@ -115,7 +118,14 @@ cp -n configs/budget.yaml workbench/example/budget.yaml
    `artifacts_gb` 根据储存录像和轨迹的空间设置。
 
 原任务缺少成败标注时可用 `source_outcome: unknown`，每轮成败由原生判据读回。
-如希望仅按轮数预算运行，设 `early_stop: null`。
+每次运行默认最多五轮。尚未获得合格候选时，第五轮后停止。设 `early_stop: null` 可关闭成功后的收益判断。
+启用模型时，场景架构师提出一项修改或请求一批观测。只有物理通过且具备配对证据的版本才交给独立评审。详见[决策协议](refinement.zh-CN.md)。决策中断时先看回执，再手工提交有依据的提案。重新运行不会自动重发结果未知的模型请求。
+
+硬伺服通过力驱动跟踪原时间戳上的关节轨迹，保留力矩和速度上限。本项目的手臂、夹爪刚度下限分别为 1600 和 5000，阻尼下限为 40，命令延迟为零。预检拒绝不匹配的配置，重放后复核 PhysX 读回值。策略评测沿用独立的控制配置。
+
+`--check` 会用关节反馈和碰撞网格检查指端与桌面的间隙。默认只报告名为 `table` 的水平静态箱体。把已知工作面显式填入 `support_instance` 后，标称穿入超过 1 mm 会阻止非诊断重放。`unobserved` 列出无法检查的项目。标称轨迹与实际接触须分开判断。
+
+用 `uv run --no-sync demo2eval verify workbench/example/run` 复核结束的运行。它检查原始输入、每轮任务和物理审计、全相机帧数及文件哈希，要求前五次原生启动内有合格成功并最终采用成功候选。统计范围是同一账本和录制路径。跨账本实验需要另行汇总。
 
 ## 预检并重放第一轮
 

@@ -1,4 +1,8 @@
-# demo2eval user guide
+# Demo2Eval user guide
+
+[Bring a new robot or recording](start.md)
+
+[Contact diagnostics, segmentation and bilingual offline review](refinement.md)
 
 [简体中文](guide.zh-CN.md) · [Environment setup](setup.md) · [Replay gallery](../README.md)
 
@@ -30,7 +34,7 @@ examples use `workbench/example` for case inputs, results and the GPU ledger.
 | Recording | Input to `ingest` | What to check first |
 | --- | --- | --- |
 | NPY/MP4 schema 1 | Episode directory | The metadata, camera MP4s, capture timestamps and arm arrays have matching identities and lengths. |
-| RoboDojo HDF5 | Episode file | Use `--bindings` for channel names, units or timing choices that the export omits. Record the source of each choice. |
+| RoboDojo HDF5 | Episode file | Use `--bindings` for channel names, units and timing choices. An `encoded_color` entry with `order: BGR`, an `evidence` file and a `provenance` claim corrects a camera whose decoded red and blue channels are independently known to be reversed. |
 | DROID raw | Episode directory | Retain `trajectory.h5` and the declared MP4s. Check view serials, camera clock mappings and the arm channel order in the bindings. |
 | Another numeric export | Mapping YAML | Use the adapter template to bind original arrays, clocks and one MP4 per camera into the NPY/MP4 layout. |
 
@@ -131,7 +135,7 @@ cp -n configs/budget.yaml workbench/example/budget.yaml
 2. In `case.yaml`, set `scene`, `recording` and `budget` to the real files or
    recording directory. `${project}` is the checkout root. Plain relative case
    paths resolve from the case file's directory.
-3. Set `replay_source` and any separate `gripper_source` based on intake. Add
+3. Use `state-trajectory` and the `replay` hard servo profile for embodied runs. Set `gripper_source` for a separate recorded stream. Add
    `bindings` if required. Enter task and contact subject names from the scene
    when you supply `contact_subjects`.
 4. Set `agents: null` for edits and review from the CLI. Choose a small
@@ -143,8 +147,24 @@ cp -n configs/budget.yaml workbench/example/budget.yaml
 
 Use `source_outcome: unknown` if you have no label for the original episode.
 This field records the source outcome and leaves the native predicate responsible
-for each replay's outcome. Set `early_stop: null` when you want the explicit
-round budget to control the run.
+for each replay's outcome. The default budget is five. With no eligible candidate a run stops after five starts.
+`early_stop: null` disables the plateau check after success. The Scene Architect proposes the scene change or requests one batch of observations. Only paired, physically qualified results go to the comparison reviewer. See [the decision protocol](refinement.md). After a blocked decision, inspect its receipt before submitting a local proposal. A repeated invocation will not silently resubmit an uncertain model request.
+
+The replay profile tracks joint feedback with zero-delay force drives and retains
+effort and velocity limits. This project's minimum stiffness is 1600 for arms and
+5000 for grippers, with minimum damping 40. Preflight checks the requested gains.
+The replay audit compares the realized PhysX values. Policy evaluation retains
+its own controller settings.
+
+`--check` reports sampled finger collision geometry over a horizontal static box
+named `table`. Set `support_instance` to an identified surface to block
+non-diagnostic launches with over 1 mm of nominal overlap. Check `unobserved`
+for missing measurements. Native contact measurements remain authoritative.
+
+Run `uv run --no-sync demo2eval verify workbench/example/run` on a finished run.
+It checks original inputs, task and physics evidence per round, camera coverage and
+file hashes. The run needs an eligible success by the fifth native start and a
+successful adopted round. Use the same ledger and list prior ledgers in `historical_ledgers`. Identical recorded bytes can be recognized across paths.
 
 ## Check the bindings and replay the seed
 
