@@ -112,8 +112,6 @@ class RunBudget(Contract):
     basis: str = "CPU only; GPU work requires an explicit resource allowance"
     exclusive_gpu: bool = False
     wait_for_services: tuple[str, ...] = ()
-    max_codex_input_tokens: int | None = Field(default=None, ge=0, strict=True)
-    max_codex_output_tokens: int | None = Field(default=None, ge=0, strict=True)
     max_host_gpu_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     default_gpu_reservation_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     gpu_queue_timeout_s: float | None = Field(default=None, gt=0, allow_inf_nan=False)
@@ -269,7 +267,6 @@ class Runner:
 
         total = 0
         seen = set()
-        # Another completed job can archive its private source tree during this scan.
         for directory, _, files in os.walk(self.root, onerror=removed_directory):
             for name in files:
                 try:
@@ -321,11 +318,7 @@ class Runner:
                         for p, h in result["outputs"].items()
                     ):
                         return {**result, "cache_hit": True}
-            remaining = (
-                spec.timeout_s
-                if self.budget["gpu_accounting_only"]
-                else self.gpu_budget_s - store.gpu_seconds()
-            )
+            remaining = self._remaining_gpu_seconds(store, spec)
             if spec.gpu and remaining <= 0:
                 raise RuntimeError("GPU budget exhausted; retain the current evidence")
             identity = uuid.uuid4().hex[:12]
@@ -354,7 +347,6 @@ class Runner:
                         )
                     try:
                         argv = self._freeze(spec, run_dir)
-                        # Queueing must not let a later source edit change the executed tool.
                         frozen_key, _ = _cache_key_with_inputs(
                             spec, run_dir / "project/demo2eval", input_snapshot=input_snapshot
                         )
@@ -367,85 +359,10 @@ class Runner:
                     lock_path = self.root / "gpu.lock"
                     with lock_path.open("a") as lock:
                         if spec.gpu:
-                            queued_at = time.monotonic()
-                            previous_wait = None
-                            wait_changed_at = queued_at
-                            while True:
-                                if (
-                                    self.deadline_unix_s is not None
-                                    and time.time() >= self.deadline_unix_s
-                                ):
-                                    return self._unstarted(
-                                        store,
-                                        identity,
-                                        run_dir,
-                                        "timed_out",
-                                        "experiment wall-clock budget exhausted in GPU queue",
-                                    )
-                                if (run_dir / "cancel").exists():
-                                    return self._unstarted(
-                                        store, identity, run_dir, "cancelled", None
-                                    )
-                                if time.monotonic() - queued_at >= spec.queue_timeout_s:
-                                    return self._unstarted(
-                                        store,
-                                        identity,
-                                        run_dir,
-                                        "timed_out",
-                                        "GPU queue wait exceeded budget",
-                                    )
-                                try:
-                                    older = self.earlier_gpu_job(store, identity)
-                                    reason = (
-                                        f"waiting for earlier GPU job {older}"
-                                        if older
-                                        else self.resource_wait_reason(spec)
-                                    )
-                                    if reason:
-                                        if spec.defer_if_busy:
-                                            return self._unstarted(
-                                                store, identity, run_dir, "deferred", reason
-                                            )
-                                        if reason != previous_wait:
-                                            store.event(
-                                                identity, "resource_wait", {"reason": reason}
-                                            )
-                                            previous_wait = reason
-                                            wait_changed_at = time.monotonic()
-                                            print(f"DEMO2EVAL job {identity}: {reason}", flush=True)
-                                        elif reason.startswith("cannot establish GPU ") and (
-                                            time.monotonic() - wait_changed_at >= 10
-                                        ):
-                                            return self._unstarted(
-                                                store, identity, run_dir, "failed", reason
-                                            )
-                                        time.sleep(1)
-                                        continue
-                                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                                    break
-                                except BlockingIOError:
-                                    if spec.defer_if_busy:
-                                        return self._unstarted(
-                                            store,
-                                            identity,
-                                            run_dir,
-                                            "deferred",
-                                            "GPU lease busy; optional diagnostic not executed",
-                                        )
-                                    if previous_wait != "waiting for local GPU lease":
-                                        previous_wait = "waiting for local GPU lease"
-                                        store.event(
-                                            identity, "resource_wait", {"reason": previous_wait}
-                                        )
-                                        print(
-                                            f"DEMO2EVAL job {identity}: {previous_wait}", flush=True
-                                        )
-                                    time.sleep(0.2)
-                            remaining = (
-                                spec.timeout_s
-                                if self.budget["gpu_accounting_only"]
-                                else self.gpu_budget_s - store.gpu_seconds()
-                            )
+                            wait_result = self._claim_gpu(store, spec, identity, run_dir, lock)
+                            if wait_result is not None:
+                                return self._unstarted(store, identity, run_dir, *wait_result)
+                            remaining = self._remaining_gpu_seconds(store, spec)
                             if remaining <= 0:
                                 return self._unstarted(
                                     store,
@@ -479,6 +396,48 @@ class Runner:
             except InterruptedError as error:
                 return self._unstarted(store, identity, run_dir, "failed", str(error))
 
+    def _remaining_gpu_seconds(self, store, spec):
+        if self.budget["gpu_accounting_only"]:
+            return spec.timeout_s
+        return self.gpu_budget_s - store.gpu_seconds()
+
+    def _claim_gpu(self, store, spec, identity, directory, lock):
+        queued = last_change = time.monotonic()
+        previous = None
+        while True:
+            now = time.monotonic()
+            if self.deadline_unix_s is not None and time.time() >= self.deadline_unix_s:
+                return "timed_out", "experiment wall-clock budget exhausted in GPU queue"
+            if (directory / "cancel").exists():
+                return "cancelled", None
+            if now - queued >= spec.queue_timeout_s:
+                return "timed_out", "GPU queue wait exceeded budget"
+
+            older = self.earlier_gpu_job(store, identity)
+            reason = (
+                f"waiting for earlier GPU job {older}" if older else self.resource_wait_reason(spec)
+            )
+            interval = 1
+            if not reason:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return None
+                except BlockingIOError:
+                    reason, interval = "waiting for local GPU lease", 0.2
+                    if spec.defer_if_busy:
+                        return "deferred", "GPU lease busy; optional diagnostic not executed"
+            if spec.defer_if_busy:
+                return "deferred", reason
+            if reason != previous:
+                previous, last_change = reason, time.monotonic()
+                store.event(identity, "resource_wait", {"reason": reason})
+                print(f"DEMO2EVAL job {identity}: {reason}", flush=True)
+            elif (
+                reason.startswith("cannot establish GPU ") and time.monotonic() - last_change >= 10
+            ):
+                return "failed", reason
+            time.sleep(interval)
+
     def _unstarted(self, store, identity, directory, state, error):
         started = store.db.execute("SELECT started FROM runs WHERE id=?", (identity,)).fetchone()[0]
         submitted = store.db.execute(
@@ -493,14 +452,26 @@ class Runner:
             "execution_started": started is not None,
             "outputs": {},
             "cache_hit": False,
-            "source_archive_sha256": self._archive(directory),
         }
         (directory / "cancel").unlink(missing_ok=True)
+        return self._settle(store, directory, result, keep_inputs=True)
+
+    def _settle(self, store, directory, result, *, ended=None, keep_inputs=False):
+        result["source_archive_sha256"] = self._archive(directory)
         with store.db:
             store.db.execute(
                 "UPDATE runs SET state=?,ended=?,result=? WHERE id=?",
-                (state, time.time(), json.dumps(result), identity),
+                (
+                    result["state"],
+                    time.time() if ended is None else ended,
+                    json.dumps(result),
+                    result["id"],
+                ),
             )
+            if not keep_inputs:
+                store.db.execute(
+                    "DELETE FROM events WHERE entity=? AND kind='job_inputs'", (result["id"],)
+                )
         return result
 
     def _freeze(self, spec: JobSpec, directory: Path) -> list[str]:
@@ -629,8 +600,6 @@ class Runner:
                         state, error = "timed_out", "experiment wall-clock budget exhausted"
                         break
                     if (directory / "failure").is_file():
-                        # Native SDK teardown can hang after a reported fatal error.
-                        # Stop this owned worker instead of occupying the GPU until timeout.
                         state = "failed"
                         break
                     if spec.progress_file is not None:
@@ -728,7 +697,6 @@ class Runner:
                 outputs = {
                     str(p): digest(p)
                     for p in spec.outputs
-                    # File identity changes survive clock correction and copy2's old mtime.
                     if p.is_file() and output_stamp(p) != old_outputs[p]
                 }
                 if state == "completed" and len(outputs) != len(spec.outputs):
@@ -775,15 +743,9 @@ class Runner:
         result["inputs"] = input_versions
         if any(not Path(p).is_file() or digest(Path(p)) != h for p, h in input_versions.items()):
             result["state"], result["error"] = "failed", "input resources changed during the job"
-        result["source_archive_sha256"] = self._archive(directory)
-        with store.db:
-            store.db.execute(
-                "UPDATE runs SET state=?,ended=?,result=? WHERE id=?",
-                (result["state"], time.time(), json.dumps(result), identity),
-            )
-        with store.db:
-            store.db.execute("DELETE FROM events WHERE entity=? AND kind='job_inputs'", (identity,))
-        return result
+        if result["state"] == "completed" and spec.capability == "isaac-refinement-replay":
+            result["log_summary"] = self._summarize_log(directory / "run.log")
+        return self._settle(store, directory, result)
 
     def recover(
         self, *, host_process_view: bool = False, identities: tuple[str, ...] | None = None
@@ -832,36 +794,60 @@ class Runner:
                         "elapsed_s": ended - row["started"] if row["started"] else 0.0,
                         "inputs": json.loads(input_row[0]) if input_row else {},
                         "outputs": {str(p): digest(p) for p in spec.outputs if p.is_file()},
-                        "source_archive_sha256": self._archive(directory),
                         "log": str(directory / "run.log"),
                         "cost_uncertainty": "recovery time bounds the unknown reservation duration",
                     }
                     for name in ("pid", "cancel"):
                         (directory / name).unlink(missing_ok=True)
-                    with store.db:
-                        store.db.execute(
-                            "UPDATE runs SET state='failed',ended=?,result=? WHERE id=?",
-                            (ended, json.dumps(result), row["id"]),
-                        )
-                        store.db.execute(
-                            "DELETE FROM events WHERE entity=? AND kind='job_inputs'", (row["id"],)
-                        )
-                    reports.append(result)
+                    reports.append(self._settle(store, directory, result, ended=ended))
                 lockfile.unlink(missing_ok=True)
         return reports
 
     @staticmethod
+    def _summarize_log(path: Path) -> dict:
+        """Keep first/last lines and exceptional events for completed native jobs."""
+        size = path.stat().st_size
+        if size <= 8192:
+            return {}
+        from collections import deque
+
+        original = digest(path)
+        warnings = {}
+        tail = deque(maxlen=12)
+        with path.open(errors="replace") as src:
+            first = src.readline()[:500]
+            for line in src:
+                tail.append(line[-360:])
+                if len(warnings) < 8 and any(
+                    k in line.lower() for k in ("warn", "error", "exception")
+                ):
+                    warnings[line[-280:]] = None
+        text = f"{first}\n[completed, original {size} bytes, sha256 {original}]\n"
+        data = (text + "".join(warnings) + "".join(tail)).encode()
+        if len(data) >= size:
+            return {}
+        tmp = path.with_suffix(".new")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        return {"original_bytes": size, "retained_bytes": len(data), "original_sha256": original}
+
+    @staticmethod
     def _archive(directory: Path) -> str:
-        project = directory / "project"
-        with zipfile.ZipFile(directory / "source.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-            for folder in [project, directory / "inputs"]:
-                if folder.exists():
+        folders = (directory / "project", directory / "inputs")
+        result = directory / "source.zip"
+        if not result.exists():
+            staged = result.with_suffix(".staging")
+            with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
+                for folder in folders:
                     for source in folder.rglob("*"):
                         if source.is_file():
                             archive.write(source, source.relative_to(directory))
-        shutil.rmtree(project, ignore_errors=True)
-        shutil.rmtree(directory / "inputs", ignore_errors=True)
-        return digest(directory / "source.zip")
+            staged.replace(result)
+        elif not zipfile.is_zipfile(result):
+            raise ValueError("saved worker source archive is unreadable")
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
+        return digest(result)
 
     def cancel(self, identity: str):
         with Store(self.root / "ledger.sqlite") as store:

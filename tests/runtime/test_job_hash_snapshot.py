@@ -83,6 +83,8 @@ def test_runner_uses_one_startup_snapshot_and_fresh_guards(tmp_path, monkeypatch
     runner = ObservedRunner(tmp_path / "workbench")
     result = runner.run(spec)
     assert result["state"] == "completed" and result["inputs"] == expected_inputs
+    directory = runner.root / "runs" / result["id"]
+    assert runner._archive(directory) == result["source_archive_sha256"]
     assert reads == [*spec.inputs, asset, dependency, asset, dependency]
     with Store(runner.root / "ledger.sqlite") as store:
         assert store.db.execute("SELECT cache_key FROM runs").fetchone()[0] == expected_key

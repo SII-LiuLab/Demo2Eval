@@ -9,8 +9,6 @@ from pathlib import Path
 
 import yaml
 
-from demo2eval.runtime.provenance import digest
-
 TOKEN = re.compile(r"\$\{([a-z][a-z0-9_]*)\}")
 REFERENCE_SOURCES = tomllib.loads(
     files("demo2eval.runtime").joinpath("reference-sources.toml").read_text(encoding="utf-8")
@@ -72,15 +70,6 @@ def resolve_document(
         return node
 
     return visit(value), tuple(inputs)
-
-
-def resolved_snapshot(paths: dict[str, Path]) -> dict:
-    documents, versions = {}, {}
-    for name, path in paths.items():
-        document, inputs = resolve_document(path)
-        documents[name] = document
-        versions.update({str(p): digest(p) for p in inputs})
-    return {"documents": documents, "inputs_sha256": versions}
 
 
 def write_snapshot(path: Path, value: dict):

@@ -17,20 +17,29 @@ class PauseRequested(KeyboardInterrupt):
     """A deliberate pause propagates past scientific and transport retries."""
 
 
+WORKER_ENV = frozenset(
+    """
+PATH HOME USER LOGNAME SHELL LANG TZ TMPDIR TEMP TMP
+DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CACHE_HOME
+LD_LIBRARY_PATH PYTHONPATH PYTHONNOUSERSITE VIRTUAL_ENV CONDA_PREFIX
+CUDA_VISIBLE_DEVICES CUDA_DEVICE_ORDER CUDA_HOME CUDA_PATH CUDA_CACHE_PATH NVIDIA_VISIBLE_DEVICES
+NVIDIA_DRIVER_CAPABILITIES VK_ICD_FILENAMES OMNI_KIT_ACCEPT_EULA ACCEPT_EULA
+ISAAC_PATH ISAACSIM_PATH ISAACSIM_PYTHON_EXE CARB_APP_PATH
+EXP_PATH PXR_PLUGINPATH_NAME CODEX_HOME OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS
+TORCH_HOME HF_HOME HF_HUB_OFFLINE TRANSFORMERS_OFFLINE SSL_CERT_FILE SSL_CERT_DIR
+""".split()
+)
+
+
 def isolated_environment(source: dict[str, str]) -> dict[str, str]:
-    """Keep host policy/network settings; drop a desktop task's identity and API keys."""
-    context = {
-        "CODEX_APP_TOOLS_PIPE_PATH",
-        "CODEX_THREAD_ID",
-        "CODEX_SESSION_ID",
-        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-        "CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY",
-    }
-    return {k: v for k, v in source.items() if k not in context and not k.endswith("_API_KEY")}
+    """Pass only the runtime and accelerator settings needed by trusted local tools."""
+    allowed = WORKER_ENV
+    return {k: v for k, v in source.items() if k in allowed or k.startswith("LC_")}
 
 
 def spawn_process(argv, **options) -> subprocess.Popen:
     """A supervisor owns the process group even if the calling controller is killed."""
+    options.setdefault("env", isolated_environment(os.environ))
     code = r"""
 import ctypes, os, signal, subprocess, sys
 def stop(_number, _frame):
@@ -60,6 +69,24 @@ sys.exit(result if result >= 0 else 128 - result)
         start_new_session=True,
         **options,
     )
+
+
+def run_worker(argv: list[str], log: Path, deadline: int, *, env=None):
+    with log.open("w") as stream:
+        process = spawn_process(
+            argv,
+            stdout=stream,
+            stderr=stream,
+            env=isolated_environment(dict(os.environ) if env is None else env),
+        )
+        try:
+            if process.wait(timeout=deadline) != 0:
+                lines = log.read_text(errors="replace").splitlines()
+                raise RuntimeError(lines[-1][:500] if lines else "worker exited")
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"worker exceeded {deadline} s") from error
+        finally:
+            terminate_process(process)
 
 
 def terminate_process(process: subprocess.Popen, *, grace_s: float = 3):
