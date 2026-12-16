@@ -1,9 +1,8 @@
-"""A fitting episode, its execution contract, and a replay budget."""
-
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+import yaml
+from pydantic import AliasChoices, Field
 
 from demo2eval.domain.contracts import Contract
 from demo2eval.runtime.config import resolve_document
@@ -17,11 +16,15 @@ class EarlyStop(Contract):
 
 
 class Agents(Contract):
-    executable: Path
+    executable: Path | None = None
+    transport: Literal["cli", "responses"] = "cli"
     model: str = Field(default="gpt-6.2-sol", min_length=1)
-    owner_effort: Literal["low", "medium", "high", "max"] = "high"
+    owner_effort: Literal["low", "medium", "high", "max"] = Field(
+        default="high", validation_alias=AliasChoices("owner_effort", "architect_effort")
+    )
     reviewer_effort: Literal["low", "medium", "high", "max"] = "medium"
     timeout_s: int = Field(default=240, ge=10, le=1800)
+    event_first: bool = False
 
 
 class VisualEvidence(Contract):
@@ -48,9 +51,33 @@ class SourceStart(Contract):
     inputs: dict[Path, str] = Field(min_length=1)
 
 
+class MethodDraft(Contract):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
+    version: int = Field(gt=0)
+    operation: str
+    embodiments: tuple[str, ...] = ()
+    trigger: Literal["failure", "unverified", "success"]
+    instruction: str = Field(min_length=1, max_length=480)
+    counterexample: str = Field(min_length=1, max_length=300)
+
+
+class Method(MethodDraft):
+    comparisons: tuple[str, ...] = Field(min_length=2)
+
+    def verified(self):
+        if len(set(self.comparisons)) < 2 or any(
+            len(x) != 64 or not all(c in "0123456789abcdef" for c in x) for x in self.comparisons
+        ):
+            raise ValueError("method needs two distinct fit comparison SHA256 references")
+        return self
+
+
 class Case(Contract):
     scene: Path
     recording: Path
+    seed_run: Path | None = None
+    seed_round: int | None = Field(default=None, ge=1)
+    engineering: bool = False
     source_start: Path | None = None
     bindings: Path | None = None
     source_outcome: Literal["success", "failure", "unknown"] = "unknown"
@@ -65,52 +92,43 @@ class Case(Contract):
     initial_joint_tolerance_rad: float = Field(default=1e-6, ge=0, le=0.02)
     assets: tuple[Path, ...] = ()
     tool_profile: Path | None = None
+    methods: tuple[Path, ...] = ()
     visual_evidence: VisualEvidence | None = None
     review_reference: ReviewReference | None = None
-    max_rounds: int = Field(default=10, ge=1, le=100, strict=True)
+    raster_cache: Path | None = None
+    diagnostic: bool = False
+    diagnostic_until_s: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    capture_contacts: bool = False
+    support_instance: str | None = None
+    max_rounds: int | None = Field(default=5, ge=1, strict=True)
+    recording_max_starts: int | None = Field(default=None, ge=1, strict=True)
+    historical_ledgers: tuple[Path, ...] | None = None
+    stop_on_success: Literal[True] | None = None
     early_stop: EarlyStop | None = EarlyStop()
     replay_timeout_s: int = Field(default=900, ge=30, le=3600)
     agents: Agents | None = None
+
+
+def write_case(path: Path, case: Case) -> None:
+    verified = Case.model_validate(case.model_dump(mode="python"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        yaml.safe_dump(verified.model_dump(mode="json", exclude_defaults=True), sort_keys=False)
+    )
 
 
 def load_case(path: Path) -> Case:
     path = path.resolve()
     case = Case.model_validate(resolve_document(path)[0])
 
-    def absolute(p: Path) -> Path:
-        # Keep the venv entry point instead of dereferencing its Python symlink.
-        return (path.parent / p).absolute()
+    def bind(value):
+        # Preserve interpreter symlinks. Resolving them changes the selected environment.
+        if isinstance(value, Path):
+            return (path.parent / value).absolute()
+        if isinstance(value, tuple):
+            return tuple(map(bind, value))
+        if isinstance(value, Contract):
+            return value.model_copy(update={k: bind(v) for k, v in value if v is not None})
+        return value
 
-    values = {
-        name: absolute(getattr(case, name))
-        for name in type(case).model_fields
-        if isinstance(getattr(case, name), Path)
-    }
-    visual = case.visual_evidence
-    if visual:
-        visual = visual.model_copy(
-            update={
-                "executable": absolute(visual.executable) if visual.executable else None,
-                "masks": absolute(visual.masks) if visual.masks else None,
-                "lpips_weights": tuple(absolute(p) for p in visual.lpips_weights)
-                if visual.lpips_weights
-                else None,
-            }
-        )
-    return case.model_copy(
-        update={
-            **values,
-            "assets": tuple(absolute(p) for p in case.assets),
-            "visual_evidence": visual,
-            "review_reference": case.review_reference.model_copy(
-                update={"images": tuple(absolute(image) for image in case.review_reference.images)}
-            )
-            if case.review_reference
-            else None,
-            "agents": case.agents.model_copy(
-                update={"executable": absolute(case.agents.executable)}
-            )
-            if case.agents
-            else None,
-        }
-    )
+    return bind(case)

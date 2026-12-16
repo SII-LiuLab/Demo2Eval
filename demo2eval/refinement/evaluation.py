@@ -1,5 +1,3 @@
-"""Run Isaac replay once, then read its native and visual evidence independently."""
-
 from __future__ import annotations
 
 import json
@@ -7,7 +5,6 @@ import os
 import sys
 from math import isfinite
 from pathlib import Path
-from subprocess import TimeoutExpired
 
 import yaml
 
@@ -15,12 +12,9 @@ from demo2eval.adapters.backends.robodojo import compile_bundle, runtime_inputs,
 from demo2eval.domain.contracts import SceneSpec
 from demo2eval.refinement.config import Case
 from demo2eval.runtime.jobs import JobSpec, Runner
-from demo2eval.runtime.process import spawn_process, terminate_process
 from demo2eval.runtime.provenance import digest
 from demo2eval.simulation.replay_evidence import physical_constraints
 
-# Lower is better except SSIM. Pose/contact measurements without a real reference
-# describe native behavior and diagnostics, not agreement with the real trajectory.
 METRICS = {
     "ssim_mean": ("visual", "min_ssim", 1),
     "joint_rmse_max_rad": ("physics", "min_joint_rmse_rad", -1),
@@ -31,7 +25,6 @@ STALL_LIMIT_S = 75
 
 
 def _score(case: Case, directory: Path, cameras: tuple[str, ...]) -> dict:
-    """Bound decoding and scoring separately from native physics."""
     path = directory / "visual.yaml"
     visual = case.visual_evidence
     argv = [
@@ -65,23 +58,11 @@ def _score(case: Case, directory: Path, cameras: tuple[str, ...]) -> dict:
         argv.extend(("--alexnet", str(alexnet), "--lpips-linear", str(linear)))
     timeout = 300 if visual and visual.lpips_weights else 180
     log_path = directory / "scoring.log"
-    with log_path.open("w") as log:
-        worker = spawn_process(
-            argv,
-            stdout=log,
-            stderr=log,
-            env={**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"},
-        )
-        try:
-            if worker.wait(timeout=timeout) != 0:
-                detail = log_path.read_text(errors="replace").splitlines()
-                raise RuntimeError(detail[-1][:500] if detail else "visual scorer exited")
-        except TimeoutExpired as error:
-            raise RuntimeError(
-                f"visual scorer exceeded {timeout} s; check local decoding"
-            ) from error
-        finally:
-            terminate_process(worker)
+    from demo2eval.runtime.process import run_worker
+
+    run_worker(
+        argv, log_path, timeout, env={**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}
+    )
     return yaml.safe_load(path.read_text())
 
 
@@ -114,6 +95,7 @@ def launch_replay(
         "DEMO2EVAL_RAW_ROOT": str(case.recording),
         "DEMO2EVAL_REPLAY_SOURCE": replay_source,
         "DEMO2EVAL_CAPTURE": "1",
+        **({"DEMO2EVAL_RASTER_CACHE": str(case.raster_cache)} if case.raster_cache else {}),
         "DEMO2EVAL_NATIVE_PROGRESS": str(progress),
         **(
             {"DEMO2EVAL_CONTACT_SUBJECTS": json.dumps(case.contact_subjects)}
@@ -123,6 +105,12 @@ def launch_replay(
         **({"DEMO2EVAL_EVIDENCE_BINDINGS": str(case.bindings)} if case.bindings else {}),
         **({"DEMO2EVAL_GRIPPER_SOURCE": case.gripper_source} if case.gripper_source else {}),
     }
+    if case.diagnostic_until_s:
+        options.update(
+            DEMO2EVAL_DIAGNOSTIC_UNTIL_S=str(case.diagnostic_until_s), DEMO2EVAL_CAPTURE_FRAMES="16"
+        )
+    if case.capture_contacts:
+        options["DEMO2EVAL_CAPTURE_CONTACT_POINTS"] = "1"
     inputs = (
         source,
         *scene_inputs(scene, case.robot_asset),
@@ -140,7 +128,8 @@ def launch_replay(
             "semantic.npz",
             "interaction-colliders.json",
             "interaction-colliders.npz",
-            *(f"{sensor.name}.mp4" for sensor in scene.sensors),
+            *(("contacts.npz",) if case.capture_contacts else ()),
+            *(f"{s.name}.mp4" for s in scene.sensors if not case.diagnostic_until_s),
         )
     )
     return runner.run(
@@ -184,7 +173,7 @@ def _maximum(values):
 def _physical(report: dict, scene: SceneSpec) -> tuple[dict, dict]:
     facts = physical_constraints(report)
     outcome = report.get("task_outcome", {})
-    expected = set(scene.task.objects) | ({scene.task.container} if scene.task.container else set())
+    expected = {*scene.task.objects, *scene.task.containers}
     checks = {
         "full_replay": facts["full_replay"],
         "legal_control": facts["legal_control"],
@@ -233,6 +222,28 @@ def _physical(report: dict, scene: SceneSpec) -> tuple[dict, dict]:
     return task, physics
 
 
+def evaluate_report(report, scene, source, case, replay_source, recording_hashes):
+    from demo2eval.simulation.audit import require_hard_servo
+
+    require_hard_servo(scene, replay_source, report)
+    if (
+        report["scene_sha256"] != digest(source)
+        or report["source_sha256"] != recording_hashes
+        or report["source_bytes_verified_after_run"] is not True
+        or report["episode"] != scene.case
+        or report["task"] != scene.task.name
+        or report["predicate_protocol"]["version"] != scene.task.predicate_version
+        or report["solver_settings"].get("requested") != scene.solver.model_dump(mode="json")
+        or report["target_sources"]["arm"] != replay_source
+        or report["target_sources"]["gripper"] != (case.gripper_source or replay_source)
+        or report["target_sources"].get("discrete_gripper", {})
+    ):
+        raise ValueError(
+            "native report conflicts with the frozen scene, source, solver or controls"
+        )
+    return _physical(report, scene)
+
+
 def measure(case: Case, scene: SceneSpec, directory: Path, job: dict, bundle, replay_source: str):
     import numpy as np
 
@@ -254,20 +265,9 @@ def measure(case: Case, scene: SceneSpec, directory: Path, job: dict, bundle, re
         try:
             report = yaml.safe_load((directory / "replay.yaml").read_text())
             recording_hashes = {str(p): digest(p) for p in bundle.input_files}
-            if (
-                report["scene_sha256"] != digest(source)
-                or report["source_sha256"] != recording_hashes
-                or report["source_bytes_verified_after_run"] is not True
-                or report["episode"] != scene.case
-                or report["task"] != scene.task.name
-                or report["predicate_protocol"]["version"] != scene.task.predicate_version
-                or report["target_sources"]["arm"] != replay_source
-                or report["target_sources"]["gripper"] != (case.gripper_source or replay_source)
-            ):
-                raise ValueError(
-                    "native report does not match the frozen scene, source or controls"
-                )
-            task, physics = _physical(report, scene)
+            task, physics = evaluate_report(
+                report, scene, source, case, replay_source, recording_hashes
+            )
             if job["state"] != "completed" or "replay.npz" not in files:
                 task.update(status="unverified", reason=error)
         except (KeyError, TypeError, ValueError, OSError, yaml.YAMLError) as failure:
