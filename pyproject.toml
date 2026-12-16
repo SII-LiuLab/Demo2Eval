@@ -28,6 +28,16 @@ demo2eval = "demo2eval.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["demo2eval"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/AsyncSim/", "/ManiMux/", "/RoboDojo/", "/website/", "/docs/media/", "/workbench/"]
+skip-excluded-dirs = true
+
+[tool.hatch.build.targets.sdist.force-include]
+"website/public/media/build/replay.webp" = "website/public/media/build/replay.webp"
+"website/public/media/editorial/scale-small.webp" = "website/public/media/editorial/scale-small.webp"
+"website/public/media/editorial/reconstruction-small.webp" = "website/public/media/editorial/reconstruction-small.webp"
+"website/public/media/editorial/timing-small.webp" = "website/public/media/editorial/timing-small.webp"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

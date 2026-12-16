@@ -1,75 +1,73 @@
 <h1 align="center">Demo2Eval</h1>
-<p align="center"><strong>从单次机器人演示构建仿真评估环境</strong></p>
+<p align="center"><strong>From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</strong></p>
 
 <p align="center">
-  <a href="#策略评估结果">论文结果</a> ·
-  <a href="#重建场景">场景展示</a> ·
-  <a href="docs/guide.zh-CN.md">使用指南</a> ·
-  <a href="docs/setup.zh-CN.md">环境配置</a> ·
-  <a href="README.md">English</a>
+  Kaifeng&nbsp;Zheng<sup>1,2*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1</sup><br>
+  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University</sub><br>
+  <sub>* 前两位作者同等贡献，署名顺序由抛硬币决定。</sub>
 </p>
 
-策略在处理一帧图像时，传送带上的目标仍在移动。要用仿真预测策略的真机表现，既要复现任务场景，
-也要还原观测与动作发生的时序。Demo2Eval 从一次三视角演示重建可交互的 Isaac Sim 任务，
-再用 AsyncSim 按部署时序评估策略。
+<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">项目主页</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ 影片</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D 场景</a> &nbsp;·&nbsp; <a href="docs/start.zh-CN.md">指南</a> &nbsp;·&nbsp; <a href="README.md">English</a></p>
 
-## 重建场景
+<p align="center">
+  <a href="https://sii-liulab.github.io/Demo2Eval/#reconstruction"><img width="72%" src="website/public/media/build/replay.webp" alt="重建的 YAM 双臂工作台、四只瓶子与通向桶口的示范轨迹"></a>
+</p>
 
-![DROID 甜甜圈三视角同帧对照，从上到下是真机原片、上一版 Atlas 重放和前景修订后的重放](docs/media/atlas-droid-room.jpg)
+Demo2Eval 从一条机器人示范重建可交互的 Isaac Sim 任务。你可以[重放实测轨迹](https://sii-liulab.github.io/Demo2Eval/#reconstruction)检查接触，再用同一场景比较策略在同步和异步模式下的表现。
 
-**DROID 甜甜圈搬运。** 三排分别是真机原片、初版 Atlas 重放和当前细化版，均取同一源帧。
-细化版校正了木桌与印刷纸箱的颜色，补齐桌下支架，更新了披萨切片、甜甜圈淋酱、橙盘和两件绿色道具。
-近处的设备台按深度遮住桌下层板。完整原生重放通过了搬运任务与物理检查。
+<table>
+  <tr>
+    <td align="center" width="33%"><a href="https://sii-liulab.github.io/Demo2Eval/media/video/scale.mp4"><img width="100%" src="website/public/media/editorial/scale-small.webp" alt="真机示范与四个仿真任务"><br><strong>真机试验</strong></a></td>
+    <td align="center" width="33%"><a href="https://sii-liulab.github.io/Demo2Eval/media/video/reconstruction.mp4"><img width="100%" src="website/public/media/editorial/reconstruction-small.webp" alt="放瓶场景与重建的机械臂轨迹"><br><strong>场景重建</strong></a></td>
+    <td align="center" width="33%"><a href="https://sii-liulab.github.io/Demo2Eval/media/video/timing.mp4"><img width="100%" src="website/public/media/editorial/timing-small.webp" alt="真机和仿真中的同一传送带任务"><br><strong>策略时序</strong></a></td>
+  </tr>
+</table>
 
-[![瓶子入桶三视角动图，上排真机原片，下排原生重放](docs/media/bottle-comparison.gif)](docs/media/bottle-comparison.mp4)
+<a id="从-cpu-示例开始"></a>
 
-**瓶子入桶。** 左腕、俯视和右腕的原片与重放逐帧对齐，可看到瓶身贴图和透明 PET 材质。
-[完整 24 秒对照](docs/media/bottle-comparison.mp4)
+## 快速开始
 
-## 从演示到评估
+在 Linux 上安装 Git、[uv](https://docs.astral.sh/uv/)、FFmpeg 和 ffprobe。[示例](examples/offline.py)会生成合成录制，无需 GPU、机器人或模型账号。
 
-### 场景重建
+```bash
+git clone --depth 1 https://github.com/SII-LiuLab/Demo2Eval.git
+cd Demo2Eval
+uv sync --python 3.11 --locked --extra vision
+uv run --no-sync demo2eval doctor
 
-三路相机视频提供工作场景的观测。重建利用机器人模型和可用标定，把相机与任务物件对齐到同一个米制
-坐标系。原生网格提供碰撞几何，房间外观可以由静态高斯场提供。每轮使用有时间戳的臂与夹爪参考重放，
-记录 PhysX 中的跟踪误差、接触和任务结果。下一次修改依据抓取、搬运与释放阶段的同刻画面。
+DEMO=workbench/first
+uv run --no-sync python examples/offline.py "$DEMO"
+uv run --no-sync demo2eval adapt "$DEMO/mapping.yaml" --output "$DEMO/synthetic"
+uv run --no-sync demo2eval ingest "$DEMO/synthetic" \
+  --replay-source state --output "$DEMO/ingest.json"
+```
 
-### 异步执行
+用三维查看器打开 `workbench/first/preview.glb`，应能看到两块积木。检查同目录的 `ingest.json`，其中应有一只机械臂和 24 帧顶视图。再次运行时，请将 `DEMO` 设为新目录。
 
-策略推理时，AsyncSim 持续推进物理。各观测流独立采样，因此一次请求返回的图像与状态可以来自
-不同的采集时刻。ManiMux 与 XPolicyLab 协调推理和动作交接。当前动作块耗尽后，控制器保持最后
-一个目标，直到下一动作块可用。
+## 使用自己的示范
 
-## 策略评估结果
+支持 DROID raw、RoboDojo HDF5 和 NPY/MP4。[配置录制与本体](docs/start.zh-CN.md#recording)后，在 CPU 上生成场景草案。
 
-论文作者报告了 π0.5 和 XR1 在积木堆叠、瓶子入桶、传送带抓取和闹钟四项重建任务上的同步与异步
-仿真结果。两种时序使用共同的场景、机位、策略检查点、控制器和任务判据。下表以独立真机试验为参照，
-对八个任务与策略组合等权统计。
+```bash
+uv run --no-sync demo2eval init "$RECORDING" \
+  --bindings "$BINDINGS" --embodiment "$HARDWARE" --output workbench/draft
+```
 
-| 与真机结果的一致性 | 同步仿真 | 异步仿真 |
-| --- | ---: | ---: |
-| 成功率平均绝对误差（百分点）↓ | ≈11.69 | **≈6.68** |
-| Pearson 相关系数 ↑ | 0.8966 | **0.9442** |
-| Spearman 秩相关系数 ↑ | 0.8264 | **0.9458** |
-| 平均最大排序违背（MMRV）↓ | 0.1335 | **0.0419** |
+打开 `workbench/draft/intake.json` 核对关节顺序和相机时间戳。补齐 `scene.draft.yaml` 中的米制几何、相机位姿和任务判据。
 
-以 π0.5 为例，传送带抓取的同步仿真成功率为 13.3%，异步仿真为 26.7%，与真机相同。
-瓶子入桶仍有差距，两种仿真时序均为 30.0%，真机为 50.0%。
+1. [重放示范](docs/start.zh-CN.md#replay) · 安装 [Isaac Sim 和 RoboDojo](docs/setup.zh-CN.md#原生环境)，绑定场景并运行预检。
+2. [检查并改进场景](docs/refinement.zh-CN.md) · 对照原片和接触记录，选定版本后[核验重放](docs/start.zh-CN.md#verdict)。
+3. [评测策略](docs/guide.zh-CN.md#运行闭环策略) · 在同一场景和初态下，分别运行同步与异步评测。
 
-另一组 RoboDojo 实验研究 π0.5 和 OpenWAM 对时序的敏感性。每种策略取同步和异步差值最大的
-15 项任务，逐任务成功率的平均绝对差分别为 7.44 和 7.84 个百分点。在推理边界刷新观测，并在
-动作块耗尽后暂停物理，两项干预共同使等权平均的同步偏差降低了 26.2%。
+## 引用
 
-## 运行自己的用例
+```bibtex
+@misc{zheng2026demo2eval,
+  title  = {{Demo2Eval}: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
+  author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Yang, Xue and Liu, Minghuan},
+  year   = {2026},
+  url    = {https://github.com/SII-LiuLab/Demo2Eval}
+}
+```
 
-1. 安装基础环境，跑一遍会自行生成输入的 CPU 示例。[安装](docs/setup.zh-CN.md#安装基础环境) · [CPU 示例](docs/guide.zh-CN.md#先在-cpu-上走一遍)
-2. 重放自己的录制时，初始化固定版本的 RoboDojo fork，绑定匹配的机器人和场景。[原生环境](docs/setup.zh-CN.md#原生环境) · [重放指南](docs/guide.zh-CN.md)
-3. 比较策略评测时，再安装 AsyncSim、固定版本的 ManiMux 和兼容策略端点。两种模式都用 Serial 和 Direct。[源码版本](docs/setup.zh-CN.md#源码仓库和版本) · [配对评测](docs/guide.zh-CN.md#运行闭环策略)
-
-复现论文实验还需要任务检查点、试验输入和部署测量数据。[策略输入](docs/setup.zh-CN.md#策略服务与检查点) ·
-[重建工具和权重](docs/setup.zh-CN.md#下载清单与模型权重)
-
-论文 *Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation*
-的表 I–II 对应时序实验，表 III 及正文对应真机对照。
-
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE) · [第三方说明](NOTICE)

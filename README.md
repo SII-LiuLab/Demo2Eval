@@ -1,96 +1,73 @@
 <h1 align="center">Demo2Eval</h1>
-<p align="center"><strong>From a single demonstration to simulation-based robot policy evaluation</strong></p>
+<p align="center"><strong>From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</strong></p>
 
 <p align="center">
-  <a href="#policy-results">Paper results</a> ·
-  <a href="#reconstructed-scenes">Scene gallery</a> ·
-  <a href="docs/guide.md">User guide</a> ·
-  <a href="docs/setup.md">Environment setup</a> ·
-  <a href="README.zh-CN.md">简体中文</a>
+  Kaifeng&nbsp;Zheng<sup>1,2*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1</sup><br>
+  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University</sub><br>
+  <sub>* Equal contribution. A coin flip determined the order of the first two authors.</sub>
 </p>
 
-An object on a conveyor continues to move between camera capture and the
-robot's next command. A simulator that predicts performance on the robot
-needs to reproduce that interval along with the scene geometry. Demo2Eval
-reconstructs an interactive Isaac Sim task from one three-view demonstration
-and uses AsyncSim to evaluate policies under deployment timing.
+<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">Project</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ Film</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D&nbsp;scenes</a> &nbsp;·&nbsp; <a href="docs/start.md">Guide</a> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
 
-## Reconstructed scenes
+<p align="center">
+  <a href="https://sii-liulab.github.io/Demo2Eval/#reconstruction"><img width="72%" src="website/public/media/build/replay.webp" alt="A reconstructed YAM workcell with two arms, four bottles and the recorded paths to the bucket"></a>
+</p>
 
-![Three matching DROID camera views of the real scene, the previous Atlas replay and the renewed foreground](docs/media/atlas-droid-room.jpg)
+Demo2Eval reconstructs an interactive Isaac Sim task from one robot demonstration. [Replay the recorded motion](https://sii-liulab.github.io/Demo2Eval/#reconstruction) to check contact, then evaluate a policy in the same scene under synchronous and asynchronous execution.
 
-**DROID donut transfer with Atlas.** The three rows show the recorded scene, the
-initial Atlas replay and the foreground refinement at the same source frame.
-The latest replay includes calibrated tabletop and cardboard colors, a
-textured pizza slice, a source-fitted glaze outline, both table supports,
-a glossy plate and rounded props. The near equipment platform occludes the
-lower shelf by depth. The complete transfer passed the native task and physics
-checks.
+<table>
+  <tr>
+    <td align="center" width="33%"><a href="https://sii-liulab.github.io/Demo2Eval/media/video/scale.mp4"><img width="100%" src="website/public/media/editorial/scale-small.webp" alt="A robot demonstration with four simulated tasks"><br><strong>Real robot trials</strong></a></td>
+    <td align="center" width="33%"><a href="https://sii-liulab.github.io/Demo2Eval/media/video/reconstruction.mp4"><img width="100%" src="website/public/media/editorial/reconstruction-small.webp" alt="Reconstructed bottle scene and arm trajectories"><br><strong>Scene reconstruction</strong></a></td>
+    <td align="center" width="33%"><a href="https://sii-liulab.github.io/Demo2Eval/media/video/timing.mp4"><img width="100%" src="website/public/media/editorial/timing-small.webp" alt="The same conveyor task on the robot and in simulation"><br><strong>Policy timing</strong></a></td>
+  </tr>
+</table>
 
-[![Bottles into a bin, with real footage above the Isaac Sim replay in three matched views](docs/media/bottle-comparison.gif)](docs/media/bottle-comparison.mp4)
+<a id="start-on-cpu"></a>
 
-**Bottles into a bin.** The wrist and overhead views pair the same source
-frames across the recording and replay. The reconstructed bottles use refitted
-labels and transparent PET materials. [Full 24-second comparison](docs/media/bottle-comparison.mp4)
+## Quick start
 
-## From demonstration to evaluation
+On Linux, install Git, [uv](https://docs.astral.sh/uv/), FFmpeg and ffprobe. The [example](examples/offline.py) generates its own recording and runs without a GPU, robot or model account.
 
-### Scene reconstruction
+```bash
+git clone --depth 1 https://github.com/SII-LiuLab/Demo2Eval.git
+cd Demo2Eval
+uv sync --python 3.11 --locked --extra vision
+uv run --no-sync demo2eval doctor
 
-The three camera streams describe the workcell. The robot model and available
-calibration register the cameras and task objects in a shared metric frame.
-Interactive meshes carry collision geometry, and a static Gaussian field can
-supply the room appearance. Each round replays timestamped arm and gripper
-references and records tracking, contacts, and task completion in PhysX.
-Time-matched images at grasp, transport, and release guide the next edit.
+DEMO=workbench/first
+uv run --no-sync python examples/offline.py "$DEMO"
+uv run --no-sync demo2eval adapt "$DEMO/mapping.yaml" --output "$DEMO/synthetic"
+uv run --no-sync demo2eval ingest "$DEMO/synthetic" \
+  --replay-source state --output "$DEMO/ingest.json"
+```
 
-### Asynchronous execution
+Open `workbench/first/preview.glb` in a 3D viewer to see two blocks. Check `ingest.json` in the same directory for one arm and 24 overhead frames. To run the example again, set `DEMO` to a fresh directory.
 
-AsyncSim advances physics while the policy computes. Each observation stream
-samples independently. The policy can therefore receive images and states
-captured at different times in the same request. ManiMux coordinates inference
-and action handoff with XPolicyLab. When a chunk runs out, the controller holds
-its last target until the next chunk is ready.
+## Use your own demonstration
 
-## Policy results
+Demo2Eval accepts DROID raw, RoboDojo HDF5 and NPY/MP4 recordings. [Configure your recording and robot](docs/start.md#recording), then create a scene draft on CPU.
 
-The authors report a comparison of synchronous and asynchronous simulation on four
-reconstructed tasks with two real-trained policies, π0.5 and XR1. The two
-simulation schedules use common scene, camera, checkpoint, controller, and
-scoring settings. Independent physical robot trials provide the reference.
-The metrics below weight the eight task–policy pairs equally.
+```bash
+uv run --no-sync demo2eval init "$RECORDING" \
+  --bindings "$BINDINGS" --embodiment "$HARDWARE" --output workbench/draft
+```
 
-| Agreement with physical trials | Synchronous | Asynchronous |
-| --- | ---: | ---: |
-| Mean absolute success-rate error (percentage points) ↓ | ≈11.69 | **≈6.68** |
-| Pearson correlation ↑ | 0.8966 | **0.9442** |
-| Spearman correlation ↑ | 0.8264 | **0.9458** |
-| Mean maximum rank violation ↓ | 0.1335 | **0.0419** |
+Check joint order and camera timestamps in `workbench/draft/intake.json`. Fill in metric geometry, camera poses and task criteria in `scene.draft.yaml`.
 
-For π0.5 on conveyor pickup, success was 13.3% in synchronous simulation and
-26.7% with asynchronous execution, matching the physical result of 26.7%.
-Bottle placement retained a gap for the same policy, with 30.0% success in
-both simulation modes and 50.0% on the robot.
+1. [Replay the demonstration](docs/start.md#replay) · Install [Isaac Sim and RoboDojo](docs/setup.md#native-runtime), bind the scene and run preflight.
+2. [Refine the scene](docs/refinement.md) · Compare the recording with the contact traces, then [verify the selected replay](docs/start.md#verdict).
+3. [Evaluate a policy](docs/guide.md#run-a-closed-loop-policy) · Run synchronous and asynchronous trials with the same scene and reset.
 
-A separate RoboDojo experiment examined timing sensitivity in π0.5 and OpenWAM.
-On the 15 tasks per policy selected for the largest sync–async gaps, the mean
-absolute task-wise differences were 7.44 and 7.84 percentage points,
-respectively. Refreshing observations at the inference boundary and pausing
-after chunk exhaustion together reduced the equal-model deviation from the
-synchronous reference by 26.2%.
+## Citation
 
-## Run a study
+```bibtex
+@misc{zheng2026demo2eval,
+  title  = {{Demo2Eval}: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
+  author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Yang, Xue and Liu, Minghuan},
+  year   = {2026},
+  url    = {https://github.com/SII-LiuLab/Demo2Eval}
+}
+```
 
-1. Install the host environment and run the synthetic CPU example. [Setup](docs/setup.md#install-the-project-host) · [CPU walkthrough](docs/guide.md#run-the-cpu-example)
-2. For a recording, initialize the pinned RoboDojo fork and bind the matching robot and scene. [Native setup](docs/setup.md#native-runtime) · [Replay walkthrough](docs/guide.md)
-3. To compare policy rollouts, add AsyncSim, its pinned ManiMux integration and a compatible endpoint. Both modes use Serial and Direct. [Source versions](docs/setup.md#source-repositories-and-versions) · [Paired evaluation](docs/guide.md#run-a-closed-loop-policy)
-
-The paper experiments also require task checkpoints, trial inputs and deployment
-measurements. [Policy inputs](docs/setup.md#policy-servers-and-checkpoints) ·
-[Reconstruction tools and weights](docs/setup.md#downloads-and-model-weights)
-
-The manuscript *Demo2Eval: From a Single Demonstration to Faithful Real-World
-Robot Policy Evaluation* reports the timing study in Tables I–II and the
-physical-trial comparison in Table III and the accompanying analysis.
-
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE) · [Third-party notices](NOTICE)
