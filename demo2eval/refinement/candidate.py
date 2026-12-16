@@ -104,25 +104,6 @@ def scene_keys(scene: SceneSpec) -> dict[str, str]:
     return {"fingerprint": full, "dynamics_sha256": key()}
 
 
-def replay_parameters(scene: SceneSpec) -> dict:
-    """Compare replay inputs even when two candidates carry different evidence notes."""
-
-    def strip_claims(value):
-        if isinstance(value, dict):
-            return {
-                k: strip_claims(v)
-                for k, v in value.items()
-                if not (
-                    k == "provenance" and isinstance(v, dict) and {"kind", "source"} <= v.keys()
-                )
-            }
-        if isinstance(value, list):
-            return [strip_claims(item) for item in value]
-        return value
-
-    return strip_claims(scene.model_dump(mode="json"))
-
-
 def apply_edits(
     parent: SceneSpec, proposal: Proposal, allowed_paths: set[Path], *, allow_equivalent=False
 ) -> SceneSpec:

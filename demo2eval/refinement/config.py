@@ -19,8 +19,8 @@ class Agents(Contract):
     executable: Path | None = None
     transport: Literal["cli", "responses"] = "cli"
     model: str = Field(default="gpt-6.2-sol", min_length=1)
-    owner_effort: Literal["low", "medium", "high", "max"] = Field(
-        default="high", validation_alias=AliasChoices("owner_effort", "architect_effort")
+    architect_effort: Literal["low", "medium", "high", "max"] = Field(
+        default="high", validation_alias=AliasChoices("architect_effort", "owner_effort")
     )
     reviewer_effort: Literal["low", "medium", "high", "max"] = "medium"
     timeout_s: int = Field(default=240, ge=10, le=1800)

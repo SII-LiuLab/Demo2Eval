@@ -1,389 +1,319 @@
 "use strict";
 
-const byId = id => document.getElementById(id);
-const labels = {
-  running: "运行中", finished: "已结束", blocked: "等待修复", waiting: "等待启动", paused: "已到检查点",
-  record_error: "记录读取失败",
-  success: "任务成功", failure: "任务失败", unverified: "待验证", unavailable: "未知",
-  owner: "准备候选", seed: "准备初始场景", replay: "原生重放", scoring: "计算指标", review: "专家评审",
-  tools: "运行本地场景工具",
-  replay_budget: "已用完重放预算", diminishing_returns: "近期提升已到边际", checkpoint: "等待续跑",
-  awaiting_proposal: "等待本地修改或工具", local_review: "等待本地复核",
-  meaningful: "仍有可验证的改进", marginal: "预期收益有限", unknown: "提升空间未知",
-  first_native_success: "采用首次原生成功版本", first_measured_visual: "采用首个完成视觉测量的成功版本",
-  reviewer_preferred_candidate: "评审采用本轮", reviewer_preferred_incumbent: "评审保留上一采用版",
-  insufficient_evidence: "配对证据不足", native_checks: "原生任务或物理审计未通过",
-  matched: "达到参考完成度", below_reference: "仍有差距",
+const el = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const url = new URL(location.href);
+const offline = window.snapshot;
+const languages = ["zh-CN", "en"];
+let lang = url.searchParams.get("lang") || localStorage.getItem("language") || navigator.language;
+let en = !lang.startsWith("zh");
+let runs = [], active = Number(url.searchParams.get("run") || 0);
+let detail, revision, camera, playing = false, tag = "", videoKey = "";
+const t = (zh, english) => en ? english : zh;
+const words = {
+  running:["运行中","Running"], finished:["运行结束","Run finished"], paused:["已暂停","Paused"],
+  record_error:["记录读取失败","Record unavailable"], waiting:["等待启动","Waiting"],
+  blocked:["等待处理","Blocked"], success:["任务成功","Task passed"], failure:["任务失败","Task failed"],
+  unverified:["未通过验证","Unverified"], unavailable:["未测量","Unavailable"], unknown:["未知","Unknown"],
+  seed:["准备场景","Preparing scene"], scene_architect:["场景架构师","Scene Architect"], replay:["物理重放","Replay"],
+  tools:["执行工具","Tool preparation"], review:["评审","Review"], scoring:["评分","Scoring"],
+  checkpoint:["检查点","Checkpoint"], awaiting_proposal:["等待修改","Awaiting proposal"],
+  needs_evidence:["需要补充证据","More evidence needed"], first_success_limit:["首五资格已用完","First-five window closed"],
+  rate_limit:["服务限速","Provider rate limit"], quota:["额度耗尽","Provider quota exhausted"],
+  penetration_within_limit:["穿透深度检查未通过","Penetration check failed"],
+  replay_budget:["已用完轮次","Round limit"], diminishing_returns:["收益递减","Diminishing returns"],
+  recording_budget:["录制启动预算用完","Recording start limit"], native_success:["原生验收通过","Native acceptance passed"],
+  physics_step:["物理步进","Physics"], closing_video:["封装视频","Closing video"],
+  writing_evidence:["写入证据","Saving evidence"], replay_saved:["已保存重放","Replay saved"],
+  scene_reset:["已复位","Reset"], environment_created:["环境已加载","Environment ready"],
+  runtime_configured:["资产已写入","Assets ready"], simulator_started:["仿真器已启动","Simulator started"],
+  hang_mugs:["挂杯","Hang mugs"], classify_objects:["物品分类","Sort objects"],
+  sweep_blocks:["扫方块","Sweep blocks"], cap_pen:["盖笔帽","Cap pen"],
+  stack_bowls:["套碗","Stack bowls"], insert_tubes:["插管","Insert tubes"],
+  stand_up_bottles:["立瓶","Stand up bottles"], droid_move_donut:["甜甜圈搬运","Move donut"],
+  put_bottles_into_the_bin:["瓶子入桶","Bottles into bin"], put_the_coin_into_the_bin2:["硬币入盒","Coin insertion"],
+  press_rotating_clock:["按旋转闹钟","Press clock"], stack_blocks_medium:["积木堆叠","Stack blocks"],
+  pick_the_moving_cube:["传送带拾取","Conveyor pickup"], cam_head:["头部","Head"],
+  cam_left_wrist:["左腕","Left wrist"], cam_right_wrist:["右腕","Right wrist"],
+  top:["俯视","Top"], left:["左腕","Left wrist"], right:["右腕","Right wrist"],
+  local_review:["本地评审","Local review"], operator:["本地修改","Local edit"],
+  first_native_success:["首次通过","First native pass"], reviewer_preferred_candidate:["采用本轮","Candidate chosen"],
+  reviewer_preferred_incumbent:["保留原版","Previous scene retained"], native_checks:["未满足采用条件","Not eligible"],
+  insufficient_evidence:["证据不足","Insufficient evidence"], first_measured_visual:["首次测得视觉指标","First measured visual"],
+  recording_end:["录制结束，任务未完成","Recording ended before task completion"],
+  model_admission_only:["仅物理诊断","Diagnostic only"], completed:["完成","Completed"],
+  failed:["失败","Failed"], queued:["排队中","Queued"], rejected_preflight:["预检拒绝","Preflight rejected"]
 };
-const taskNames = {
-  press_rotating_clock: "旋转时钟按压", stack_blocks_medium: "积木堆叠",
-  pick_the_moving_cube: "抓取传送带方块", put_bottles_into_the_bin: "瓶子入桶",
-  put_the_coin_into_the_bin: "硬币入箱", droid_move_donut: "DROID 甜甜圈放置",
+const recoveryZh = {
+  native_success:"将已验证的方法迁移到另一条录制。",
+  checkpoint:"从已保存的证据和候选继续。",
+  recording_budget:"继续处理仍有启动预算的录制。",
+  first_success_limit:"单独记录工程验证结果和首五资格。",
+  replay_budget:"补充证据，或继续处理另一条录制。",
+  needs_evidence:"比较新的观测或继续处理另一项任务。",
+  rate_limit:"恢复中断的模型环节，沿用已完成的重放。",
+  quota:"保存候选与模型回执。",
+  replay:"恢复已保存的原生候选和账本任务。"
 };
-const cameraNames = {left: "左腕", right: "右腕", top: "顶部"};
-const phases = {
-  simulator_started: "已启动 Isaac",
-  runtime_configured: "场景资产已写入",
-  environment_created: "环境已加载",
-  scene_reset: "初始状态已就绪",
-  physics_step: "推进物理与录制",
-  closing_video: "封装视频",
-  writing_evidence: "写入轨迹和审计",
-  replay_saved: "原生结果已保存",
+const ownerZh = {"method engineer":"方法工程师", "replay controller":"重放控制器",
+  "scene architect":"场景架构师", "model provider":"模型服务", "refinement controller":"重建控制器"};
+const label = k => words[k]?.[Number(en)] || String(k || "").replaceAll("_"," ");
+const fmt = (x,d=3,m=1) => Number.isFinite(x) ? (x*m).toFixed(d) : "—";
+const current = () => detail?.rounds.find(r=>r.number===+el("round").value) || detail?.rounds.at(-1);
+const pick = (k,v) => k===v ? "selected" : "";
+const link = (round, file) => "/media/"+active+"/"+round+"/"+file.split("/").map(encodeURIComponent).join("/");
+const replace = (id, html) => {
+  if (el(id).innerHTML !== html) el(id).innerHTML = html;
 };
-const metrics = [
-  ["visual", "ssim_mean", "SSIM 均值", 1, 4, 1],
-  ["visual", "psnr_db_mean", "PSNR (dB)", 1, 2, 1],
-  ["visual", "lpips_mean", "LPIPS 距离", 1, 4, -1],
-  ["visual", "temporal_error_mean", "时间变化残差", 1, 5, -1],
-  ["physics", "joint_rmse_max_rad", "最大关节 RMSE (rad)", 1, 5, -1],
-  ["physics", "gripper_rmse_max_normalized", "夹爪开合 RMSE", 1, 5, -1],
-  ["physics", "penetration_max_m", "最大观测接触穿透 (mm)", 1000, 3, -1],
-];
-let runs = [];
-const linkedRun = new URLSearchParams(window.location.search).get("run");
-let selectedTask = linkedRun === null ? null : Number(linkedRun);
-let selectedRound = 0;
-let camera;
-let reference = "source";
-let videoKey = "";
-let lastPayload = "";
-
-function esc(value) {
-  return String(value ?? "").replace(/[&<>"']/g, c => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[c]);
-}
-function known(value) { return typeof value === "number" && Number.isFinite(value); }
-function number(value, digits = 4, multiplier = 1) {
-  return known(value) ? (value * multiplier).toFixed(digits) : "未知";
-}
-function roundName(row) { return row ? `第 ${row.number} 轮` : "—"; }
-function name(run) { return taskNames[run.task] || run.task.replaceAll("_", " "); }
-function pill(value) {
-  const tone = {success: "ok", failure: "failed", unverified: "unknown", unavailable: "unknown"}[value] || "";
-  return `<span class="pill ${tone}">${esc(labels[value] || value)}</span>`;
-}
-function media(round, filename) {
-  return `/media/${selectedTask}/${round}/${filename.split("/").map(encodeURIComponent).join("/")}`;
-}
-function toggleButtons(element, entries, selected, action) {
-  element.innerHTML = entries.map(([key, label, hint]) =>
-    `<button type="button" data-${action}="${esc(key)}" aria-pressed="${key === selected}">${esc(label)}`
-      + (hint ? `<span class="task-detail">${esc(hint)}</span>` : "") + "</button>"
-  ).join("");
-}
-function overview(run, rows, best) {
-  if (!run.plan) {
-    byId("overview").innerHTML = `<h2>${esc(name(run))}</h2>
-      <p>${esc(labels[run.status] || run.status)}</p>
-      ${run.error ? `<p class="overview-note">${esc(run.error)}</p>` : ""}`;
-    return;
+const buttons = (items, value, key) => items.map(([id,name]) =>
+  `<button data-${key}="${esc(id)}" aria-pressed="${id===value}">${esc(name)}</button>`).join("");
+function heading() {
+  const run = runs[active];
+  el("active").hidden = !detail;
+  el("empty").hidden = !!detail;
+  el("empty").textContent = run ? label(run.status) : t("用 demo2eval dashboard RUN 添加实验","Add a run with demo2eval dashboard RUN");
+  const seen = new Set(), repeats = new Set();
+  for (const r of runs) if (r) {
+    if (seen.has(r.task)) repeats.add(r.task);
+    seen.add(r.task);
   }
-  const first = rows.find(r => r.task?.status === "success");
-  const pending = run.pending;
-  const threshold = run.plan.early_stop;
-  const detailsOpen = byId("overview").querySelector("details")?.open;
-  const stop = run.stop;
-  let note = stop
-    ? [labels[stop.reason] || "等待修复", stop.detail].filter(Boolean).join(" · ")
-    : pending ? `第 ${pending.number} 轮 · ${labels[pending.stage]}` : "准备下一轮";
-  if (!stop && pending?.stage === "replay") {
-    if (pending.job_status?.state === "queued") {
-      note += pending.job_status.reason ? ` · ${pending.job_status.reason}` : " · 等待 GPU";
-    } else if (pending.progress) {
-      const {phase, step, idle_s} = pending.progress;
-      note += ` · ${phases[phase] || phase} · 步号 ${step}`;
-      if (idle_s >= 8) note += ` · ${idle_s} 秒未推进`;
-    } else if (pending.progress_error) {
-      note += ` · 进度读取失败 · ${pending.progress_error}`;
-    } else {
-      note += " · 准备资产或启动 Isaac";
-    }
+  replace("tasks", buttons(runs.flatMap((r,i)=>r?[[i,label(r.task)+(repeats.has(r.task)?" · "+(r.run_label||i+1):"")]]:[]),active,"task"));
+  if (!run || !detail) return;
+  el("task").textContent = label(run.task);
+  el("status").textContent = [run.status,run.stage,run.tool,run.job?.state].filter(Boolean).map(label).join(" / ");
+  const p = run.progress;
+  el("overview").textContent = [detail.episode,
+    Number.isInteger(detail.recording_starts) ? t("录制累计启动 ","Recording starts ")+detail.recording_starts+
+      (detail.plan?.recording_max_starts ? "/"+detail.plan.recording_max_starts : "") : "",
+    t("本次启动 ","Run starts ")+detail.rounds.filter(r=>!r.seed_evidence).length+
+      (Number.isInteger(detail.plan?.budget)?"/"+detail.plan.budget:""),
+    detail.plan?.engineering ? t("工程验证","Engineering run") : "",
+    detail.plan?.agent_model, run.stage ? run.job?.reason : label(detail.stop),
+    p && run.stage==="replay" ? label(p.phase)+" "+p.step+" · "+t("上次更新 ","Updated ")+p.idle_s+"s" : ""
+  ].filter(Boolean).join("    /    ");
+}
+function viewer(row) {
+  const rows = detail.rounds;
+  const cameras = Object.keys(detail.cameras);
+  if (!cameras.includes(camera)) camera = cameras[0];
+  replace("cameras", buttons(cameras.map(k=>[k,label(k)]),camera,"camera"));
+  const byRound = n=>rows.find(x=>x.number===n);
+  const sources = [
+    ["source",t("真实演示","Recording"),null],
+    ["baseline",t("首轮","Seed"),rows[0]],
+    ["previous",t("上一轮","Previous"),byRound(row?.number-1)],
+    ["best",t("已采用","Adopted"),byRound(detail.best_round)],
+    ["score",t("最佳 SSIM","Best SSIM"),byRound(detail.score_best_round)],
+    ["diagnostic",t("诊断版","Diagnostic"),byRound(detail.best_diagnostic_round)]
+  ].filter(([key,,r])=>key==="source" || (r && r!==row));
+  const ref = sources.find(v=>v[0]===el("reference").value) || sources[0];
+  replace("reference",sources.map(([key,name])=>`<option value="${key}" ${pick(key,ref[0])}>${name}</option>`).join(""));
+  const video = r => r?.artifacts.includes(camera+".mp4") ? link(r.number,camera+".mp4") : "";
+  const left = ref[2]?video(ref[2]):detail.cameras[camera]?link("source",camera):"";
+  const right = video(row);
+  const pair = !offline && left && right;
+  const key = JSON.stringify([active,left,right,camera]);
+  if (key!==videoKey) {
+    videoKey=key;
+    el("videos").innerHTML=offline || !right ? "" : [left,right].filter(Boolean).map(src=>
+      `<figure><figcaption></figcaption><video controls muted playsinline preload="metadata" src="${esc(src)}"></video></figure>`).join("");
+    playing=false;
   }
-  if (pending?.tool_active) note += ` · ${pending.tool_active}`;
-  byId("overview").innerHTML = `
-    <div class="overview-grid">
-      <div><h2>${esc(name(run))}</h2><p class="episode">${esc(run.episode)}</p>
-        ${run.plan.source_start ? `<a class="episode" href="${media("source", "start-proof")}" target="_blank" rel="noopener">原始演示建场凭证</a>` : ""}</div>
-      <div><small>已评估 / 预算</small><strong>${rows.length} / ${esc(run.plan.budget)}</strong>
-        <progress aria-label="已评估轮次" max="${esc(run.plan.budget)}" value="${rows.length}"></progress></div>
-      <div><small>首次成功</small><strong>${roundName(first)}</strong></div>
-      <div><small>${run.plan.selection ? "采用版本" : "历史最佳"}</small>
-        <button class="text-button" type="button" data-round="${best?.number || 0}" ${best ? "" : "disabled"}>
-          <strong>${roundName(best)}</strong>
-        </button></div>
-    </div>
-    <p class="overview-note">${esc(note)} · 臂 ${esc(run.plan.replay_source)} · 夹爪 ${esc(run.plan.gripper_source)}</p>
-    ${pending?.change ? `<p class="overview-note">${esc(pending.change)}</p>` : ""}
-    ${pending?.tool_attempts?.length ? `<div class="artifacts">${toolLinks(pending)}</div>` : ""}
-    <details ${detailsOpen ? "open" : ""}><summary>停止标准</summary>
-      <p>最多 ${esc(run.plan.budget)} 次完整重放。${threshold
-        ? `连续 ${esc(threshold.patience)} 轮成功且未提升历史最佳，最终评审判断收益有限时提前结束。
-           最小显著变化为 SSIM ${esc(threshold.min_ssim)}、关节 RMSE ${esc(threshold.min_joint_rmse_rad)} rad、
-           穿透 ${number(threshold.min_penetration_m, 2, 1000)} mm。`
-        : "本次关闭早停。"}</p>
-    </details>`;
+  const captions = pair?[ref[1],t("当前重放","Current replay")]:[t("当前重放","Current replay")];
+  el("videos").querySelectorAll("figcaption").forEach((c,i)=>c.textContent=captions[i]);
+  el("play").hidden=!pair;
+  el("play").textContent=playing?t("暂停对照","Pause both"):t("同步播放","Play both");
+  const pictures = (row?.comparisons||[]).filter(v=>v.camera===camera && (!offline || v.image));
+  const image = v => `<img loading="lazy" alt="${t("同帧实仿对照","Matched recording and simulation")}" src="${esc(offline?v.image:link(row.number,v.file))}">`;
+  const lead = pictures.find(v=>v.scope==="closeup") || pictures[0];
+  const rest = pictures.filter(v=>pair || v!==lead);
+  replace("frames",(!pair && lead ? image(lead) : "") + (rest.length ?
+    `<details><summary>${t("对齐帧","Matched frames")} (${rest.length})</summary>${rest.map(image).join("")}</details>` : ""));
+  const files = ["scene.yaml", "replay.yaml", "replay.npz", "visual.yaml","interaction-colliders.json"];
+  if (row?.job) files.push("job-log");
+  if (row?.operator_proposal) files.push("operator-proposal.json");
+  if (row?.review?.provider==="local") files.push("operator-review.json");
+  replace("artifacts",!row || offline ? "" : files.filter(f=>row.artifacts.includes(f)||!["replay.yaml","replay.npz","visual.yaml","interaction-colliders.json"].includes(f))
+    .map(f=>`<a target="_blank" rel="noopener" href="${link(row.number,f)}">${f}</a>`).join(""));
 }
-
-function video(label, url) {
-  return `<figure class="reel"><figcaption>${esc(label)}</figcaption>`
-    + (url ? `<video aria-label="${esc(label)}" src="${esc(url)}" controls muted playsinline preload="metadata"></video>`
-      : '<div class="video-empty">视频尚不可用</div>') + "</figure>";
+function cacheUsage(usage) {
+  const total = usage.input_tokens;
+  const details = usage.input_tokens_details;
+  const read = details?.cached_tokens ?? usage.cached_tokens ?? usage.cache_read_tokens ?? usage.cache_read_input_tokens;
+  const write = details?.cache_write_tokens ?? usage.cache_write_tokens ?? usage.cache_creation_tokens ?? usage.cache_creation_input_tokens;
+  const rate = total > 0 && Number.isFinite(read) && read <= total ? " ("+fmt(read/total,1,100)+"%)" : "";
+  return t("读 ","Read ")+fmt(read,0)+" / "+fmt(total,0)+rate+t(" · 写 "," · Write ")+fmt(write,0);
 }
-function viewer(run, rows, row, baseline, previous, best, scoreBest) {
-  const cameras = Object.keys(run.cameras || {});
-  if (!cameras.includes(camera)) camera = cameras.includes("top") ? "top" : cameras[0];
-  toggleButtons(byId("cameras"), cameras.map(id => [id, cameraNames[id] || id]), camera, "camera");
-
-  byId("round").innerHTML = '<option value="0">最新一轮</option>'
-    + rows.slice().reverse().map(r => `<option value="${r.number}">${roundName(r)}${r === best ? " · 采用" : ""}</option>`).join("");
-  byId("round").value = String(selectedRound);
-  const refs = {
-    source: ["源演示", null],
-    baseline: ["初始版本", baseline],
-    previous: ["上一轮", previous],
-    best: [run.plan?.selection ? "采用版本" : "历史最佳", best],
-    score: ["SSIM 最高", scoreBest === best ? null : scoreBest],
-  };
-  if (reference !== "source" && (!refs[reference][1] || refs[reference][1] === row)) reference = "source";
-  byId("reference").innerHTML = Object.entries(refs).filter(([key, [, r]]) => key === "source" || r && r !== row)
-    .map(([key, [label]]) => `<option value="${key}">${label}</option>`).join("");
-  byId("reference").value = reference;
-  const footage = r => r?.artifacts?.[`${camera}.mp4`] ? media(r.number, `${camera}.mp4`) : null;
-  const [leftLabel, leftRow] = refs[reference];
-  const left = leftRow ? footage(leftRow)
-    : run.cameras?.[camera]?.video ? media("source", camera) : null;
-  const right = footage(row);
-  const key = JSON.stringify([selectedTask, left, right, camera, row?.number]);
-  if (key !== videoKey) {
-    byId("videos").innerHTML = video(leftRow ? `${leftLabel} · ${roundName(leftRow)}` : leftLabel, left)
-      + video(row ? `本轮 · ${roundName(row)}` : "本轮重放", right);
-    byId("play").hidden = !left || !right;
-    byId("play").textContent = "同步播放";
-    videoKey = key;
-  }
-  const sheets = Array.isArray(row?.comparisons)
-    ? row.comparisons.filter(v => v?.camera === camera && typeof v?.file === "string") : [];
-  const frameKey = JSON.stringify([selectedTask, row?.number, camera, sheets.map(v => v.file)]);
-  if (byId("frames").dataset.key !== frameKey) {
-    byId("frames").dataset.key = frameKey;
-    byId("frames").innerHTML = sheets.length ? `<details><summary>查看对齐帧</summary>${sheets.map(v =>
-      `<img alt="同一视角与源帧编号的源演示和重放对照" loading="lazy" src="${media(row.number, v.file)}">`
-    ).join("")}</details>` : "";
-  }
-  const artifacts = [["scene.yaml", "场景"], ["job-log", "作业日志"], ["replay.yaml", "原生报告"],
-    ["operator-proposal.json", "本地修改"], ["operator-review.json", "本地复核"],
-    ["replay.npz", "轨迹"], ["visual.yaml", "视觉评分"], ["interaction-colliders.json", "碰撞记录"]];
-  const available = {"scene.yaml": true, "job-log": row?.job,
-    "operator-proposal.json": row?.operator_proposal,
-    "operator-review.json": row?.review?.provider === "local", ...row?.artifacts};
-  byId("artifacts").innerHTML = row ? artifacts.filter(([file]) => available[file])
-    .map(([file, label]) => `<a href="${media(row.number, file)}" target="_blank" rel="noopener">${label}</a>`).join("")
-    + toolLinks(row) : "";
-}
-
-function toolLinks(row) {
-  return (Array.isArray(row.tool_attempts) ? row.tool_attempts : []).filter(a => a?.id).map(attempt => {
-    const label = {
-      completed: "已执行", failed: "失败", rejected: "未匹配",
-      rejected_preflight: "重放前检查未通过",
-    }[attempt.status] || attempt.status;
-    const tool = `tool/${attempt.id}`;
-    const evidence = attempt.evidence || {};
-    return `<a title="${esc(attempt.reason || "")}" href="${media(row.number, tool)}"
-      target="_blank" rel="noopener">${esc(attempt.id)} · ${esc(label)}</a>`
-      + (evidence.metric_audit ? `<a href="${media(row.number, tool + "/audit")}"
-        target="_blank" rel="noopener">相机诊断</a>` : "")
-      + (evidence.surface_preview?.image ? `<a href="${media(row.number, tool + "/preview")}"
-        target="_blank" rel="noopener">表面预览</a>` : "");
-  }).join("");
-}
-
 function review(row) {
-  const finding = row?.review;
-  if (finding?.status !== "completed") {
-    byId("review").innerHTML = `<p class="empty">${esc(finding?.reason || "重放与评分完成后显示评审。")}</p>`;
-    return;
+  if (!row) return replace("review", t("等待首轮结果","Waiting for the first replay"));
+  const lines = [];
+  const add = (key,value)=>{ if (value) lines.push(`<p class="review-line"><small>${key}</small>${esc(value)}</p>`); };
+  const verdict = row.task?.status;
+  const reason = row.task?.reason;
+  const audit = Object.entries(row.physics?.checks||{}).filter(([,ok])=>ok!==true).map(([k])=>label(k));
+  add(t("物理审计","Physics audit"),audit.join(", ") || (Object.keys(row.physics?.checks||{}).length?t("通过","Passed"):t("未测量","Unavailable")));
+  const {focus:event,hanging,settling,precontact_motion}=row.physics || {};
+  const checks = row.physics?.item_checks || row.physics?.seated || row.physics?.placement?.contained;
+  if (checks) add(t("物体判据","Object predicates"), Object.entries(checks).map(([name,ok])=>
+    name+" · "+(ok?t("通过","Passed"):t("未通过","Failed"))).join(" / "));
+  for (const [name, m] of Object.entries(precontact_motion || {})) {
+    add(m.first_robot_s == null ? t("未记录到机械臂接触","No recorded robot contact") : t("机械臂接触前","Before robot contact"),
+        [name,fmt(m.max_mm,2)+" mm",fmt(m.peak_s,3)+" s"].join(" · "));
+    if (m.load_path?.length) add(t("此前的接触顺序","Earlier contacts"),
+        m.load_path.map(([source,time,target])=>source+" → "+target+" ("+fmt(time,3)+" s)").join(" · "));
   }
-  const plan = finding.plan;
-  byId("review").innerHTML = `<dl>
-    <dt>${roundName(row)} · 主要问题</dt><dd>${esc(finding.assessment)}</dd>
-    <dt>判断依据</dt><dd>${esc(finding.evidence)}</dd>
-    <dt>下一轮优先项</dt><dd class="priority">${esc(finding.priority)}</dd>
-    ${plan ? `<dt>重建目标</dt><dd>${esc(plan.goal)}</dd>
-    <dt>主要假设</dt><dd>${esc(plan.hypothesis)}</dd>
-    <dt>备选解释</dt><dd>${esc(plan.alternative)}</dd>
-    <dt>准备与改动</dt><dd><ol>${(Array.isArray(plan.steps) ? plan.steps : []).filter(Boolean).map(step => `<li>${esc(step.change)}${step.tool_id ? ` · ${esc(step.tool_id)}` : ""}</li>`).join("")}</ol></dd>
-    <dt>如何检验</dt><dd>${esc(plan.check)}</dd>
-    <dt>未达到预期</dt><dd>${esc(plan.if_rejected)}</dd>` : ""}
-    <dt>提升判断</dt><dd>${esc(labels[finding.remaining_gain])}</dd>
-    ${finding.reference_finish ? `<dt>参考图完成度</dt><dd>${esc(labels[finding.reference_finish])}
-      ${finding.reference_gap ? ` · ${esc(finding.reference_gap)}` : ""}</dd>` : ""}
-    ${row.selection ? `<dt>采用决定</dt><dd>${esc(labels[row.selection])}${row.paired_round ? ` · 对照第 ${esc(row.paired_round)} 轮` : ""}</dd>` : ""}
-  </dl>`;
-}
-
-function scoresTable(row, baseline, previous, best) {
-  if (!row) {
-    byId("metrics").innerHTML = '<p class="empty">首轮重放完成后显示评分。</p>';
-    return;
+  if (hanging) add(t("挂架承重","Rack support"), (hanging.supported || []).join(", ") || "—");
+  if (settling) {
+    const gaps = [[settling.home,t("待归位","Away from home")],[settling.released,t("待松爪","Gripper closed")],[settling.still,t("仍在运动","Still moving")]];
+    add(t("连续稳定时间","Stable interval"), [fmt(settling.dwell_s,3)+" / "+fmt(settling.required_s,3)+" s",...gaps.filter(([ok])=>!ok).map(([,name])=>name)].join(" · "));
   }
-  const refs = [baseline, previous, best];
-  function cell(value, current, digits, scale, direction, ref) {
-    if (!ref) return "<td>—</td>";
-    let delta = "";
-    if (ref !== row && known(value) && known(current)) {
-      const change = current - value;
-      if (Math.abs(change * scale) >= 0.5 * 10 ** -digits) {
-        const tone = change * direction > 0 ? "better" : "worse";
-        delta = `<small class="delta-${tone}">本轮 ${change > 0 ? "+" : "−"}${number(Math.abs(change), digits, scale)}</small>`;
-      }
-    }
-    return `<td class="metric">${number(value, digits, scale)}${delta}</td>`;
+  if (event) add(event.settling?t("末段检查","Final interval"):t("接触疑点","Contact check"),[event.arm,event.subject||t("空抓","Empty grasp"),
+      fmt(event.start_s,2)+"–"+fmt(event.end_s,2)+" s"].join(" · "));
+  add(t("判定依据","Outcome"),label(reason));
+  add(t("场景变化","Scene change"),row.change);
+  if (row.new_task_binding) add(t("评分几何","Scoring geometry"),
+    t("独立版本 ","Separate version ") + (row.task_binding || "").slice(0,8));
+  for (const tool of row.tools) {
+    const text=esc(tool.id)+" · "+esc(label(tool.status));
+    lines.push(offline?text:`<a href="${link(row.number,"tool/"+tool.id)}">${text}</a>`);
   }
-  const data = metrics.filter(([group, field]) => field !== "lpips_mean" ||
-    [row, ...refs].some(r => known(r?.[group]?.metrics?.[field]))).map(([group, field, label, scale, digits, direction]) => {
-    const current = row[group]?.metrics?.[field];
-    return `<tr><td>${label}</td>${cell(current, current, digits, scale, direction, row)}
-      ${refs.map(ref => cell(ref?.[group]?.metrics?.[field], current, digits, scale, direction, ref)).join("")}</tr>`;
-  }).join("");
-  const view = Object.entries(row.visual?.views || {}).map(([id, values]) =>
-    `${esc(cameraNames[id] || id)} ${number(values?.ssim_mean)} (${esc(values?.frames)} 帧)`).join("　");
-  const edgeNames = {
-    top_table_back: "顶部桌后沿", top_table_left: "顶部桌左沿",
-    top_table_right: "顶部桌右沿", top_plate_back: "顶部安装板后沿",
-    left_table_back: "左腕桌沿", right_table_back: "右腕桌沿",
-  };
-  const outlines = Object.entries(row.fixture_boundary_evidence?.observations || {})
-    .filter(([, e]) => e)
-    .map(([id, e]) => `<tr><td>${esc(edgeNames[id] || id)}（帧 ${esc(e.frame)}）</td>
-      ${[row, ...refs].map(ref => cell(ref?.fixture_boundary_evidence?.observations?.[id]?.median_px,
-        e.median_px, 1, 1, -1, ref)).join("")}</tr>`).join("");
-  const placed = row.physics?.predicate?.placement;
-  const settling = placed
-    ? `严格静止诊断 ${placed.strict_settling ? "通过" : "未达阈值"}` : "";
-  byId("metrics").innerHTML = `<table>
-    <thead><tr><th scope="col">指标</th><th scope="col">本轮 · ${roundName(row)}</th>
-      <th scope="col">初始 · ${roundName(baseline)}</th><th scope="col">上轮 · ${roundName(previous)}</th>
-      <th scope="col">最佳 · ${roundName(best)}</th></tr></thead>
-    <tbody><tr><td>任务结果</td>${[row, ...refs].map(ref => `<td>${ref ? pill(ref.task?.status || "unavailable") : "—"}</td>`).join("")}</tr>
-    ${data}
-    ${outlines ? `<tr><th colspan="5" scope="rowgroup">可见边界误差中位数（px）</th></tr>${outlines}` : ""}
-    </tbody></table>
-    ${[row.visual?.reason, row.physics?.reason, settling, view,
-       row.fixture_boundary_evidence?.reason].filter(Boolean)
-      .map(detail => `<p class="metric-note">${esc(detail)}</p>`).join("")}`;
+  for (const m of row.measurements || []) add(t("评审测量","Review measurement"),
+    [m.tool,label(m.status),m.reason].filter(Boolean).join(" · "));
+  const r = row.review || {};
+  const forward = row.next_review?.status==="completed" ? row.next_review : r;
+  add(t("主要问题","Finding"),r.assessment || (r.status!=="local_review" && r.reason));
+  add(t("证据","Evidence"),r.evidence);
+  add(t("下一步","Next experiment"),forward.experiment?.change || forward.priority || forward.plan?.goal);
+  add(t("假设","Hypothesis"),forward.plan?.hypothesis);
+  add(t("备选解释","Alternative"),forward.plan?.alternative);
+  add(t("验证","Check"),forward.experiment?.prediction || forward.plan?.check);
+  add(t("回退","Fallback"),forward.experiment?.veto || forward.plan?.if_rejected);
+  add(t("最近阻塞","Latest blocker"),row===detail.rounds.at(-1) ? detail.stop_detail : "");
+  if (row===detail.rounds.at(-1) && detail.recovery) {
+    const {owner,next_action,remaining_replays,gpu_remaining_s} = detail.recovery;
+    if (owner) add(t("接手角色","Next owner"),en ? owner : (ownerZh[owner] || owner));
+    add(t("后续动作","Next action"),en ? next_action : (recoveryZh[detail.stop] || "从回执恢复未完成的环节。"));
+    const replays=remaining_replays===null?t("无固定上限","Uncapped"):fmt(remaining_replays,0);
+    add(t("本次剩余重放和 GPU 时间","Remaining replays and GPU time"),replays+" · "+fmt(gpu_remaining_s/3600,2)+" h");
+  }
+  const timings = r.calls?.map(c=>[c.provider?.model, c.provider?.effort, c.provider?.failure,
+    t("首个输出 ","First output ")+fmt(c.provider?.first_output_s,1)+" s",
+    t("总计 ","Total ")+fmt(c.elapsed_s,1)+" s"].filter(Boolean).join(" · "));
+  add(t("模型用时","Model time"),timings?.join(" / "));
+  const reviews = [...(r.calls || []), ...(row.next_review?.calls || [])].filter(c=>!c.role || c.role==="reviewer").map(c=>c.provider?.usage).filter(Boolean);
+  for (const [title,usage] of [[t("评审缓存 · token","Reviewer cache · tokens"),reviews],
+                               [t("场景架构师缓存 · token","Scene Architect cache · tokens"),row.architect_usage || []]]) {
+    if (usage.length) add(title,usage.map(cacheUsage).join(" | "));
+  }
+  add(t("采用决定","Decision"),label(row.selection));
+  replace("review",`<b class="${verdict==="success"?"pass":"fail"}">${esc(label(verdict))}</b>`+lines.join(""));
 }
-
-function history(rows, row, best, scoreBest) {
-  byId("history").innerHTML = rows.length ? `<table>
-    <thead><tr><th scope="col">轮次</th><th scope="col">本轮改动</th>
-      <th scope="col">任务结果</th><th scope="col">SSIM</th><th scope="col">关节 RMSE (rad)</th>
-      <th scope="col">穿透 (mm)</th></tr></thead>
-    <tbody>${rows.slice().reverse().map(run => `<tr class="${run === row ? "selected" : ""}">
-      <td class="roundno"><button data-round="${run.number}" type="button">${run.number}</button>
-        ${run === best ? '<span class="pill ok">采用</span>' : ""}
-        ${run === scoreBest ? '<span class="pill">SSIM 最高</span>' : ""}</td>
-      <td>${esc(run.change)}${run.parent ? `<small>基于第 ${esc(run.parent)} 轮</small>` : ""}</td>
-      <td>${pill(run.task?.status || "unavailable")} ${run.task?.status === "success" ? "" : `<small>${esc(run.task?.reason)}</small>`}</td>
-      <td>${number(run.visual?.metrics?.ssim_mean)}</td>
-      <td>${number(run.physics?.metrics?.joint_rmse_max_rad, 5)}</td>
-      <td>${number(run.physics?.metrics?.penetration_max_m, 3, 1000)}</td></tr>`).join("")}</tbody></table>`
-    : '<p class="empty">等待第 1 轮重放。</p>';
+function historyTable(row) {
+  const cols=[t("轮次","Round"),t("任务","Task"),"SSIM","PSNR (dB)","LPIPS", t("时序残差","Temporal"),
+    t("关节误差 (rad)","Joint error (rad)"),t("穿透 (mm)","Penetration (mm)"),t("回放 (s)","Replay (s)")];
+  const rows=[...detail.rounds].reverse().map(r=>{
+    const v=r.visual.metrics||{}, p=r.physics.metrics||{};
+    const cells=[label(r.task?.status),fmt(v.ssim_mean,4),fmt(v.psnr_db_mean,2),fmt(v.lpips_mean),
+      fmt(v.temporal_error_mean,4),fmt(p.joint_rmse_max_rad,5),fmt(p.penetration_max_m,3,1000),
+      fmt(r.native_elapsed_s,1)];
+    const chosen=r.seed_evidence?t("历史证据","Recorded evidence"):r.number===detail.best_round?t("已采用","Adopted"):r.number===detail.best_diagnostic_round?t("诊断版","Diagnostic"):"";
+    const start=Number.isInteger(r.recording_start)?t(" · 累计 "," · Start ")+r.recording_start:"";
+    return `<tr class="${row===r?"chosen":""}"><td><button data-round="${r.number}">#${r.number} ${chosen}${start}</button></td>`+
+      cells.map(c=>`<td>${esc(c)}</td>`).join("")+"</tr>";
+  });
+  replace("history",rows.length ? "<table><thead><tr>"+cols.map(c=>"<th>"+c+"</th>").join("")+
+    "</tr></thead><tbody>"+rows.join("")+"</tbody></table>" : "—");
+  el("metrics").textContent=Object.entries(row?.visual?.views||{}).map(([k,v])=>
+    label(k)+" SSIM "+fmt(v.ssim_mean,4)).join("   /   ");
 }
-
 function render() {
-  const tabs = runs.flatMap((r, i) =>
-    r ? [[i, name(r), [r.run_label, labels[r.status]].filter(Boolean).join(" · ")]] : []);
-  byId("empty-runs").hidden = tabs.length > 0;
-  byId("run-content").hidden = tabs.length === 0;
-  if (!tabs.length) {
-    byId("tasks").replaceChildren();
-    delete byId("tasks").dataset.key;
-    return;
-  }
-  if (!runs[selectedTask]) {
-    selectedTask = tabs.at(-1)[0];
-    selectedRound = 0;
-    camera = undefined;
-    reference = "source";
-  }
-  const run = runs[selectedTask];
-  const rows = [...(run.rounds || []), ...(run.pending?.task ? [run.pending] : [])];
-  const best = rows.find(r => r.number === run.best_round);
-  const scoreBest = rows.find(r => r.number === run.score_best_round);
-  const baseline = rows.find(r => r.visual?.status === "measured" || r.physics?.status === "measured")
-    || rows[0];
-  const row = rows.find(r => r.number === selectedRound) || rows.at(-1);
-  const previous = rows.find(r => r.number === row?.number - 1);
-  const tabKey = JSON.stringify([tabs, selectedTask]);
-  if (byId("tasks").dataset.key !== tabKey) {
-    toggleButtons(byId("tasks"), tabs, selectedTask, "task");
-    byId("tasks").dataset.key = tabKey;
-  }
-  overview(run, rows, best);
-  viewer(run, rows, row, baseline, previous, best, scoreBest);
+  heading();
+  if (!detail) return;
+  const selected = +el("round").value;
+  const options = [`<option value="0">${t("最新一轮","Latest round")}</option>`,
+    ...[...detail.rounds].reverse().map(r=>`<option value="${r.number}">#${r.number}</option>`)];
+  replace("round",options.join(""));
+  el("round").value=String(detail.rounds.some(r=>r.number===selected)?selected:0);
+  const row=current();
+  viewer(row);
   review(row);
-  scoresTable(row, baseline, previous, best);
-  history(rows, row, best, scoreBest);
+  historyTable(row);
 }
-document.addEventListener("click", event => {
-  const button = event.target.closest("button");
-  if (!button) return;
-  const {task, round, camera: nextCamera} = button.dataset;
-  if (task !== undefined) {
-    selectedTask = Number(task);
-    const url = new URL(window.location.href);
-    url.searchParams.set("run", task);
-    window.history.replaceState(null, "", url);
-    selectedRound = 0;
-    camera = undefined;
-    reference = "source";
-  } else if (round !== undefined) selectedRound = Number(round);
-  else if (nextCamera !== undefined) camera = nextCamera;
-  else return;
+function localize() {
+  document.documentElement.lang=languages[Number(en)];
+  document.querySelectorAll("[data-zh]").forEach(e=>e.textContent=t(e.dataset.zh,e.dataset.en));
+  el("language").textContent=t("English","中文");
+  for(const [id,zh,english] of [["tasks","实验","Runs"],["cameras","相机","Cameras"],
+    ["round","轮次","Round"],["reference","对照","Reference"]])
+    el(id).setAttribute("aria-label",t(zh,english));
+  el("connection").textContent=offline?t("离线快照 ","Snapshot ")+offline.at:t("本机连接","Local");
   render();
-});
-byId("round").addEventListener("change", event => { selectedRound = Number(event.target.value); render(); });
-byId("reference").addEventListener("change", event => { reference = event.target.value; render(); });
-byId("play").addEventListener("click", async event => {
-  const videos = Array.from(byId("videos").querySelectorAll("video"));
-  const button = event.currentTarget;
-  if (videos.some(video => !video.paused)) {
-    videos.forEach(video => video.pause());
-    button.textContent = "同步播放";
-    return;
+}
+el("language").onclick=()=>{
+  en=!en;
+  localStorage.setItem("language",languages[Number(en)]);
+  url.searchParams.set("lang",languages[Number(en)]);
+  if (!offline) history.replaceState(null,"",url);
+  localize();
+};
+el("round").onchange=el("reference").onchange=render;
+el("play").onclick=async()=>{
+  const videos=Array.from(el("videos").querySelectorAll("video"));
+  playing=!playing;
+  if (!playing) videos.forEach(v=>v.pause());
+  else {
+    const start=videos.some(v=>v.ended)?0:Math.max(...videos.map(v=>v.currentTime));
+    try {await Promise.all(videos.map(v=>{v.currentTime=start;return v.play();}));}
+    catch {playing=false;videos.forEach(v=>v.pause());}
   }
-  const start = Math.max(...videos.map(video => video.currentTime));
-  try {
-    await Promise.all(videos.map(video => {
-      video.currentTime = video.ended || start >= video.duration ? 0 : start;
-      return video.play();
-    }));
-    button.textContent = "暂停对照";
-  } catch {
-    videos.forEach(video => video.pause());
-    button.textContent = "同步播放";
-  }
+  viewer(current());
+};
+document.addEventListener("click",event=>{
+  const data=event.target.dataset;
+  if (data.task!==undefined) {
+    active=Number(data.task);
+    detail=revision=camera=undefined;
+    el("round").value="0";
+    el("reference").value="source";
+    url.searchParams.set("run",active);
+    if(!offline) history.replaceState(null,"",url);
+    openRun().catch(()=>{revision=undefined;});
+  } else if (data.camera) {camera=data.camera;render();}
+  else if (data.round) {el("round").value=data.round;render();}
 });
+async function openRun() {
+  if (!runs[active]) active=runs.findIndex(Boolean);
+  const index=active, summary=runs[index];
+  if (offline) detail=summary;
+  else if (!summary?.version) detail=revision=undefined;
+  else if (revision!==summary.version) {
+    const result=await fetch("/api/run/"+index,{cache:"no-store"});
+    if (!result.ok) throw Error(result.status);
+    const doc=await result.json();
+    if(index!==active || summary.version!==runs[index]?.version) return;
+    detail=doc;
+    revision=summary.version;
+  }
+  render();
+}
+let delay=1000;
 async function poll() {
   try {
-    const response = await fetch("/api/runs", {cache: "no-store"});
-    if (!response.ok) throw new Error(response.status);
-    const payload = await response.text();
-    if (payload !== lastPayload) {
-      runs = JSON.parse(payload);
-      render();
-      lastPayload = payload;
-    }
-    const live = runs.some(run => run?.status === "running");
-    byId("connection").dataset.state = live ? "live" : "ready";
-    byId("connection").textContent = live ? "重放进行中" : "本地工作台";
+    const response=await fetch("/api/watch",{cache:"no-store",headers:tag?{"If-None-Match":tag}:{}});
+    if(response.status!==304) {
+      if(!response.ok) throw Error(response.status);
+      runs=await response.json();
+      await openRun();
+      tag=response.headers.get("etag");
+    } else if (!detail && runs[active]?.version) await openRun();
+    delay=document.hidden?5000:1000;
+    el("connection").textContent=t("本机连接","Local");
   } catch {
-    byId("connection").dataset.state = "offline";
-    byId("connection").textContent = "读取中断，正在重试";
+    tag="";
+    el("connection").textContent=t("连接中断，正在重试","Disconnected, retrying");
+    delay=Math.min(10000,delay*2);
   }
-  setTimeout(poll, 3000);
+  setTimeout(poll,delay);
 }
-poll();
+localize();
+if (offline) {runs=offline.runs;openRun();} else poll();

@@ -5,8 +5,9 @@ isaac_python: ${isaac_python}
 robodojo: ${robodojo}
 robot_asset: ${robot_asset}
 budget: ${project}/workbench/example/budget.yaml
-replay_source: wire
-max_rounds: 10
+replay_source: state-trajectory
+max_rounds: 5
+# support_instance: table  # require nominal clearance over a known horizontal box
 early_stop:
   patience: 3
   min_ssim: 0.002
@@ -14,11 +15,11 @@ early_stop:
   min_penetration_m: 0.0001
 replay_timeout_s: 900
 agents: null
-# To enable hosted owner/reviewer roles, replace null with this mapping.
+# To enable hosted Scene Architect and comparison reviewer roles, replace null with this mapping.
 # agents:
 #   executable: ${codex}
 #   model: gpt-6.2-sol
-#   owner_effort: high
+#   architect_effort: high
 #   reviewer_effort: medium
 #   timeout_s: 240
 # tool_profile: ${project}/configs/reconstruction/tools.example.yaml

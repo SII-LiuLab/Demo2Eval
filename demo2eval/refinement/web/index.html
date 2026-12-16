@@ -3,57 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>demo2eval · 重放工作台</title>
+  <title>Demo2Eval</title>
   <link rel="stylesheet" href="/style.css">
-  <script defer src="/app.js"></script>
 </head>
 <body>
-  <header class="masthead">
-    <div class="shell titlebar">
-      <strong class="brand">demo2eval</strong>
-      <h1>重放工作台</h1>
-      <p id="connection" role="status">读取运行记录</p>
-    </div>
-  </header>
+  <header><div class="shell bar">
+    <strong>Demo2Eval</strong><span data-zh="重放工作台" data-en="Replay workbench"></span>
+    <span id="connection" role="status"></span><button id="language" type="button">English</button>
+  </div></header>
   <main class="shell">
-    <nav id="tasks" class="tasks" aria-label="运行记录"></nav>
-    <section id="empty-runs" class="empty-runs" hidden>
-      <h2>打开一条重放记录</h2>
-      <p>启动 <code>demo2eval refine</code> 后，对应的运行就会出现在这里。已有记录可通过 <code>demo2eval dashboard RUN_DIR</code> 加入。</p>
-    </section>
-    <div id="run-content" hidden>
-      <section id="overview" class="overview" aria-label="任务概况"></section>
+    <nav id="tasks"></nav>
+    <p id="empty" hidden></p>
+    <div id="active" hidden>
+      <div class="bar heading"><h1 id="task"></h1><span id="status"></span></div>
+      <div id="overview"></div>
       <div class="workspace">
-        <section class="viewer panel" aria-labelledby="viewer-title">
-          <div class="section-head">
-            <h2 id="viewer-title">重放对照</h2>
-            <div class="selects">
-              <label>查看 <select id="round" aria-label="查看轮次"></select></label>
-              <label>左侧 <select id="reference" aria-label="左侧对照"></select></label>
-            </div>
-          </div>
-          <div class="camera-bar">
-            <nav id="cameras" aria-label="相机视角"></nav>
-            <button id="play" type="button" hidden>同步播放</button>
+        <section>
+          <div class="controls">
+            <nav id="cameras"></nav>
+            <select id="round"></select><select id="reference"></select>
           </div>
           <div id="videos"></div>
+          <button id="play" hidden></button>
           <div id="frames"></div>
-          <nav id="artifacts" aria-label="本轮产物"></nav>
+          <div id="artifacts"></div>
         </section>
-        <aside class="panel review" aria-labelledby="review-title">
-          <div class="section-head"><h2 id="review-title">评审</h2></div>
-          <div id="review"></div>
-        </aside>
-        <section class="panel scores" aria-labelledby="metrics-title">
-          <div class="section-head"><h2 id="metrics-title">评分对比</h2><span class="quiet">固定源帧 · PhysX 读回</span></div>
-          <div id="metrics" class="table-scroll"></div>
-        </section>
+        <aside><h2 data-zh="本轮诊断" data-en="Round review"></h2><div id="review"></div></aside>
       </div>
-      <section class="panel" aria-labelledby="history-title">
-        <div class="section-head"><h2 id="history-title">重放记录</h2></div>
-        <div id="history" class="table-scroll"></div>
+      <section><h2 data-zh="评估与重放记录" data-en="Metrics and replay history"></h2>
+        <div id="history"></div><div id="metrics"></div>
       </section>
     </div>
   </main>
+  <script src="/app.js"></script>
 </body>
 </html>

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
+import hashlib
 import json
 import mimetypes
 import os
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from functools import lru_cache
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -63,7 +66,8 @@ def _job_status(root: Path, state: dict, pending: dict) -> dict | None:
         parent = f"{state['id']}:{pending['number']}:{pending['attempt']}"
         with closing(sqlite3.connect(_ledger(root).as_uri() + "?mode=ro", uri=True)) as db:
             row = db.execute(
-                "SELECT id,state,result FROM runs WHERE parent=? ORDER BY rowid DESC LIMIT 1",
+                "SELECT id,state,result,started FROM runs WHERE parent=? "
+                "ORDER BY rowid DESC LIMIT 1",
                 (parent,),
             ).fetchone()
             if not row:
@@ -76,13 +80,19 @@ def _job_status(root: Path, state: dict, pending: dict) -> dict | None:
         reason = json.loads(row[2] or "{}").get("error")
         if row[1] == "queued" and wait:
             reason = json.loads(wait[0]).get("reason")
-        return {"state": row[1], "job": row[0], "reason": reason}
+        return {"state": row[1], "job": row[0], "reason": reason, "started": row[3] is not None}
     except (AttributeError, KeyError, OSError, ValueError, sqlite3.Error):
         return None
 
 
+@lru_cache(maxsize=32)
+def _load_state(root, stamp):
+    return _document(root / "run.json")
+
+
 def _read(root: Path) -> dict:
-    state = _document(root / "run.json")
+    stamp = (root / "run.json").stat()
+    state = dict(_load_state(root, (stamp.st_ino, stamp.st_mtime_ns, stamp.st_size)))
     for field in ("task", "status"):
         if not isinstance(state.get(field), str) or not state[field]:
             raise ValueError(f"run.json requires a nonempty {field}")
@@ -103,6 +113,7 @@ def _read(root: Path) -> dict:
             or not isinstance(pending.get("stage"), str)
         ):
             raise ValueError("run.json pending round is incomplete")
+        state["pending"] = pending = dict(pending)
         progress = root / pending["directory"] / "progress.json"
         try:
             record = _document(progress)
@@ -185,6 +196,147 @@ def _media(root: Path, tokens: list[str]) -> Path | None:
     return None
 
 
+def _fields(source, names):
+    return {key: source[key] for key in names.split() if key in source}
+
+
+def _architect_usage(directory):
+    from demo2eval.refinement.responses import _usage
+
+    for path in sorted(directory.glob("scene_architect-*/receipt.json")):
+        try:
+            provider = _document(path).get("provider")
+        except (OSError, ValueError):
+            continue
+        if isinstance(provider, dict) and (usage := _usage(provider.get("usage"))):
+            yield usage
+
+
+def _public_row(row, directory):
+    result = _fields(
+        row,
+        "number change selection paired_round new_best native_elapsed_s "
+        "native_state operator_proposal job task scoring_elapsed_s seed_evidence task_binding",
+    )
+    result["artifacts"] = list(row.get("artifacts", {}))
+    result["comparisons"] = [dict(view) for view in row.get("comparisons", [])]
+    for k in ("visual", "physics"):
+        result[k] = _fields(row.get(k, {}), "status metrics checks focus views item_checks")
+    physics = row.get("physics", {})
+    result["physics"].update(
+        _fields(physics.get("predicate") or {}, "hanging settling seated placement")
+    )
+    result["physics"].update(_fields(physics.get("trace_summary") or {}, "precontact_motion"))
+    comparisons = row.get("comparison") or {}
+    if (prior := comparisons.get("previous")) and prior.get("same_task_binding") is False:
+        result["new_task_binding"] = True
+    result["review"] = _fields(
+        row.get("review", {}),
+        "status reason assessment evidence priority plan provider evidence_elapsed_s calls",
+    )
+    if experiment := row.get("review", {}).get("experiment"):
+        result["review"]["experiment"] = _fields(experiment, "change prediction veto")
+    result["next_review"] = _fields(row.get("next_review", {}), "status reason priority plan calls")
+    result["architect_usage"] = list(_architect_usage(directory))
+    result["tools"] = [
+        _fields(t, "id status methods operation reason") for t in row.get("tool_attempts", [])
+    ]
+    result["measurements"] = [
+        _fields(measurement, "tool status reason")
+        for review in (row.get("review", {}), row.get("next_review", {}))
+        for measurement in review.get("new_measurements", ())
+    ]
+    return result
+
+
+def _summary(root):
+    try:
+        stamp = (root / "run.json").stat().st_mtime_ns
+        row = _read(root)
+        current = row.get("pending") or {}
+        job = current.get("job_status") or {}
+        return dict(
+            task=row["task"],
+            status=row["status"],
+            run_label=root.parent.name,
+            version=f"{stamp}:{job.get('state', '')}:{job.get('started', '')}",
+            stage=current.get("stage") or row.get("active_stage"),
+            progress=current.get("progress"),
+            tool=current.get("tool_active"),
+            job=current.get("job_status"),
+        )
+    except FileNotFoundError:
+        return dict(status="waiting", task=root.name)
+    except (OSError, ValueError, TypeError, KeyError):
+        return dict(status="record_error", task=root.name)
+
+
+def _detail(root, *, extra_ledgers=()):
+    from demo2eval.refinement.verify import recording_starts
+
+    run = _read(root)
+    result = _fields(run, "task episode best_round score_best_round best_diagnostic_round")
+    result["plan"] = _fields(
+        run.get("plan", {}),
+        "budget recording_max_starts diagnostic engineering replay_source "
+        "gripper_source agent_model methods",
+    )
+    stop = run.get("stop") or {}
+    result.update(stop=stop.get("reason"), stop_detail=stop.get("detail"))
+    result["recovery"] = _fields(stop, "owner next_action remaining_replays gpu_remaining_s")
+    result["cameras"] = {k: bool(v.get("video")) for k, v in run.get("cameras", {}).items()}
+    starts = recording_starts(root, strict=bool(extra_ledgers), extra_ledgers=extra_ledgers)
+    result["recording_starts"] = len(starts) if starts else run.get("recording_starts")
+    result["rounds"] = [
+        dict(
+            _public_row(r, root / "rounds" / f"{r['number']:03d}"),
+            recording_start=starts.get(r.get("job")),
+        )
+        for r in run.get("rounds", [])
+    ]
+    return result
+
+
+def export_report(roots, path, *, extra_ledgers=()):
+    """Self-contained read-only snapshot with attested image pairs, no video dependencies."""
+    from demo2eval.runtime.provenance import digest
+
+    data = []
+    for root in roots:
+        run = {**_summary(root), **_detail(root, extra_ledgers=extra_ledgers)}
+        run["job"] = None
+        for row in run["rounds"]:
+            for view in row["comparisons"]:
+                file = _media(root, [str(row["number"]), *view["file"].split("/")])
+                if file and file.is_file() and digest(file) == view.get("sha256"):
+                    view["image"] = (
+                        "data:image/jpeg;base64," + base64.b64encode(file.read_bytes()).decode()
+                    )
+        data.append(run)
+    html = (
+        (WEB / "index.html")
+        .read_text()
+        .replace(
+            '<link rel="stylesheet" href="/style.css">',
+            "<style>" + (WEB / "style.css").read_text() + "</style>",
+        )
+    )
+    snapshot = json.dumps(
+        {"at": time.strftime("%Y-%m-%d %H:%M %z"), "runs": data}, ensure_ascii=False
+    )
+    snapshot = re.sub(r"/home/[^\\s\\\"]+", "[local]", snapshot).replace("<", r"\\u003c")
+    body = (
+        "<script>window.snapshot="
+        + snapshot
+        + "</script><script>"
+        + (WEB / "app.js").read_text()
+        + "</script>"
+    )
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with path.open("x", encoding="utf-8") as out:
+        out.write(html.replace('<script src="/app.js"></script>', body))
+
+
 def _server(directory: Path, port: int, instance: str):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -195,6 +347,34 @@ def _server(directory: Path, port: int, instance: str):
                 return
             if url == "/api/instance":
                 self.send_bytes(instance.encode(), "text/plain")
+                return
+            if url == "/api/watch":
+                data = [_summary(root) if root else None for root in _runs(directory)]
+                payload = json.dumps(data, ensure_ascii=False).encode()
+                etag = '"' + hashlib.sha256(payload).hexdigest() + '"'
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.send_header("ETag", etag)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                return
+            if match := re.fullmatch(r"/api/run/(\d+)", url):
+                roots = _runs(directory)
+                index = int(match[1])
+                if index < len(roots) and roots[index]:
+                    try:
+                        self.send_bytes(
+                            json.dumps(_detail(roots[index])).encode(), "application/json"
+                        )
+                        return
+                    except (OSError, ValueError, TypeError, KeyError):
+                        pass
+                self.send_error(404)
                 return
             if url == "/api/runs":
                 data = []
@@ -362,7 +542,6 @@ def open_dashboard(
         registered = _runs(directory)
         additions = [path.resolve() for path in runs]
         if remove:
-            # Leave vacant positions so bookmarked run and media URLs retain their identity.
             roots = [None if path in additions else path for path in registered]
         else:
             new = dict.fromkeys(path for path in additions if path not in registered)
