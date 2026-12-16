@@ -1,5 +1,3 @@
-"""Reject manual physical-state corrections during episodes, independently of task scoring."""
-
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -29,24 +27,29 @@ def rigid_body_dynamics(environment) -> dict:
             and (eigenvalues > 0).all()
         )
         expected = None
+        inertia_field = "expected_box_principal_inertia_kg_m2"
         if asset.shape == "box" and asset.collision == "primitive":
             dimensions = np.asarray(asset.dimensions_m)
             expected = asset.physics.mass_kg * (np.sum(dimensions**2) - dimensions**2) / 12
             valid &= bool(
                 np.allclose(np.sort(eigenvalues), np.sort(expected), rtol=0.02, atol=1e-10)
             )
+        if asset.collision_cooking and asset.collision_cooking.tetrahedra:
+            from demo2eval.reconstruction.geometry import mass_properties
+
+            inertia_field = "expected_principal_inertia_kg_m2"
+            expected = mass_properties(asset).inertia_kg_m2
+            valid &= bool(
+                np.allclose(np.sort(eigenvalues), np.sort(expected), rtol=1e-4, atol=1e-10)
+            )
         bodies[name] = {
             "expected_mass_kg": asset.physics.mass_kg,
             "loaded_mass_kg": mass,
             "loaded_inertia_kg_m2": inertia.tolist(),
-            "expected_box_principal_inertia_kg_m2": (
-                expected.tolist() if expected is not None else None
-            ),
+            inertia_field: (expected.tolist() if expected is not None else None),
             "valid": valid,
         }
         if asset.physics.contact_stiffness_n_m is not None:
-            # PhysX represents an enabled force spring as negative restitution.
-            # Check the live tensor as well as the bound USD material below.
             properties = obj._rigid_prim_view._physics_view.get_material_properties()[0]
             if hasattr(properties, "cpu"):
                 properties = properties.cpu().numpy()
@@ -84,19 +87,51 @@ def rigid_body_dynamics(environment) -> dict:
     }
 
 
-def validate_reference_protocol(scene: SceneSpec, report: dict, names: tuple[str, ...]):
-    actual = report.get("actuator_drive_types", {})
-    for name in names:
-        robot = next(robot for robot in scene.robots if robot.name == name)
-        modes = {group.drive_type for group in robot.actuators}
-        if len(modes) != 1 or name not in actual:
-            raise ValueError("contact anchor lacks a verified actuator drive protocol")
-        if not actual[name].get("valid") or actual[name]["requested"] != next(iter(modes)):
-            raise ValueError("contact anchor used different actuator gain semantics")
+def require_hard_servo(scene: SceneSpec, source: str, report=None) -> None:
+    """Verify the recorded-motion replay profile without modifying the policy plant."""
+    if not scene.robots:
+        return
+    if scene.execution_profile != "replay" or source != "state-trajectory":
+        raise ValueError(
+            "hard servo requires a replay profile and measured state-trajectory targets"
+        )
+    for robot in scene.robots:
+        if not robot.actuators:
+            raise ValueError(f"{robot.name} lacks replay drive bindings")
+        for group in robot.actuators:
+            arm = bool(set(group.joints) & set(robot.joints))
+            floor = 1600 if arm else 5000
+            label = f"{robot.name}/{group.name}"
+            if (
+                group.drive_type != "force"
+                or group.stiffness < floor
+                or group.damping < 40
+                or group.command_delay_s != 0
+            ):
+                raise ValueError(
+                    f"{label}: hard servo requires zero-delay force drives, Kp >= {floor}, Kd >= 40"
+                )
+            if report is not None:
+                target = report["actuator_drive_types"][robot.name]
+                actual = target["groups"][group.name]
+                if not (
+                    report["execution_profile"] == "replay"
+                    and target["valid"] is True
+                    and target["requested"] == "force"
+                    and actual["valid"] is True
+                    and report["controller_delay_s"][robot.name][group.name] == 0
+                    and all(
+                        len(actual["physx_" + k]) == len(group.joints)
+                        and np.allclose(
+                            actual["physx_" + k], getattr(group, k), rtol=1e-5, atol=1e-6
+                        )
+                        for k in ("stiffness", "damping")
+                    )
+                ):
+                    raise ValueError(f"{label}: physical drive readback differs from hard servo")
 
 
 def _analytic_box(prim, actor, dimensions_m, unit):
-    """Read the analytic collider actually used by PhysX; a Cube has no cooked mesh."""
     from pxr import Gf, Usd, UsdGeom
 
     transform = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
@@ -216,7 +251,6 @@ def collision_cooking_settings(environment) -> dict:
                     shape_error = surface_error(source, actual)
                 except ValueError:
                     pass
-            # Deleting redundant coplanar vertices can preserve the exact convex solid.
             valid = shape_error is not None and shape_error <= 1e-6 and len(cooked) == 1
             valid &= bool(statuses) and all(s.endswith("RESULT_VALID") for s in statuses)
             parts.append(
@@ -231,19 +265,23 @@ def collision_cooking_settings(environment) -> dict:
                     "valid": valid,
                 }
             )
+        asset = configured[assets[name]]
+        count_ok = True
+        if asset.collision_sources or asset.collision_cooking:
+            from demo2eval.reconstruction.geometry import geometry
+            from demo2eval.simulation.assets import collision_parts
+
+            count_ok = len(parts) == len(collision_parts(asset, geometry(asset)[1]))
         results[name] = {
-            "requested": configured[assets[name]].collision_cooking.model_dump(mode="json")
-            if configured[assets[name]].collision_cooking
+            "requested": asset.collision_cooking.model_dump(mode="json")
+            if asset.collision_cooking
             else {
-                "shape": configured[assets[name]].shape,
-                "collision": configured[assets[name]].collision,
-                "dimensions_m": list(
-                    configured[assets[name]].collision_dimensions_m
-                    or configured[assets[name]].dimensions_m
-                ),
+                "shape": asset.shape,
+                "collision": asset.collision,
+                "dimensions_m": list(asset.collision_dimensions_m or asset.dimensions_m),
             },
             "parts": parts,
-            "valid": bool(parts) and all(p["valid"] for p in parts),
+            "valid": count_ok and bool(parts) and all(p["valid"] for p in parts),
         }
     expected = {name for name, asset in assets.items() if asset in configured}
     return {
@@ -254,7 +292,6 @@ def collision_cooking_settings(environment) -> dict:
 
 
 def verify_collision_cooking(environment, output):
-    """Retain the complete failure before returning a bounded actionable exception."""
     import json
 
     result = collision_cooking_settings(environment)
@@ -279,7 +316,6 @@ def verify_collision_cooking(environment, output):
 
 
 def camera_clipping_settings(environment) -> dict:
-    """Verify the delivered bounds in metres, including the stage's actual length unit."""
     from pxr import UsdGeom
 
     unit = float(UsdGeom.GetStageMetersPerUnit(environment.stage))
@@ -340,6 +376,8 @@ def rigid_ccd_settings(environment) -> dict:
 def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
     """Detect wrapper-created root collisions and render meshes entering physics."""
     from pxr import Usd, UsdPhysics, UsdShade
+
+    from demo2eval.simulation.assets import BODY_OPTIONS
 
     def active(prim):
         return prim.HasAPI(UsdPhysics.CollisionAPI) and (
@@ -462,22 +500,16 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
             and all(row["valid"] for row in materials.values()),
         }
         if scene is not None:
+            metadata = {
+                "friction_combine_mode": "demo2eval:frictionCombineMode",
+                "contact_offset_m": "demo2eval:contactOffsetM",
+                **{key: value[0] for key, value in BODY_OPTIONS.items()},
+            }
             requested = {
                 key: getattr(asset.physics, key) if asset and asset.physics else None
-                for key in (
-                    "friction_combine_mode",
-                    "contact_offset_m",
-                    "max_depenetration_velocity_m_s",
-                )
+                for key in metadata
             }
-            authored = {
-                key: root.GetCustomDataByKey(metadata)
-                for key, metadata in (
-                    ("friction_combine_mode", "demo2eval:frictionCombineMode"),
-                    ("contact_offset_m", "demo2eval:contactOffsetM"),
-                    ("max_depenetration_velocity_m_s", "demo2eval:maxDepenetrationVelocityMps"),
-                )
-            }
+            authored = {key: root.GetCustomDataByKey(tag) for key, tag in metadata.items()}
             stiffness = asset.physics.contact_stiffness_n_m if asset and asset.physics else None
             requested["compliant_contact"] = (
                 [stiffness, asset.physics.contact_damping_n_s_m] if stiffness is not None else None
@@ -492,18 +524,18 @@ def asset_collision_boundaries(stage, scene: SceneSpec | None = None) -> dict:
                 "scope": "Independent scene request; recompile stale or disabled asset options.",
             }
             roots[str(root.GetPath())]["valid"] &= matches
-        speed = root.GetCustomDataByKey("demo2eval:maxDepenetrationVelocityMps")
-        if speed is not None:
-            from pxr import PhysxSchema
-
-            loaded = PhysxSchema.PhysxRigidBodyAPI(root).GetMaxDepenetrationVelocityAttr().Get()
-            roots[str(root.GetPath())]["max_depenetration_velocity_m_s"] = {
-                "requested": speed,
-                "loaded": loaded,
-                "scope": "Loaded USD setting; separate native motion verification required.",
-            }
-            roots[str(root.GetPath())]["valid"] &= bool(
-                loaded is not None and np.isclose(loaded, speed, rtol=5e-7, atol=0)
+        info = roots[str(root.GetPath())]
+        for key, (metadata, native) in BODY_OPTIONS.items():
+            expected = root.GetCustomDataByKey(metadata)
+            if expected is None:
+                continue
+            attribute = root.GetAttribute("physxRigidBody:" + native)
+            loaded = attribute.Get() if attribute else None
+            info[key] = {"requested": expected, "loaded": loaded}
+            info["valid"] &= bool(
+                loaded is not None
+                and attribute.HasAuthoredValueOpinion()
+                and np.isclose(loaded, expected, rtol=5e-7, atol=0)
             )
     return {
         "version": "authored-child-meshes-1",
@@ -579,7 +611,6 @@ def solver_settings(stage, solver) -> dict:
 
 @contextmanager
 def render_guard(environment):
-    """A render may synchronize buffers, but cannot change any physical state."""
     time = environment.sim.sim.current_time
     fields = ("position", "quaternion_xyzw", "linear_velocity", "angular_velocity")
     bodies = {

@@ -1,5 +1,3 @@
-"""Compile native RoboDojo contracts into an isolated, pinned runtime checkout."""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +30,6 @@ def robot_asset_from_run(ledger: Path, identity: str, scene: SceneSpec | None = 
     if scene and any(robot.description for robot in scene.robots):
         roots = list({describe(robot).usd.resolve() for robot in scene.robots})
     else:
-        # Historical YAM runs predate explicit embodiment descriptions.
         roots = [Path(path) for path in inputs if Path(path).name == "yam.usd"]
     if len(roots) != 1 or str(roots[0]) not in inputs:
         raise ValueError("robot reference must identify one recorded native USD matching the scene")
@@ -56,41 +53,17 @@ def robot_asset_from_run(ledger: Path, identity: str, scene: SceneSpec | None = 
 
 
 def scene_inputs(scene: SceneSpec, robot_asset: Path) -> tuple[Path, ...]:
-    resources = [
+    from demo2eval.runtime.artifacts import referenced_files
+
+    robot_bundle = (
         p.resolve()
         for p in robot_asset.parent.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
-    ]
-    resources.extend(r.description.resolve() for r in scene.robots if r.description)
-    if scene.render and scene.render.environment_light and scene.render.environment_light.texture:
-        resources.append(scene.render.environment_light.texture.resolve())
-    for asset in scene.assets:
-        if asset.visual_source:
-            resources.append(asset.visual_source.resolve())
-        if asset.visual_asset:
-            resources.append(asset.visual_asset.resolve())
-        if asset.collision_source:
-            resources.append(asset.collision_source.resolve())
-        resources.extend(source.resolve() for source in asset.collision_sources)
-        materials = [
-            asset.material,
-            *(b.material for b in asset.surface_bands),
-            *asset.visual_materials.values(),
-        ]
-        resources.extend(m.texture.resolve() for m in materials if m and m.texture)
-        resources.extend(
-            m.transmission_texture.resolve() for m in materials if m and m.transmission_texture
-        )
-    if scene.render and scene.render.neural_background:
-        from demo2eval.runtime.artifacts import referenced_files
-
-        # Use the same byte-verified dependency boundary as tool admission.
-        resources.extend(referenced_files(scene))
-    return tuple(dict.fromkeys(resources))
+    )
+    return tuple(dict.fromkeys((*robot_bundle, *referenced_files(scene))))
 
 
 def runtime_inputs(runtime: Path) -> tuple[Path, ...]:
-    """Keep the patched loader, native configuration and layout in each job's source archive."""
     return tuple(
         sorted(
             p.resolve()
@@ -115,7 +88,6 @@ def source_inputs(source: Path) -> tuple[Path, ...]:
 
 
 def _material_config(path: Path, default_restitution: str) -> None:
-    """Use the fork's existing PhysX writer from either clean or configured source."""
     base = "from isaacsim.core.api.materials.physics_material import PhysicsMaterial"
     extended = "from env.scene_manager.objects.physics_material import PhysicsMaterial"
     restitution = (
@@ -175,7 +147,6 @@ def snapshot(source: Path, runtime: Path, ledger: Path, *, policy_adapters: tupl
         path = runtime / f"env/robot_manager/{name}/demo2eval.py"
         symbol = "ConfiguredRobot" if name == "robot_class" else "get_robot_config"
         path.write_text(f"from demo2eval.simulation.registration import {symbol}\n")
-    # Apply the physical contract only to explicitly marked DEMO2EVAL instances.
     objects = runtime / "env/scene_manager/objects"
     rigid = objects / "rigid.py"
     _material_config(rigid, "0.0")
@@ -294,8 +265,6 @@ def scene_layout(scene: SceneSpec) -> dict:
         physics = {
             "type": "rigid" if asset.dynamic else "geometry",
             "strict_properties": True,
-            # Child meshes already declare the physical collision parts. Asking
-            # SingleGeometryPrim to collide the root also cooks visual geometry.
             "collision": False,
             "static_friction": static,
             "dynamic_friction": dynamic,
@@ -322,61 +291,7 @@ def scene_layout(scene: SceneSpec) -> dict:
     return layout
 
 
-def refresh_admitted_layout(scene: SceneSpec, runtime: Path) -> dict:
-    """Refresh an unchanged actor inventory without re-importing the admitted robot.
-
-    Camera inventory/mount and robot edits still require a freshly compiled bundle.
-    Asset-authored geometry, contact offsets and depenetration limits also need recompilation;
-    the native scene-contract audit rejects stale asset options after layout-only refresh.
-    Never reuse cached physical coefficients or initial poses as candidate parameters.
-    """
-    expected = scene_layout(scene)
-    wanted = {
-        r["label"]: (kind, r)
-        for kind, groups in expected.items()
-        for rows in groups.values()
-        for r in rows
-    }
-    paths = tuple((runtime / "Assets/Eval_Layout").rglob(f"{scene.task.name}_0.json"))
-    if not paths:
-        raise ValueError("admitted runtime lacks this task's layout; compile the bundle")
-    for path in paths:
-        current = json.loads(path.read_text())
-        rows = [
-            (kind, r)
-            for kind, groups in current.items()
-            for records in groups.values()
-            for r in records
-        ]
-        if len(rows) != len(wanted) or {r["label"] for _, r in rows} != set(wanted):
-            raise ValueError("admitted actor inventory changed; compile a new bundle")
-        for kind, record in rows:
-            expected_kind, update = wanted[record["label"]]
-            if kind != expected_kind or record["category"] != update["category"]:
-                raise ValueError("admitted actor kind/category changed; compile a new bundle")
-            physical = dict(record.get("physics", {}))
-            for optional in (
-                "compliant_contact_stiffness",
-                "compliant_contact_damping",
-                "friction_combine_mode",
-            ):
-                physical.pop(optional, None)
-            physical.update(update["physics"])
-            record.update(
-                {key: value for key, value in update.items() if key not in {"physics", "visual"}}
-            )
-            record["physics"] = physical
-        path.write_text(json.dumps(current, separators=(",", ":")))
-    return {
-        "version": "admitted-layout-refresh-1",
-        "actors": len(wanted),
-        "layouts": [str(p) for p in paths],
-        "scope": "scene initial poses and physical parameters; no robot/camera import",
-    }
-
-
 def _solver_physx_options(solver) -> dict:
-    """Export one declared solver profile; absent overrides retain backend defaults."""
     values = {
         "solver_type": 1 if solver.algorithm == "tgs" else 0,
         "enable_stabilization": solver.stabilization,
@@ -392,6 +307,58 @@ def _solver_physx_options(solver) -> dict:
     return values
 
 
+def validate_hardware(scene: SceneSpec, robot_asset: Path, initial_joint_tolerance_rad: float):
+    """Shared admission before staging a run or spending a native start."""
+    import math
+
+    if (
+        not math.isfinite(initial_joint_tolerance_rad)
+        or not 0 <= initial_joint_tolerance_rad <= 0.02
+    ):
+        raise ValueError("initial joint tolerance must be finite and within 0.02 rad")
+    if not scene.task.name.isidentifier():
+        raise ValueError(
+            "native task name must be a Python/USD identifier; keep source text separately"
+        )
+    descriptions = [describe(r, robot_asset) for r in scene.robots]
+    if not descriptions or any(d.family != descriptions[0].family for d in descriptions):
+        raise ValueError("the native bridge needs one shared robot family")
+    parsed = {}
+    for robot, hardware in zip(scene.robots, descriptions, strict=True):
+        if hardware.urdf != robot_asset.with_suffix(".urdf").resolve():
+            raise ValueError("native USD needs its matching URDF alongside it")
+        if robot.description not in parsed:
+            parsed[robot.description] = validate_source(
+                hardware, require_collision=scene.task.kind != "diagnostic"
+            )
+        for name, q in zip(robot.joints, robot.initial_joint_rad, strict=True):
+            joint = parsed[robot.description][name]
+            limit = joint.find("limit")
+            if joint.get("type") == "continuous":
+                continue
+            if limit is None:
+                raise ValueError(f"{robot.name}/{name}: joint limits are missing")
+            lo, hi = float(limit.get("lower")), float(limit.get("upper"))
+            if not lo - initial_joint_tolerance_rad <= q <= hi + initial_joint_tolerance_rad:
+                raise ValueError(
+                    f"{robot.name}/{name}: reset {q:.8g} rad outside URDF "
+                    f"[{lo:.8g}, {hi:.8g}]."
+                    " Check calibration and measured tolerance."
+                )
+    if any(r.control != "joint_position" for r in scene.robots):
+        raise ValueError(
+            "this bridge supports declared position control; register another control adapter"
+        )
+    if any(
+        s.kind != "rgb"
+        or s.motion not in {"fixed", "mounted"}
+        or s.model not in {"pinhole", "opencv"}
+        for s in scene.sensors
+    ):
+        raise ValueError("this camera bridge needs calibrated fixed/mounted RGB cameras")
+    return descriptions[0]
+
+
 def compile_bundle(
     scene: SceneSpec,
     scene_path: Path,
@@ -404,59 +371,9 @@ def compile_bundle(
     quantized_control: bool = False,
     initial_joint_tolerance_rad: float = 1e-6,
 ):
-    import math
-    import xml.etree.ElementTree as ET
-
-    if (
-        not math.isfinite(initial_joint_tolerance_rad)
-        or not 0 <= initial_joint_tolerance_rad <= 0.02
-    ):
-        raise ValueError("initial joint tolerance must be finite and within 0.02 rad")
-    if not scene.task.name.isidentifier():
-        raise ValueError(
-            "native task name must be a Python/USD identifier; keep source text separately"
-        )
-    urdf = robot_asset.with_suffix(".urdf")
-    if not urdf.is_file():
-        raise ValueError("native robot bundle needs its matching URDF material/channel source")
-    joints = {j.attrib["name"]: j for j in ET.parse(urdf).getroot().findall("joint")}
-    for robot in scene.robots:
-        for name, q in zip(robot.joints, robot.initial_joint_rad, strict=True):
-            if name not in joints or joints[name].find("limit") is None:
-                raise ValueError(f"native URDF lacks declared joint/limit: {robot.name}/{name}")
-            limits = joints[name].find("limit").attrib
-            if not (
-                float(limits["lower"]) - initial_joint_tolerance_rad
-                <= q
-                <= float(limits["upper"]) + initial_joint_tolerance_rad
-            ):
-                raise ValueError(
-                    f"{robot.name}/{name}: measured initialization {q:.8g} rad outside nominal "
-                    f"URDF [{limits['lower']}, {limits['upper']}]. Preserve raw feedback; "
-                    "resolve calibration or declare an evidence-backed robot envelope first."
-                )
-    descriptions = [describe(r, robot_asset) for r in scene.robots]
-    if len({d.family for d in descriptions}) != 1:
-        raise ValueError(
-            "this bundle needs one declared embodiment family; use a multi-asset adapter"
-        )
-    for description in descriptions:
-        if description.urdf != urdf.resolve():
-            raise ValueError("native USD needs its matching packaged URDF alongside it")
-        validate_source(description, require_collision=scene.task.kind != "diagnostic")
-    if any(r.control != "joint_position" for r in scene.robots):
-        raise ValueError(
-            "this bridge supports declared position control; register another control adapter"
-        )
-    if any(
-        s.kind != "rgb"
-        or s.motion not in {"fixed", "mounted"}
-        or s.model not in {"pinhole", "opencv"}
-        for s in scene.sensors
-    ):
-        raise ValueError("this camera bridge needs calibrated fixed/mounted RGB cameras")
+    description = validate_hardware(scene, robot_asset, initial_joint_tolerance_rad)
+    urdf = description.urdf
     root = runtime / "Assets"
-    description = descriptions[0]
     robots = root / "Robots" / description.family
     robots.mkdir(parents=True, exist_ok=True)
     source_robot = robot_asset.parent
@@ -516,7 +433,6 @@ def compile_bundle(
     configs = runtime / "env_cfg"
     for name in ["robot", "camera", "scene", "sim"]:
         (configs / name).mkdir(parents=True, exist_ok=True)
-    # Configuration refers to this scene's evidence; upstream defaults are not copied.
     yml = {
         "config_name": "demo2eval",
         "config": {
@@ -583,7 +499,6 @@ def compile_bundle(
     for camera_index, sensor in enumerate(scene.sensors):
         pose = sensor.pose
         q = pose.quaternion_xyzw
-        # CameraManager's parent Xform uses USD axes; its camera child stays identity.
         import numpy as np
         from scipy.spatial.transform import Rotation
 
@@ -600,7 +515,6 @@ def compile_bundle(
             entry["mount_link"] = (
                 f"robot{[r.name for r in scene.robots].index(actor)}/root_joint/{link}"
             )
-        # USD prim names need an identifier; source camera identities stay in SceneSpec.
         camera[f"camera_{camera_index}"] = {"camera": entry}
     (configs / f"camera/{scene.task.name}.yml").write_text(yaml.safe_dump(camera, sort_keys=False))
     (configs / f"scene/{scene.task.name}.yml").write_text("{}\n")
@@ -628,7 +542,6 @@ def compile_bundle(
             if (value := getattr(render, name)) is not None:
                 sim["render"]["carb_settings"][path] = value
         if render.renderer == "PathTracing":
-            # The SDK's realtime AA helper resets the renderer after applying carb settings.
             sim["render"]["antialiasing_mode"] = None
             sim["render"]["carb_settings"].update(
                 {

@@ -1,9 +1,3 @@
-"""Bind an installed DEMO2EVAL scene to the existing AsyncSim/ManiMux evaluator.
-
-Isaac stays on the calling thread. A CPU controller owns inference and the action
-timeline; it advances the simulator only to declared control/response events.
-"""
-
 from __future__ import annotations
 
 import json
@@ -24,7 +18,7 @@ from pydantic import Field, model_serializer, model_validator
 
 from demo2eval.domain.contracts import Contract, SceneSpec
 from demo2eval.runtime.config import resolve_document
-from demo2eval.runtime.process import spawn_process, terminate_process
+from demo2eval.runtime.process import isolated_environment, spawn_process, terminate_process
 
 
 class AsyncEvaluation(Contract):
@@ -55,12 +49,10 @@ class AsyncEvaluation(Contract):
     contact_subjects: tuple[str, ...] = ()
     yam_station_profile: Path | None = None
     audit_native_timing: bool = False
-    # Validated by ManiMux's existing configuration loader, which owns executor semantics.
     executor: dict = Field(default_factory=lambda: {"type": "direct"})
 
     @model_serializer(mode="wrap")
     def serialize_delays(self, handler):
-        # Old frozen batch snapshots must remain resumable with zero transport delay.
         values = handler(self)
         for name in ("camera_delay_frames", "command_delay_frames"):
             if not getattr(self, name):
@@ -162,11 +154,10 @@ def controller_environment(settings: AsyncEvaluation) -> dict[str, str]:
     pythonpath = [str(path) for path in libraries]
     if extra := os.environ.get("DEMO2EVAL_POLICY_LIBRARIES"):
         pythonpath.append(extra)
-    return {**os.environ, "PYTHONPATH": os.pathsep.join(pythonpath)}
+    return {**isolated_environment(os.environ), "PYTHONPATH": os.pathsep.join(pythonpath)}
 
 
 def probe_controller(settings: AsyncEvaluation) -> dict:
-    """Import the configured sources in the isolated controller environment."""
     check_sources(settings)
     probe = subprocess.run(
         [
@@ -529,8 +520,6 @@ def bind_native_targets(environment, binding):
     }
 
     def apply(command):
-        # Match the hardware command boundary: interpolate raw model rows first,
-        # then saturate the delivered aperture. Never mutate the timeline/queued command.
         groups = {}
         for name, values in command.groups.items():
             requested = float(values[-1])
@@ -918,7 +907,6 @@ def evaluate(
                 except subprocess.TimeoutExpired:
                     terminate_process(process)
                 finally:
-                    # Disconnect while the owner loop can still acknowledge safe hold.
                     try:
                         network.close()
                     finally:
@@ -937,7 +925,6 @@ def evaluate(
         complete = native["state"] in {"succeeded", "failed", "finished"}
         final = native["result"]
         if record_video and not complete:
-            # Preserve a bounded diagnostic without marking the episode completed.
             if getattr(binding, "recorder", None) is None:
                 raise ValueError("partial recording requires a runtime with recorder access")
             final["videos"] = binding.recorder.finish(None)

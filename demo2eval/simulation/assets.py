@@ -1,5 +1,3 @@
-"""Author native visual meshes and separate metric collision parts."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,6 +12,19 @@ from demo2eval.reconstruction.geometry import (
     material_surfaces,
     textured_mesh,
 )
+
+BODY_OPTIONS = {
+    "max_depenetration_velocity_m_s": (
+        "demo2eval:maxDepenetrationVelocityMps",
+        "maxDepenetrationVelocity",
+    ),
+    "linear_damping": ("demo2eval:linearDamping", "linearDamping"),
+    "angular_damping": ("demo2eval:angularDamping", "angularDamping"),
+    "stabilization_threshold_m2_s2": (
+        "demo2eval:stabilizationThresholdSI",
+        "stabilizationThreshold",
+    ),
+}
 
 
 def _material(
@@ -37,8 +48,6 @@ def _material(
     )
     material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
 
-    # RTX can alias textures with equal basenames across referenced assets.
-    # Keep each authored image's identity scoped to the asset, without content hashes.
     image_prefix = f"{namespace}_{name}"
     texture_file = None
     if settings and settings.texture:
@@ -102,8 +111,6 @@ def _material(
             if settings.transmission_texture:
                 from PIL import Image
 
-                # OmniSurface's image replaces its scalar, whereas glTF multiplies it.
-                # Bake that scalar into a linear mask to keep both adapters consistent.
                 weight = np.asarray(Image.open(settings.transmission_texture).convert("RGB"))[
                     :, :, 0
                 ]
@@ -115,7 +122,6 @@ def _material(
                 )
                 image.Set(Sdf.AssetPath(str(weight_file.resolve())))
                 image.GetAttr().SetColorSpace("raw")
-                # The MDL default reads image alpha, which is one in a grayscale PNG.
                 native.CreateInput(
                     "specular_transmission_weight_image_alpha_mode", Sdf.ValueTypeNames.Int
                 ).Set(1)
@@ -152,7 +158,6 @@ def _material(
 
 
 def apply_contact_properties(material_prim, physics):
-    """Author opt-in PhysX material properties without changing legacy defaults."""
     from pxr import PhysxSchema
 
     native = PhysxSchema.PhysxMaterialAPI.Apply(material_prim)
@@ -165,12 +170,16 @@ def apply_contact_properties(material_prim, physics):
 
 
 def collision_parts(asset: AssetSpec, parts: list[Mesh]) -> list[Mesh]:
-    """Keep convex solids exact before the backend reduces oversized native hulls."""
     if asset.collision != "convex_parts":
         return parts
-    from demo2eval.reconstruction.geometry import bounded_convex_parts
+    from demo2eval.reconstruction.geometry import bounded_convex_parts, tetrahedra
 
-    return [part for source in parts for part in bounded_convex_parts(source)]
+    split = (
+        tetrahedra
+        if asset.collision_cooking and asset.collision_cooking.tetrahedra
+        else bounded_convex_parts
+    )
+    return [part for source in parts for part in split(source)]
 
 
 def write_asset(asset: AssetSpec, path: Path):
@@ -218,7 +227,6 @@ def write_asset(asset: AssetSpec, path: Path):
         result.CreateExtentAttr([part.vertices.min(0).tolist(), part.vertices.max(0).tolist()])
         if name.startswith("visual"):
             result.GetPrim().SetCustomDataByKey("demo2eval:geometryRole", "visual")
-            UsdPhysics.CollisionAPI.Apply(result.GetPrim()).CreateCollisionEnabledAttr(False)
         return result
 
     if asset.visual_asset:
@@ -259,7 +267,6 @@ def write_asset(asset: AssetSpec, path: Path):
 
                 color, image = override_base(material, settings)
                 if image is not None:
-                    # MDL image inputs replace constants: bake the common base-color factor.
                     pixels = np.asarray(image.convert("RGBA"), dtype=float) / 255
                     rgb = pixels[:, :, :3]
                     linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
@@ -356,10 +363,12 @@ def write_asset(asset: AssetSpec, path: Path):
         body = PhysxSchema.PhysxRigidBodyAPI.Apply(root.GetPrim())
         body.CreateSleepThresholdAttr(0)
         body.CreateEnableCCDAttr(asset.enable_ccd)
-        if asset.physics.max_depenetration_velocity_m_s is not None:
-            speed = asset.physics.max_depenetration_velocity_m_s
-            root.GetPrim().SetCustomDataByKey("demo2eval:maxDepenetrationVelocityMps", speed)
-            body.CreateMaxDepenetrationVelocityAttr(speed)
+        for key, (metadata, native) in BODY_OPTIONS.items():
+            value = getattr(asset.physics, key)
+            if value is not None:
+                root.GetPrim().SetCustomDataByKey(metadata, value)
+                if not root.GetPrim().GetAttribute("physxRigidBody:" + native).Set(value):
+                    raise ValueError(f"failed to author {key} for {asset.name}")
     stage.GetRootLayer().Save()
 
 

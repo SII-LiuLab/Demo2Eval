@@ -1,5 +1,3 @@
-"""Compact physical failure localization for an offline reconstruction evaluator."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,6 +7,7 @@ import yaml
 
 from demo2eval.domain.contracts import SceneSpec, read_contract
 from demo2eval.runtime.provenance import digest
+from demo2eval.simulation.contact_analysis import contact_windows
 
 
 def support_clearance(
@@ -19,18 +18,21 @@ def support_clearance(
     states: np.ndarray,
     links: tuple[str, ...],
     support_name: str,
+    *,
+    targets=(),
 ) -> dict:
     """Check sampled nominal CAD against a support before fitting contact parameters."""
     from scipy.spatial.transform import Rotation
 
     from demo2eval.adapters.robots.model import transform
-    from demo2eval.reconstruction.geometry import read_stl
+    from demo2eval.reconstruction.geometry import geometry, read_stl
 
     robot = next(r for r in scene.robots if r.name == robot_name)
     support = next(i for i in scene.instances if i.name == support_name)
     asset = next(a for a in scene.assets if a.name == support.asset)
-    if asset.shape != "box" or not np.allclose(support.pose.quaternion_xyzw, (0, 0, 0, 1)):
-        raise ValueError("clearance diagnostic requires an axis-aligned box support")
+    plane = Rotation.from_quat(support.pose.quaternion_xyzw).inv()
+    if asset.shape != "box" or not np.allclose(plane.apply([0, 0, 1]), [0, 0, 1]):
+        raise ValueError("clearance diagnostic requires a horizontal box support")
     if (
         len(times_s) < 2
         or np.any(np.diff(times_s) <= 0)
@@ -43,31 +45,47 @@ def support_clearance(
     bodies = {b.attrib["name"]: b for b in model.bodies}
     if not links or len(set(links)) != len(links) or not set(links) <= bodies.keys():
         raise ValueError("clearance links must identify distinct source model bodies")
-    meshes = {
-        name: [
-            (read_stl(model.meshes[g.attrib["mesh"]]), transform(g))
-            for g in bodies[name].findall("geom")
-            if g.get("contype") != "0"
-        ]
-        for name in links
-    }
+    collision = getattr(model, "collision_geoms", {})
+    meshes = {}
+    for name in links:
+        geoms = collision.get(name, bodies[name].findall("geom"))
+        parts = []
+        for geom in geoms:
+            if geom.get("contype") == "0":
+                continue
+            matrix = transform(geom)
+            points = read_stl(model.meshes[geom.attrib["mesh"]]).vertices
+            parts.append(np.unique(points, axis=0) @ matrix[:3, :3].T + matrix[:3, 3])
+        meshes[name] = parts
     if any(not items for items in meshes.values()):
         raise ValueError("clearance links lack collision source geometry")
-    top_z = support.pose.position_m[2] + asset.dimensions_m[2] / 2
-    footprint = np.array(asset.dimensions_m[:2]) / 2
-    rotation = Rotation.from_quat(robot.pose.quaternion_xyzw)
-    result = {}
-    for name, parts in meshes.items():
-        minima = np.full(len(times_s), np.inf)
-        for i, state in enumerate(states):
-            poses, _ = model.fk(model.state_map(robot.joints, state[:-1], float(state[-1])))
-            for mesh, geometry_pose in parts:
-                pose = poses[name] @ geometry_pose
-                local = mesh.vertices @ pose[:3, :3].T + pose[:3, 3]
-                world = rotation.apply(local) + robot.pose.position_m
-                inside = (abs(world[:, :2] - support.pose.position_m[:2]) <= footprint).all(1)
-                if inside.any():
-                    minima[i] = min(minima[i], float(world[inside, 2].min()))
+    size = asset.collision_dimensions_m or asset.dimensions_m
+    top_z = support.pose.position_m[2] + size[2] / 2
+    footprint = np.array(size[:2]) / 2
+    rotation = Rotation.from_quat(robot.pose.quaternion_xyzw).as_matrix()
+    paths = {name: np.empty((len(states), 3, 4)) for name in links}
+    for i, state in enumerate(states):
+        poses, _ = model.fk(model.state_map(robot.joints, state[:-1], float(state[-1])))
+        for name, path in paths.items():
+            path[i] = rotation @ poses[name][:3]
+            path[i, :, 3] += robot.pose.position_m
+
+    result, bounds = {}, []
+    for name, path in paths.items():
+        vertices = np.ascontiguousarray(np.vstack(meshes[name]).T)
+        minima = np.full(len(path), np.inf)
+        low, high = np.empty((2, len(path), 3))
+        chunk = max(1, 131072 // vertices.shape[1])
+        for i in range(0, len(path), chunk):
+            select = slice(i, i + chunk)
+            frames = path[select]
+            world = frames[:, :, :3] @ vertices + frames[:, :, 3:]
+            low[select], high[select] = world.min(2), world.max(2)
+            xy = plane.as_matrix()[:2] @ (world - np.asarray(support.pose.position_m)[:, None])
+            minima[select] = np.min(
+                world[:, 2], axis=1, where=(abs(xy) <= footprint[:, None]).all(1), initial=np.inf
+            )
+        bounds.append((low, high))
         if not np.isfinite(minima).any():
             result[name] = {"over_support": False}
             continue
@@ -79,7 +97,46 @@ def support_clearance(
             "time_s": float(times_s[index]),
             "penetrating_samples": int((minima < top_z).sum()),
         }
+    distances, reach = {}, []
+    previous = np.maximum(0, np.searchsorted(times_s, times_s - 0.10, side="right") - 1)
+    closing = states[previous, -1] - states[:, -1] > 0.01
+    if len(links) == 2 and targets and closing.any():
+        assets = {a.name: a for a in scene.assets}
+        for obj in scene.instances:
+            if obj.name not in targets:
+                continue
+            _, parts = geometry(assets[obj.asset])
+            if not parts:
+                continue
+            pts = (
+                Rotation.from_quat(obj.pose.quaternion_xyzw).apply(
+                    np.vstack([v.vertices for v in parts])
+                )
+                + obj.pose.position_m
+            )
+            a, b = pts.min(0), pts.max(0)
+            distances[obj.name] = np.stack(
+                [
+                    np.linalg.norm(np.maximum(0, np.maximum(a - hi, lo - b)), axis=1)
+                    for lo, hi in bounds
+                ]
+            )
+    if distances:
+        best = np.stack([d.max(0) for d in distances.values()])
+        windows = np.flatnonzero(np.diff(np.r_[False, closing, False])).reshape(-1, 2)
+        for start, end in windows[:12]:
+            section = best[:, start:end]
+            j, k = np.unravel_index(section.argmin(), section.shape)
+            name = list(distances)[j]
+            reach.append(
+                dict(
+                    nearest_seed_item=name,
+                    time_s=round(float(times_s[start + k]), 5),
+                    gap_lower_mm=(1000 * distances[name][:, start + k]).round(2).tolist(),
+                )
+            )
     return {
+        "reset_reach": reach,
         "robot": robot_name,
         "support": support_name,
         "support_top_m": float(top_z),
@@ -98,6 +155,7 @@ def contact_summary(trace, limit: int = 6) -> list[dict]:
     if not np.isfinite(values).all() or limit < 1:
         raise ValueError("contact diagnostics need finite measurements and a positive limit")
     result = []
+    dt = np.diff(np.r_[0, times])
     for i, subject in enumerate(subjects):
         for j, target in enumerate(filters):
             pair = values[:, i, j]
@@ -107,8 +165,7 @@ def contact_summary(trace, limit: int = 6) -> list[dict]:
             depth_index = int(pair[:, 3].argmax())
             forces = np.linalg.norm(pair[:, :3], axis=1)
             force_index = int(forces.argmax())
-            edges = np.diff(np.r_[False, active, False].astype(int))
-            spans = list(zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True))
+            spans = contact_windows(active)
             duration = [(float(times[a]), float(times[min(b, len(times) - 1)])) for a, b in spans]
             result.append(
                 {
@@ -120,7 +177,7 @@ def contact_summary(trace, limit: int = 6) -> list[dict]:
                     "contact_samples": int(active.sum()),
                     "penetrating_samples": int((pair[:, 3] > 0).sum()),
                     "depth_duration_s": {
-                        str(depth): float(np.diff(np.r_[0, times])[pair[:, 3] > depth].sum())
+                        str(depth): float(dt[pair[:, 3] > depth].sum())
                         for depth in (0.0001, 0.0005, 0.001)
                     },
                     "normal_force_max_N": float(forces[force_index]),
@@ -134,35 +191,6 @@ def contact_summary(trace, limit: int = 6) -> list[dict]:
     return sorted(
         result, key=lambda x: (x["penetration_max_m"], x["normal_force_max_N"]), reverse=True
     )[:limit]
-
-
-def camera_image_diagnostics(packet: Path, cameras: tuple[str, ...]) -> dict:
-    """Summarize actual native pixels; a loaded camera is not necessarily observing the scene."""
-    result = {}
-    with np.load(packet, allow_pickle=False) as data:
-        classes = list(map(str, data["classes"]))
-        for name in cameras:
-            rgb, labels = data[name], data[f"labels_{name}"]
-            if rgb.dtype != np.uint8 or rgb.shape != (*labels.shape, 3):
-                raise ValueError("native camera pixels and semantic dimensions disagree")
-            fractions = {label: float((labels == i + 1).mean()) for i, label in enumerate(classes)}
-            black = float((rgb.max(axis=-1) <= 1).mean())
-            flags = []
-            if black > 0.99:
-                flags.append("nearly_black_view")
-            elif black > 0.2:
-                flags.append("substantial_black_region_check_source_occlusion_mount_and_clipping")
-            if fractions.get("robot", 0) > 0.99:
-                flags.append("robot_covers_view_check_mount_and_clipping")
-            result[name] = {
-                "resolution_wh": [rgb.shape[1], rgb.shape[0]],
-                "mean_rgb": rgb.mean(axis=(0, 1)).tolist(),
-                "black_fraction": black,
-                "semantic_fractions": fractions,
-                "flags": flags,
-                "scope": "native visibility diagnostic; no real-camera calibration acceptance",
-            }
-    return result
 
 
 def execution_io(scene: SceneSpec, trace) -> dict:
@@ -205,7 +233,6 @@ def execution_io(scene: SceneSpec, trace) -> dict:
                 not any(f.curve for f in description.fingers)
                 and len({(f.closed, f.open) for f in description.fingers}) == 1
             ):
-                # Legacy symmetric affine fingers have order-independent opening arithmetic.
                 joints = [f.joint for f in description.fingers]
             else:
                 grippers[name] = {"available": False, "reason": "finger order not recorded"}
@@ -237,11 +264,14 @@ def diagnose(
 ) -> dict:
     scene = read_contract(scene_path, SceneSpec)
     report = yaml.safe_load((rollout / "replay.yaml").read_text())
-    trace = np.load(rollout / "replay.npz", allow_pickle=False)
-    times, poses = trace["time_s"], trace["objects_pose"]
+    with np.load(rollout / "replay.npz", allow_pickle=False) as data:
+        trace = dict(data)
+    times, poses, names = trace["time_s"], trace["objects_pose"], trace["object_names"]
+    if scene.task.kind == "diagnostic" and not len(names) and "context_body_pose" in trace:
+        poses, names = trace["context_body_pose"], trace["context_body_names"]
     if len(times) < 2 or np.any(np.diff(times) <= 0) or not np.isfinite(poses).all():
         raise ValueError("diagnosis needs a finite, strictly timed physical trajectory")
-    if poses.shape != (len(times), len(trace["object_names"]), 7):
+    if poses.shape != (len(times), len(names), 7):
         raise ValueError("object identities do not match the pose trace")
     if report.get("episode", scene.case) != scene.case or report["task"] != scene.task.name:
         raise ValueError("scene and rollout refer to different tasks or episodes")
@@ -256,7 +286,7 @@ def diagnose(
             raise ValueError("this support diagnostic needs an axis-aligned box")
         support_z = instance.pose.position_m[2] + asset.dimensions_m[2] / 2
     objects = {}
-    for i, name in enumerate(trace["object_names"]):
+    for i, name in enumerate(names):
         xyz = poses[:, i, :3]
         lifted = np.flatnonzero(xyz[:, 2] > xyz[0, 2] + 0.03)
         below = np.flatnonzero(xyz[:, 2] < support_z - 0.05) if support_z is not None else []
@@ -276,30 +306,12 @@ def diagnose(
     if tracking.shape != (len(times), len(channels)):
         raise ValueError("joint channel identities do not match the trace")
     worst = np.argsort(tracking.max(0))[::-1][:limit]
-    lifted = [name for name, row in objects.items() if row["first_lift_30mm_s"] is not None]
-    qualitative = {
-        "author": "host diagnostic summary; expert/owner judgment remains separate",
-        "observation": (
-            "Native task succeeded; inspect visual/deployment agreement separately."
-            if report["task_outcome"].get("success")
-            else "按压尚未触发；区分是否接触按钮、实际弹簧行程不足及壳体提前承载。"
-            if scene.task.kind == "press"
-            else "放置尚未完成；检查目标入口、承托、释放和稳定状态，保留源图对照。"
-            if scene.task.kind == "contain"
-            else "堆叠尚未完成；检查逐层承托、撤手后的稳定性及物体实际接触。"
-            if scene.task.kind == "stack"
-            else "Objects lifted but the task failed. Inspect transport, placement and release."
-            if lifted
-            else "No object lifted 30 mm. Distinguish missed contact, pushing and a failed grasp."
-        ),
-        "next_question": "Locate the first discrepancy with matched images and contact identities; "
-        "tracking error alone is not a cause.",
-        "limits": "Trace descriptions do not alter task predicates or certify physical truth.",
-    }
-    from demo2eval.simulation.components import task_components
+    from demo2eval.simulation.components import _decompose
 
     try:
-        components = task_components(scene_path, rollout)
+        if expected is None or report.get("episode") != scene.case:
+            raise ValueError("task decomposition requires the exact captured native scene")
+        components = _decompose(scene, report, trace)
     except (ValueError, KeyError, OSError) as error:
         components = {"available": False, "reason": str(error)}
     return {
@@ -340,6 +352,8 @@ def diagnose(
         "gripper_rmse_normalized": report.get("gripper_rmse_normalized", "not recorded"),
         "execution_io": execution_io(scene, trace),
         "interpretation": "Diagnostic thresholds never change frozen task predicates.",
-        "qualitative": qualitative,
+        "first_interaction": next(
+            iter(components.get("actor_contacts", {}).get("events", ())), None
+        ),
         "task_components": components,
     }

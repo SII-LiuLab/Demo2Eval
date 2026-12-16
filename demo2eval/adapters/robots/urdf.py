@@ -1,11 +1,3 @@
-"""Static mesh/FK adapter; no inertia, native import or hardware semantics.
-
-URDF coordinates use metres/radians. STL has no intrinsic units: its coordinates
-follow the URDF mesh contract. Explicit positive URDF mesh scales are baked into
-owned STL files. DAE node transforms and declared metre units are applied once.
-Only Z_UP static Collada and embedded, static triangle GLB scenes are supported.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -254,6 +246,7 @@ class URDFModel:
                     raise ValueError(f"{name}: transmitted finger travel outside source limits")
         materials = self._named(root.findall("material"), "material")
         meshes = {}
+        self.collision_geoms = {name: [] for name in links}
         for name, link in links.items():
             if any(n.tag not in {"inertial", "visual", "collision"} for n in link):
                 raise ValueError(f"{name}: unsupported link structure")
@@ -273,8 +266,9 @@ class URDFModel:
                     key = cached.stem
                     meshes[key] = cached
                     pose = _pose(shape)
-                    # Callers render every geom; keep collision meshes only as dependencies.
-                    if kind == "visual":
+                    if kind == "collision":
+                        self.collision_geoms[name].append(ET.Element("geom", mesh=key, **pose))
+                    else:
                         geom = ET.SubElement(bodies[name], "geom", mesh=key, contype="0", **pose)
                         material = shape.find("material")
                         if material is not None:
@@ -285,6 +279,13 @@ class URDFModel:
                                 if color.get("rgba") is None:
                                     raise ValueError(f"{name}: source color requires rgba")
                                 geom.set("rgba", color.attrib["rgba"])
+        # A single actuator may move several mimic links and fixed fingertip pads.
+        moved = {
+            node.attrib["name"]
+            for joint in affected
+            for node in bodies[joint_nodes[joint].find("child").attrib["link"]].iter("body")
+        }
+        self.finger_links = tuple(n for n in links if n in moved and self.collision_geoms[n])
         self._model = GeometryModel(
             body,
             meshes,
@@ -420,7 +421,6 @@ class URDFModel:
             if suffix == ".dae"
             else None,
         }
-        # Only dependencies of this conversion affect its key, not prior link traversal order.
         dependencies = {str(path): self.source_hashes[str(path)]}
         if suffix == ".dae":
             for image in xml.findall("c:library_images/c:image/c:init_from", ns):
@@ -466,11 +466,13 @@ class URDFModel:
             if not parts or not any(len(part.faces) for part in parts):
                 raise ValueError(f"{path}: no supported nonempty Collada surfaces")
             mesh = trimesh.util.concatenate(parts)
-            # Bound vertices include scene transforms; apply intrinsic units once afterwards.
             mesh.vertices *= unit
         else:
-            scene = trimesh.load_scene(path, process=False, allow_remote=False)
-            mesh = scene.to_mesh()
+            if hasattr(trimesh, "load_scene"):
+                mesh = trimesh.load_scene(path, process=False, allow_remote=False).to_mesh()
+            else:
+                scene = trimesh.load(path, force="scene", process=False, allow_remote=False)
+                mesh = scene.dump(concatenate=True)
         mesh.vertices *= scale
         if not len(mesh.faces) or not np.isfinite(mesh.vertices).all():
             raise ValueError(f"{path}: empty or nonfinite mesh")

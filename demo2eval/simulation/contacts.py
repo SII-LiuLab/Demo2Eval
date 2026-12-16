@@ -1,5 +1,3 @@
-"""Read native contact forces and separation distances, outside policy observations."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ class ContactRecorder:
         import omni.physics.tensors as tensors
         from pxr import PhysxSchema, Usd, UsdPhysics
 
-        # IsaacLab disables processing until a contact sensor explicitly requests it.
         carb.settings.get_settings().set_bool("/physics/disableContactProcessing", False)
         self.simulation = tensors.create_simulation_view("numpy")
         self.simulation.set_subspace_roots("/")
@@ -32,10 +29,6 @@ class ContactRecorder:
         actors = list(environment.scene_manager._rigid_and_dynamic_objects[0].values())
         actors += list(environment.scene_manager._geometry_objects[0].values())
         paths = [a._prim_path for a in actors]
-        # PhysX filters dynamic bodies by actor path, but static geometry by
-        # collider path. Our static asset Xform deliberately has no rigid body.
-        # Static compound parts have separate native actor identities; their
-        # parent Xform is not a native actor. Aggregate exact parts back to labels.
         filter_paths, self.filter_owners = [], []
         for owner, path in enumerate(paths):
             prim = environment.stage.GetPrimAtPath(path)
@@ -93,28 +86,24 @@ class ContactRecorder:
             self.names.append(label)
 
     def net_forces(self, dt: float):
-        """Unfiltered contact total, useful to detect an incomplete pair filter."""
         return np.asarray([view.get_net_contact_forces(dt)[0] for view in self.views])
 
     def read(self, dt: float):
-        rows = []
-        for view in self.views:
+        rows = np.zeros((len(self.views), len(self.filters), 5))
+        for pairs, view in zip(rows, self.views, strict=True):
             forces, _, normals, distances, counts, starts = view.get_contact_data(dt)
+            if counts.shape != starts.shape or counts.shape != (1, len(self.filter_owners)):
+                raise ValueError("contact pairs do not match the configured filters")
             if int(counts.sum()) >= view.max_contact_data_count:
                 raise RuntimeError("contact buffer saturated; increase the declared job capacity")
-            pairs = np.zeros((len(self.filters), 5))
-            for owner, count, start in zip(self.filter_owners, counts[0], starts[0], strict=True):
-                n, offset = int(count), int(start)
-                if n:
-                    force = (forces[offset : offset + n] * normals[offset : offset + n]).sum(0)
-                    depth = max(0.0, -float(distances[offset : offset + n].min()))
-                else:
-                    force, depth = np.zeros(3), 0.0
-                pairs[owner, :3] += force
-                pairs[owner, 3] = max(pairs[owner, 3], depth)
-                pairs[owner, 4] += n
-            rows.append(pairs)
-        return np.asarray(rows, dtype=np.float32)
+            for j in np.flatnonzero(counts[0]):
+                n, offset = int(counts[0, j]), int(starts[0, j])
+                hit = slice(offset, offset + n)
+                pair = pairs[self.filter_owners[j]]
+                pair[:3] += (forces[hit].reshape(n, 1) * normals[hit]).sum(0)
+                pair[3] = max(pair[3], -float(distances[hit].min()))
+                pair[4] += n
+        return rows.astype(np.float32)
 
     def impulses(self, dt: float):
         """Contact-point impulses for one physical step, outside policy observations.
@@ -125,37 +114,30 @@ class ContactRecorder:
         """
         if not np.isfinite(dt) or dt <= 0:
             raise ValueError("contact impulses need a positive physical timestep")
+
+        def rows(subject, view, data):
+            force, points, *extra, counts, starts = data
+            counts = counts[0].astype(np.int64)
+            total = int(counts.sum())
+            if total >= view.max_contact_data_count:
+                raise RuntimeError("contact buffer saturated; impulse diagnostic is incomplete")
+            offsets = starts[0].astype(np.int64) - (np.cumsum(counts) - counts)
+            index = np.repeat(offsets, counts) + np.arange(total)
+            columns = [
+                np.full(total, subject),
+                np.repeat(self.filter_owners, counts),
+                points[index],
+            ]
+            if extra:
+                normals, distances = extra
+                impulse = force[index].reshape(-1, 1) * normals[index] * dt
+                columns.extend((impulse, distances[index]))
+            else:
+                columns.append(force[index] * dt)
+            return np.column_stack(columns)
+
         normal, friction = [], []
         for subject, view in enumerate(self.views):
-            force, points, normals, distances, counts, starts = view.get_contact_data(dt)
-            tangent, tangent_points, tangent_counts, tangent_starts = view.get_friction_data(dt)
-            if max(int(counts.sum()), int(tangent_counts.sum())) >= view.max_contact_data_count:
-                raise RuntimeError("contact buffer saturated; impulse diagnostic is incomplete")
-            for pair, (count, start) in enumerate(zip(counts[0], starts[0], strict=True)):
-                for index in range(int(start), int(start + count)):
-                    impulse = np.asarray(force[index]).reshape(-1)[0] * normals[index] * dt
-                    normal.append(
-                        [
-                            subject,
-                            self.filter_owners[pair],
-                            *points[index],
-                            *impulse,
-                            float(np.asarray(distances[index]).reshape(-1)[0]),
-                        ]
-                    )
-            for pair, (count, start) in enumerate(
-                zip(tangent_counts[0], tangent_starts[0], strict=True)
-            ):
-                for index in range(int(start), int(start + count)):
-                    friction.append(
-                        [
-                            subject,
-                            self.filter_owners[pair],
-                            *tangent_points[index],
-                            *(tangent[index] * dt),
-                        ]
-                    )
-        return {
-            "normal": np.asarray(normal, dtype=np.float64).reshape(-1, 9),
-            "friction": np.asarray(friction, dtype=np.float64).reshape(-1, 8),
-        }
+            normal.append(rows(subject, view, view.get_contact_data(dt)))
+            friction.append(rows(subject, view, view.get_friction_data(dt)))
+        return {"normal": np.concatenate(normal), "friction": np.concatenate(friction)}

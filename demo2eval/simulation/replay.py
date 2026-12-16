@@ -1,10 +1,10 @@
-"""Explicit command/state replay: only the robot receives targets; objects follow physics."""
-
 from __future__ import annotations
 
-import subprocess
 import time
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 import yaml
@@ -21,12 +21,14 @@ from demo2eval.adapters.datasets import (
     recording_origin,
 )
 from demo2eval.adapters.datasets.npy_mp4 import NpyMp4Adapter
+from demo2eval.adapters.datasets.video import VideoWriter
 from demo2eval.domain.time import MeasuredTrajectory
 from demo2eval.runtime.provenance import digest
 from demo2eval.simulation.audit import (
     PhysicsAudit,
     asset_collision_boundaries,
     camera_clipping_settings,
+    rigid_body_dynamics,
     rigid_ccd_settings,
     solver_settings,
     verify_collision_cooking,
@@ -35,50 +37,53 @@ from demo2eval.simulation.capture import capture_rgb
 from demo2eval.simulation.predicates import trajectory_rmse
 
 
-class VideoWriter:
-    def __init__(self, path: Path, size: tuple[int, int], fps: float):
-        width, height = size
-        self.proc = subprocess.Popen(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "-s",
-                f"{width}x{height}",
-                "-r",
-                str(fps),
-                "-i",
-                "pipe:0",
-                "-an",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "20",
-                "-pix_fmt",
-                "yuv420p",
-                str(path),
-            ],
-            stdin=subprocess.PIPE,
-        )
+class ContactArchive:
+    """Spool each tick's exact impulse rows and stream the existing NPZ evidence format."""
 
-    def write(self, image):
-        self.proc.stdin.write(np.ascontiguousarray(image[..., :3], dtype=np.uint8).tobytes())
+    widths = {"normal": 10, "friction": 9}
 
-    def close(self):
-        self.proc.stdin.close()
-        if self.proc.wait() != 0:
-            raise RuntimeError("video encoder failed")
+    def __init__(self, stack, directory):
+        self.files = {key: stack.enter_context(TemporaryFile(dir=directory)) for key in self.widths}
+        self.counts = dict.fromkeys(self.widths, 0)
+
+    def append(self, stamp, impulses):
+        for key, output in self.files.items():
+            points = impulses[key]
+            if len(points):
+                rows = np.column_stack((np.full(len(points), stamp), points))
+                if rows.shape[1] != self.widths[key] or rows.dtype != np.dtype(float):
+                    raise ValueError(
+                        "native contact archive rows differ from their declared layout"
+                    )
+                output.write(rows.tobytes())
+                self.counts[key] += len(rows)
+
+    def save(self, output, subjects, filters):
+        from demo2eval.simulation.progress import advance
+
+        staged = output.with_suffix(".npz.part")
+        with ZipFile(staged, "w", compression=ZIP_DEFLATED) as packet:
+            for key, source in self.files.items():
+                source.seek(0)
+                with packet.open(f"{key}_impulses.npy", "w", force_zip64=True) as member:
+                    np.lib.format.write_array_header_2_0(
+                        member,
+                        {
+                            "descr": np.dtype(float).str,
+                            "fortran_order": False,
+                            "shape": (self.counts[key], self.widths[key]),
+                        },
+                    )
+                    while chunk := source.read(8 * 1024 * 1024):
+                        member.write(chunk)
+                        advance("writing_contact_archive")
+            for key, names in (("subjects", subjects), ("filters", filters)):
+                with packet.open(f"{key}.npy", "w", force_zip64=True) as member:
+                    np.lib.format.write_array(member, np.asarray(names), allow_pickle=False)
+        staged.replace(output)
 
 
 def keyframe_indices(times: np.ndarray, count: int, until_s: float | None = None) -> set[int]:
-    """Sample source frame identities within the executed window, including its endpoints."""
     available = np.arange(len(times)) if until_s is None else np.flatnonzero(times <= until_s)
     if not len(available):
         return set()
@@ -104,6 +109,10 @@ def run(
     spec = environment.spec
     import os
 
+    from demo2eval.simulation.audit import require_hard_servo
+
+    require_hard_servo(spec, source)
+
     episode = raw if raw.is_file() else NpyMp4Adapter().select_episode(raw, spec.case)
     bindings = (
         Path(os.environ["DEMO2EVAL_EVIDENCE_BINDINGS"])
@@ -120,11 +129,11 @@ def run(
         else command_timeline(evidence, r.name, source)
         for r in spec.robots
     }
-    gripper_timelines = (
-        {r.name: command_timeline(evidence, r.name, gripper_source) for r in spec.robots}
+    gripper_timelines = {
+        r.name: command_timeline(evidence, r.name, gripper_source)
+        for r in spec.robots
         if gripper_source is not None
-        else {}
-    )
+    }
     all_timelines = [*timelines.values(), *gripper_timelines.values()]
     cameras = {s.name: s for s in evidence.streams if s.kind == "rgb"}
     for robot in spec.robots:
@@ -176,12 +185,6 @@ def run(
         else None
     )
     writers = {}
-    if capture and frames_per_camera is None:
-        for sensor in spec.sensors:
-            fps = presentation_rate(evidence, sensor.name, source_duration)
-            writers[sensor.name] = VideoWriter(
-                output.parent / f"{sensor.name}.mp4", sensor.resolution, fps
-            )
     trace_times = []
     joints = []
     grippers = []
@@ -194,7 +197,7 @@ def run(
         i.name
         for i in spec.instances
         if i.name not in spec.task.objects
-        and (asset_by_name[i.asset].dynamic or i.name == spec.task.container)
+        and (asset_by_name[i.asset].dynamic or i.name in spec.task.containers)
     )
     context_poses, context_velocity = [], []
     targets = []
@@ -214,6 +217,9 @@ def run(
         bad = [name for name, row in boundaries["assets"].items() if not row["valid"]]
         raise ValueError(f"loaded collision/material boundary differs from the scene: {bad}")
     collision_cooking = verify_collision_cooking(environment, output)
+    dynamics = rigid_body_dynamics(environment)
+    if not dynamics["valid"]:
+        raise ValueError("native mass or inertia differs from the authored physics")
     solver_readback = solver_settings(environment.stage, spec.solver)
     if not solver_readback["valid"]:
         raise ValueError(f"native solver differs from its declared protocol: {solver_readback}")
@@ -227,13 +233,20 @@ def run(
         )
     from demo2eval.simulation.contacts import ContactRecorder, configured_subjects
 
-    contacts = ContactRecorder(environment, configured_subjects())
+    sorting = spec.task.kind == "sort"
+    measure_load = spec.task.kind in {"sort", "hang", "sequence"}
+    contacts = ContactRecorder(
+        environment,
+        (spec.task.objects + spec.task.containers) if measure_load else configured_subjects(),
+    )
+    if measure_load:
+        environment.task_contacts = contacts
+        membership = []
     from demo2eval.simulation.interaction import InteractionRecorder
 
     link_recorder = InteractionRecorder(environment)
     interaction_inventory = link_recorder.inventory(output.parent / "interaction-colliders.json")
     capture_contacts = os.environ.get("DEMO2EVAL_CAPTURE_CONTACT_POINTS") == "1"
-    normal_points, friction_points = [], []
     classes = spec.semantic_classes
     semantic_indices = {
         n: set(np.linspace(0, s.samples - 1, 32).astype(int))
@@ -243,7 +256,6 @@ def run(
     labels = {n: [] for n in cameras}
     instance_labels = {n: [] for n in cameras}
     label_indices = {n: [] for n in cameras}
-    audit = PhysicsAudit(environment)
     outcome = {"success": False, "reason": "recording_end"}
     initial_hold = {r.name: np.r_[r.initial_joint_rad, r.initial_gripper] for r in spec.robots}
     capture_profile = {"batches": 0, "camera_frames_read": 0, "rgb_wall_s": 0.0, "wall_s": 0.0}
@@ -316,8 +328,17 @@ def run(
             captured_indices[name].append(index)
         capture_profile["wall_s"] += time.monotonic() - capture_started
 
-    try:
-        # Cameras may start before motor recording. Hold the declared initial state causally.
+    with ExitStack() as points, ExitStack() as stack:
+        archive = ContactArchive(points, output.parent) if capture_contacts else None
+        if capture and frames_per_camera is None:
+            for sensor in spec.sensors:
+                fps = presentation_rate(evidence, sensor.name, source_duration)
+                writer = VideoWriter(output.parent / f"{sensor.name}.mp4", sensor.resolution, fps)
+                writers[sensor.name] = writer
+                stack.callback(writer.close)
+        stack.callback(advance, "closing_video", force=True)
+        audit = PhysicsAudit(environment)
+        stack.callback(audit.close)
         capture_due()
         while environment.elapsed_s <= duration:
             t = environment.elapsed_s
@@ -343,7 +364,8 @@ def run(
                 if count < 1:
                     raise ValueError("gripper override needs declared gripper channels")
                 values = timeline.sample(
-                    t + (origin - timeline.origin_ns) * 1e-9, initial=initial_hold[robot.name]
+                    t + (origin - timeline.origin_ns) * 1e-9,
+                    initial=initial_hold[robot.name],
                 )
                 actions[robot.name][-count:] = values[-count:]
                 if velocity is not None:
@@ -380,7 +402,17 @@ def run(
                 ]
             )
             gripper_targets.append([actions[r.name][-1] for r in spec.robots])
-            contact_trace.append(contacts.read(spec.physics_dt_s))
+            contact_trace.append(
+                environment.task_forces if measure_load else contacts.read(spec.physics_dt_s)
+            )
+            if sorting:
+                state = environment.evaluator.protocol["sorting"]
+                membership.append(
+                    [
+                        [c in state["inside"][i] for c in spec.task.containers]
+                        for i in spec.task.objects
+                    ]
+                )
             for robot, columns in robot_filters.items():
                 interaction = contact_trace[-1][task_subjects][:, columns, :3]
                 robot_force = np.linalg.norm(interaction, axis=-1).sum()
@@ -393,16 +425,15 @@ def run(
                 capture_event("physical_button_activation")
             if outcome.get("success"):
                 capture_event("task_success")
-            if capture_contacts:
-                points = contacts.impulses(spec.physics_dt_s)
-                for key, destination in (("normal", normal_points), ("friction", friction_points)):
-                    if len(points[key]):
-                        destination.append(
-                            np.column_stack(
-                                (np.full(len(points[key]), environment.elapsed_s), points[key])
-                            )
-                        )
-            bodies = environment.bodies((*spec.task.objects, *context_names))
+            if archive is not None:
+                archive.append(environment.elapsed_s, contacts.impulses(spec.physics_dt_s))
+            measured_bodies = environment.last_evaluated_bodies
+            context_only = tuple(name for name in context_names if name not in measured_bodies)
+            bodies = (
+                measured_bodies | environment.bodies(context_only)
+                if context_only
+                else measured_bodies
+            )
             object_poses.append(
                 [np.r_[bodies[n].position, bodies[n].quaternion_xyzw] for n in spec.task.objects]
             )
@@ -428,13 +459,12 @@ def run(
                     f"DEMO2EVAL dynamics {progress * 10}% t={environment.elapsed_s:.3f}", flush=True
                 )
                 last_progress = progress
-    finally:
-        audit.close()
-        advance("closing_video", force=True)
-        for writer in writers.values():
-            writer.close()
-    if audit.binding_report.get("valid") is not True:
-        raise RuntimeError(f"native object-binding audit failed: {audit.binding_report}")
+        stack.close()  # Finish the camera writers and binding audit before archiving points.
+        if audit.binding_report.get("valid") is not True:
+            raise RuntimeError(f"native object-binding audit failed: {audit.binding_report}")
+        if archive is not None:
+            advance("writing_contact_archive", force=True)
+            archive.save(output.parent / "contacts.npz", contacts.names, contacts.filters)
     advance("writing_evidence", force=True)
     times = np.asarray(trace_times)
     if spec.task.predicate_version == "released-bucket-1" and diagnostic_until_s is None:
@@ -450,16 +480,6 @@ def run(
             contacts.filters,
         )
         environment.evaluator.protocol["placement"] = detail
-    if capture_contacts:
-        np.savez_compressed(
-            output.parent / "contacts.npz",
-            normal_impulses=np.concatenate(normal_points) if normal_points else np.empty((0, 10)),
-            friction_impulses=np.concatenate(friction_points)
-            if friction_points
-            else np.empty((0, 9)),
-            subjects=np.asarray(contacts.names),
-            filters=np.asarray(contacts.filters),
-        )
     q = np.asarray(joints)
     expected = []
     for robot in spec.robots:
@@ -492,6 +512,7 @@ def run(
     finger_span = finger_limits[..., 1] - finger_limits[..., 0]
     if np.any(finger_span <= 0):
         raise ValueError("selected coupled-finger adapter has invalid loaded limits")
+    finger_positions = np.asarray(grippers)
     normalized = []
     for index in range(len(spec.robots)):
         key = environment.robot_manager.robot_key[index]
@@ -499,14 +520,13 @@ def run(
         names = [key.joint_names[int(j)] for j in native_robot.gripper_joint_indices]
         normalized.append(
             environment.gripper_adapters[index].measured(
-                names, np.asarray(grippers)[:, index], finger_limits[index]
+                names, finger_positions[:, index], finger_limits[index]
             )
         )
     normalized_grippers = np.column_stack(normalized)
     measured_grippers = np.column_stack(
         [np.interp(times, state_times[r.name], measured[r.name][2][:, 0]) for r in spec.robots]
     )
-    # Each admitted parallel gripper exposes one declared normalized channel.
     gripper_rmse = trajectory_rmse(
         times[reference_valid],
         measured_grippers[reference_valid],
@@ -520,7 +540,8 @@ def run(
         "command_joint_rad": np.asarray(targets),
         "applied_joint_target_rad": np.asarray(applied_targets),
         "target_joint_velocity_rad_s": np.asarray(target_velocities),
-        "gripper_position_si": np.asarray(grippers),
+        "gripper_position_si": finger_positions,
+        "observed_gripper_normalized": normalized_grippers,
         "gripper_limits_si": finger_limits,
         "gripper_joint_units": np.asarray(
             [[f.unit for f in d.fingers] for d in environment.embodiments]
@@ -536,7 +557,7 @@ def run(
             ]
         ),
         **(
-            {"gripper_position_m": np.asarray(grippers), "gripper_limits_m": finger_limits}
+            {"gripper_position_m": finger_positions, "gripper_limits_m": finger_limits}
             if all(f.unit == "m" for d in environment.embodiments for f in d.fingers)
             else {}
         ),
@@ -548,6 +569,14 @@ def run(
         "contact_filter_names": np.asarray(contacts.filters),
         "objects_pose": np.asarray(object_poses),
         "objects_velocity": np.asarray(object_velocity),
+        **(
+            {
+                "sorting_membership": np.asarray(membership, dtype=bool),
+                "sorting_containers": np.asarray(spec.task.containers),
+            }
+            if sorting
+            else {}
+        ),
         "object_names": np.asarray(spec.task.objects),
         "context_body_names": np.asarray(context_names),
         "context_body_pose": np.asarray(context_poses).reshape(len(times), len(context_names), 7),
@@ -648,7 +677,7 @@ def run(
                 *environment.scene_manager._rigid_and_dynamic_objects[0].values(),
                 *environment.scene_manager._geometry_objects[0].values(),
             ]
-            if obj.instance_config["label"] in {*spec.task.objects, spec.task.container}
+            if obj.instance_config["label"] in {*spec.task.objects, *spec.task.containers}
         },
         "solver_settings": solver_readback,
         "asset_collision_boundaries": asset_collision_boundaries(
@@ -657,6 +686,7 @@ def run(
         "rigid_body_ccd": rigid_ccd,
         "camera_clipping": camera_clipping,
         "collision_cooking": collision_cooking,
+        "rigid_dynamics": dynamics,
         "episode": spec.case,
         "scene_sha256": digest(Path(os.environ["DEMO2EVAL_SCENE"])),
         "task": spec.task.name,

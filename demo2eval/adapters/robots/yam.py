@@ -1,5 +1,3 @@
-"""Compose the cited i2rt arm/tool assets; expose FK and a portable URDF source."""
-
 from __future__ import annotations
 
 import copy
@@ -59,28 +57,6 @@ class RobotAppearance(Contract):
     provenance: Claim
 
 
-def reflect_parallel_motor_pd(
-    kp_nm_rad: float,
-    kd_nm_s_rad: float,
-    motor_span_rad: float,
-    finger_span_m: float,
-    driven_fingers: int,
-) -> tuple[float, float]:
-    """Reflect a motor servo through equal, coupled prismatic fingers by virtual work."""
-    values = np.asarray([kp_nm_rad, kd_nm_s_rad, motor_span_rad, finger_span_m])
-    if (
-        not np.isfinite(values).all()
-        or np.any(values[:2] < 0)
-        or np.any(values[2:] <= 0)
-        or not isinstance(driven_fingers, int)
-        or driven_fingers < 1
-    ):
-        raise ValueError("motor reflection needs finite SI gains and positive transmission spans")
-    # Both spring energy and damping power must be shared by the coupled fingers.
-    factor = (motor_span_rad / finger_span_m) ** 2 / driven_fingers
-    return float(kp_nm_rad * factor), float(kd_nm_s_rad * factor)
-
-
 class RobotCollision(Contract):
     family: str
     links: tuple[str, ...]
@@ -110,7 +86,6 @@ def native_description(asset: Path):
 
 class RobotModel(GeometryModel):
     def visual_color(self, body: ET.Element, geom: ET.Element) -> tuple[float, ...]:
-        # Preserve the legacy preview palette independently of MJCF diagnostic colors.
         return (
             (0.05, 0.05, 0.05)
             if body.attrib["name"] in {"base", "gripper", "tip_left", "tip_right"}
@@ -142,13 +117,6 @@ class RobotModel(GeometryModel):
             for e in node.findall("contact/exclude")
         )
         return cls(body, meshes, sites, exclusions, family=arm, source_files=(arm_path, tool_path))
-
-    def gripper_stroke(self) -> float:
-        slides = [j for j in self.joints if j.get("type") == "slide"]
-        if not slides:
-            raise ValueError("tool has no sliding gripper")
-        low, high = vector(slides[0].get("range"), (0, 0))
-        return float(high - low)
 
     def state_map(self, names: tuple[str, ...], arm: np.ndarray, gripper: float) -> dict:
         if not set(names).issubset(self.joint_names) or len(names) != len(arm):
@@ -274,7 +242,6 @@ class RobotModel(GeometryModel):
                     ET.SubElement(geo, "mesh", filename=f"meshes/{geom.attrib['mesh']}.stl")
                     if kind == "visual":
                         material = ET.SubElement(shape, "material", name=f"{name}_color")
-                        # MJCF's diagnostic rainbow is replaced by a declared visual prior.
                         rgba = (
                             "0.08 0.08 0.08 1"
                             if name in {"base", "gripper", "tip_left", "tip_right"}
@@ -317,7 +284,6 @@ class RobotModel(GeometryModel):
                         velocity="5",
                     )
                     if name == "tip_right":
-                        # The documented mechanism couples both fingers, not the object.
                         slides = [x for x in self.joints if x.get("type") == "slide"]
                         ET.SubElement(
                             joint,
@@ -330,7 +296,6 @@ class RobotModel(GeometryModel):
                 visit(child, name)
 
         visit(self.body, None)
-        # This adapter extension preserves MJCF filters for the native post-import validator.
         exclusions = (*self.exclusions, *(collision.exclude_pairs if collision else ()))
         for first, second in dict.fromkeys(exclusions):
             ET.SubElement(robot, "demo2eval_contact_exclusion", body1=first, body2=second)
@@ -355,5 +320,4 @@ class YamGripper:
         return ((positions - limits[..., 0]) / (limits[..., 1] - limits[..., 0])).mean(axis=-1)
 
     def predicate(self, names, positions: np.ndarray) -> float:
-        # Keep the frozen physical release threshold, including for a corrected command range.
         return float(positions[0]) / 0.0475

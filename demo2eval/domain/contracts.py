@@ -98,7 +98,6 @@ class SensorSpec(Contract):
     model: Literal["unknown", "pinhole", "opencv", "other"] = "unknown"
     intrinsics: tuple[Finite, Finite, Finite, Finite] | None = None
     distortion: tuple[Finite, ...] = ()
-    # Ideal-renderer bounds, not measured depth coverage of the recorded device.
     clipping_range_m: tuple[Finite, Finite] = (0.005, 10.0)
     motion: Literal["unknown", "fixed", "mounted", "trajectory"] = "unknown"
     mount: str | None = None
@@ -172,7 +171,7 @@ class GripperLimiterSpec(Contract):
         return self
 
 
-class RobotSpec(Contract):
+class RobotSpec(CompactContract):
     name: str
     model: str
     description: Path | None = None
@@ -189,12 +188,7 @@ class RobotSpec(Contract):
     gravity_compensation_mode: Literal["external", "drive_bias"] = "external"
     gripper_limiter: GripperLimiterSpec | None = None
 
-    @model_serializer(mode="wrap")
-    def preserve_legacy_profiles(self, handler):
-        values = handler(self)
-        if self.gripper_limiter is None:
-            values.pop("gripper_limiter", None)
-        return values
+    omit_defaults = ("gripper_limiter",)
 
     @model_validator(mode="after")
     def channel_dimensions(self):
@@ -225,7 +219,7 @@ class RobotSpec(Contract):
         return self
 
 
-class PhysicsSpec(Contract):
+class PhysicsSpec(CompactContract):
     mass_kg: Finite = Field(gt=0)
     friction_static: Finite = Field(ge=0)
     friction_dynamic: Finite = Field(ge=0)
@@ -233,6 +227,9 @@ class PhysicsSpec(Contract):
     friction_combine_mode: Literal["average", "min", "multiply", "max"] | None = None
     contact_offset_m: Finite | None = Field(default=None, gt=0)
     max_depenetration_velocity_m_s: Finite | None = Field(default=None, gt=0)
+    linear_damping: Finite | None = Field(default=None, ge=0)
+    angular_damping: Finite | None = Field(default=None, ge=0)
+    stabilization_threshold_m2_s2: Finite | None = Field(default=None, ge=0)
     inertia_kg_m2: Vec3 | None = None
     center_of_mass_m: Vec3 | None = None
     principal_axes_xyzw: Quat | None = None
@@ -241,16 +238,16 @@ class PhysicsSpec(Contract):
     contact_damping_n_s_m: Finite | None = Field(default=None, ge=0)
     provenance: Claim
 
-    @model_serializer(mode="wrap")
-    def preserve_rigid_contact(self, handler):
-        values = handler(self)
-        if self.contact_stiffness_n_m is None and self.contact_damping_n_s_m is None:
-            values.pop("contact_stiffness_n_m", None)
-            values.pop("contact_damping_n_s_m", None)
-        for key in ("friction_combine_mode", "contact_offset_m", "max_depenetration_velocity_m_s"):
-            if getattr(self, key) is None:
-                values.pop(key, None)
-        return values
+    omit_defaults = (
+        "contact_stiffness_n_m",
+        "contact_damping_n_s_m",
+        "friction_combine_mode",
+        "contact_offset_m",
+        "max_depenetration_velocity_m_s",
+        "linear_damping",
+        "angular_damping",
+        "stabilization_threshold_m2_s2",
+    )
 
     @model_validator(mode="after")
     def realizable_inertia(self):
@@ -275,7 +272,7 @@ class PhysicsSpec(Contract):
         return self
 
 
-class MaterialSpec(Contract):
+class MaterialSpec(CompactContract):
     roughness: Finite = Field(default=0.45, ge=0, le=1)
     metallic: Finite = Field(default=0, ge=0, le=1)
     transmission: Finite = Field(default=0, ge=0, le=1)
@@ -293,12 +290,7 @@ class MaterialSpec(Contract):
     uv_origin_m: Vec3 = (0, 0, 0)
     provenance: Claim
 
-    @model_serializer(mode="wrap")
-    def serialize_material(self, handler):
-        value = handler(self)
-        if self.thin_walled:
-            value.pop("thin_walled", None)
-        return value
+    omit_defaults = ("thin_walled",)
 
     @model_validator(mode="after")
     def spatial_texture(self):
@@ -339,21 +331,27 @@ class MaterialBand(Contract):
         return self
 
 
-class ConvexCookingSpec(Contract):
+CYLINDER_SECTORS = (1, 2, 4, 8, 16, 32, 64)
+
+
+class ConvexCookingSpec(CompactContract):
     """Equivalent local mesh coordinates and exact cylindrical partitioning for PhysX."""
 
     coordinate_scale: Finite = Field(default=1, ge=1, le=1e6)
     cylinder_sectors: int = Field(default=1, strict=True)
+    tetrahedra: bool = Field(default=False, strict=True)
     provenance: Claim
+
+    omit_defaults = ("tetrahedra",)
 
     @model_validator(mode="after")
     def supported_partition(self):
-        if self.cylinder_sectors not in (1, 2, 4, 8, 16):
+        if self.cylinder_sectors not in CYLINDER_SECTORS:
             raise ValueError("cylinder collision sectors must divide its 64-segment surface")
         return self
 
 
-class AssetSpec(Contract):
+class AssetSpec(CompactContract):
     name: str
     semantic_class: str | None = None
     shape: Literal[
@@ -382,16 +380,7 @@ class AssetSpec(Contract):
     surface_bands: tuple[MaterialBand, ...] = ()
     provenance: Claim
 
-    @model_serializer(mode="wrap")
-    def serialize_asset(self, handler):
-        value = handler(self)
-        if self.visual_asset is None:
-            value.pop("visual_asset", None)
-        if not self.visual_materials:
-            value.pop("visual_materials", None)
-        if self.collision_dimensions_m is None:
-            value.pop("collision_dimensions_m", None)
-        return value
+    omit_defaults = ("visual_asset", "visual_materials", "collision_dimensions_m")
 
     @property
     def class_label(self) -> str:
@@ -609,17 +598,131 @@ class PlacementTarget(Contract):
     support_tolerance_m: Finite = Field(default=0.003, gt=0, le=0.01)
 
 
-class TaskSpec(Contract):
+class Seating(Contract):
+    """Metric support plane or measured rack seats. Slot coordinates are rack-local."""
+
+    support_z_m: Finite
+    tilt_deg: Finite = Field(gt=0, le=30)
+    slots_xy_m: tuple[tuple[Finite, Finite], ...] = ()
+    rim_z_m: Finite | None = None
+    clearance_m: Finite = Field(gt=0, le=0.01)
+    insertion_m: Finite | None = Field(default=None, gt=0)
+
+
+class LoopAperture(CompactContract):
+    """The positive Y face defaults to the same outline as the negative face."""
+
+    xz_m: tuple[tuple[Finite, Finite], ...] = Field(min_length=3)
+    half_width_m: Finite = Field(gt=0)
+    positive_xz_m: tuple[tuple[Finite, Finite], ...] | None = Field(default=None, min_length=3)
+
+    omit_defaults = ("positive_xz_m",)
+
+
+class Hanging(Contract):
+    support: str
+    support_z_m: Finite
+    pegs_m: tuple[tuple[Vec3, Vec3], ...] = Field(min_length=1)
+    apertures: dict[str, LoopAperture]
+
+
+class TemporalRelation(Contract):
+    kind: Literal["support", "cover"]
+    subject: str
+    targets: tuple[str, ...] = Field(min_length=1)
+    opening_axis: Literal["X", "Y", "Z", "-X", "-Y", "-Z"] | None = None
+
+    @model_validator(mode="after")
+    def physical_roles(self):
+        if self.subject in self.targets or len(set(self.targets)) != len(self.targets):
+            raise ValueError("relation targets must be distinct from each other and the subject")
+        if (self.kind == "cover") != (self.opening_axis is not None):
+            raise ValueError("only a cover relation needs its local opening axis")
+        return self
+
+
+class TaskPhase(Contract):
     name: str
-    kind: Literal["stack", "contain", "extract", "nest", "diagnostic", "pickup", "press", "place"]
+    present: tuple[str, ...] = ()
+    absent: tuple[str, ...] = ()
+
+
+class TaskSequence(Contract):
+    instruction: str = Field(min_length=1)
+    relations: dict[str, TemporalRelation] = Field(min_length=1)
+    phases: tuple[TaskPhase, ...] = Field(min_length=2)
+    distinct_covers: bool = False
+
+    @model_validator(mode="after")
+    def ordered_phases(self):
+        previous, used = None, set()
+        if len({phase.name for phase in self.phases}) != len(self.phases):
+            raise ValueError("phase names must be distinct")
+        for phase in self.phases:
+            present, absent = frozenset(phase.present), frozenset(phase.absent)
+            if (
+                not phase.name.strip()
+                or present & absent
+                or not (present | absent)
+                or previous is not None
+                and not (present & previous[1] or absent & previous[0])
+            ):
+                raise ValueError("each phase must declare a consistent relation change")
+            used.update(present | absent)
+            previous = (present, absent)
+        if used != self.relations.keys():
+            raise ValueError("phase relations must match the declared inventory")
+        return self
+
+
+class TaskSpec(CompactContract):
+    name: str
+    kind: Literal[
+        "stack",
+        "contain",
+        "extract",
+        "nest",
+        "diagnostic",
+        "pickup",
+        "press",
+        "place",
+        "upright",
+        "insert",
+        "sort",
+        "hang",
+        "sequence",
+    ]
     objects: tuple[str, ...]
     container: str | None = None
+    destinations: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def containers(self) -> tuple[str, ...]:
+        return (
+            (self.container,)
+            if self.container
+            else tuple(dict.fromkeys(self.destinations.values()))
+        )
+
+    @property
+    def settling_bodies(self) -> tuple[str, ...]:
+        """Include supports whose velocity is part of the task's stillness check."""
+        return (
+            self.objects + self.containers
+            if self.kind in {"insert", "hang", "sort"}
+            else self.objects
+        )
+
     stable_s: Finite = Field(default=0.5, gt=0)
     timeout_s: Finite = Field(gt=0)
     observation: tuple[str, ...] = ("rgb", "joint_state", "gripper_state", "instruction")
     velocity_limit_m_s: Finite = Field(default=0.02, gt=0)
     angular_limit_rad_s: Finite = Field(default=0.1, gt=0)
     predicate_version: Literal[
+        "upright-1",
+        "sorted-baskets-1",
+        "threaded-loops-1",
+        "seated-inserts-1",
         "geometry-1",
         "geometry-float32-2",
         "open-bucket-3",
@@ -633,6 +736,7 @@ class TaskSpec(Contract):
         "rotating-press-2",
         "released-stack-1",
         "place-on-support-1",
+        "ordered-relations-1",
     ] = "geometry-1"
     boundary_tolerance_m: Finite | None = Field(default=None, ge=0)
     active_robot: str | None = None
@@ -645,16 +749,60 @@ class TaskSpec(Contract):
     press_travel_m: Finite = Field(default=0.002, gt=0)
     press_joints: tuple[str, ...] = ()
     placement: PlacementTarget | None = None
+    seating: Seating | None = None
+    hanging: Hanging | None = None
+    sequence: TaskSequence | None = None
 
-    @model_serializer(mode="wrap")
-    def serialize_task(self, handler):
-        value = handler(self)
-        if self.placement is None:
-            value.pop("placement", None)
-        return value
+    omit_defaults = ("destinations", "hanging", "seating", "placement", "sequence")
 
     @model_validator(mode="after")
     def containment_target(self):
+        has_sequence = self.kind == "sequence"
+        if (self.sequence is not None) != has_sequence or (
+            self.predicate_version == "ordered-relations-1"
+        ) != has_sequence:
+            raise ValueError("a sequence requires its explicit frozen protocol")
+        if self.sequence and (self.container or self.destinations):
+            raise ValueError("sequence containers are named by their relations")
+        if self.kind == "sort" or self.destinations or self.predicate_version == "sorted-baskets-1":
+            if (
+                self.kind != "sort"
+                or self.predicate_version != "sorted-baskets-1"
+                or self.container
+                or set(self.destinations) != set(self.objects)
+                or len(self.containers) < 2
+                or set(self.objects) & set(self.containers)
+            ):
+                raise ValueError("sorting requires one destination per item and distinct baskets")
+        if self.hanging or self.kind == "hang" or self.predicate_version == "threaded-loops-1":
+            if (
+                not self.hanging
+                or self.kind != "hang"
+                or self.predicate_version != "threaded-loops-1"
+                or not self.container
+                or set(self.objects) != set(self.hanging.apertures)
+                or len(set(self.hanging.pegs_m)) < len(self.objects)
+                or any(a == b for a, b in self.hanging.pegs_m)
+            ):
+                raise ValueError("hanging requires a rack, one loop per object and distinct pegs")
+        versions = {"insert": "seated-inserts-1", "upright": "upright-1"}
+        if len(set(self.objects)) != len(self.objects) or self.container in self.objects:
+            raise ValueError("task instances must be distinct")
+        if self.kind in versions or self.seating or self.predicate_version in versions.values():
+            spec = self.seating
+            if not spec or versions.get(self.kind) != self.predicate_version:
+                raise ValueError("seating requires its matching frozen task protocol")
+            if self.kind == "insert":
+                if (
+                    not self.container
+                    or len(set(spec.slots_xy_m)) < len(self.objects)
+                    or not spec.insertion_m
+                    or spec.rim_z_m is None
+                    or spec.rim_z_m - spec.support_z_m < spec.insertion_m
+                ):
+                    raise ValueError("insertion requires distinct slots and sufficient rack depth")
+            elif self.container or spec.slots_xy_m or spec.rim_z_m is not None or spec.insertion_m:
+                raise ValueError("upright targets use world support only")
         is_placement = self.placement is not None
         if (self.kind == "place") != is_placement or (
             self.predicate_version == "place-on-support-1"
@@ -700,76 +848,42 @@ class TaskSpec(Contract):
         return self
 
 
-class PhysxSolverSpec(Contract):
+class PhysxSolverSpec(CompactContract):
     """Native solver choices are frozen with a scene, independently of task predicates."""
 
     position_iterations: int = Field(default=16, ge=1, le=255)
     velocity_iterations: int = Field(default=4, ge=0, le=255)
     algorithm: Literal["tgs", "pgs"] = "tgs"
     external_forces_every_iteration: bool = False
-    stabilization: bool = True
+    # Low-energy contact stabilization can freeze poses while velocities remain nonzero.
+    stabilization: bool = False
     ccd: bool = True
     friction_correlation_distance_m: Finite | None = Field(default=None, ge=0)
 
-    @model_serializer(mode="wrap")
-    def serialize_solver(self, handler):
-        values = handler(self)
-        if self.friction_correlation_distance_m is None:
-            values.pop("friction_correlation_distance_m", None)
-        return values
+    omit_defaults = ("friction_correlation_distance_m",)
 
 
 class NeuralBackgroundSpec(Contract):
-    """Registered metric native NuRec or opt-in isolated official camera field."""
+    """Metric radiance for named static classes. Native contacts remain authoritative."""
 
     asset: Path
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     world_frame: str = Field(min_length=1)
-    superseded_static_instances: tuple[str, ...] = Field(default=(), max_length=32)
-    static_task_appearance: tuple[str, ...] = Field(default=(), max_length=32)
-    backend: Literal["native", "isolated-official", "isolated-gsplat"] = "native"
-    render_recipe: Path | None = None
-    background_classes: tuple[str, ...] = ()
+    backend: Literal["isolated-gsplat"]
+    render_recipe: Path
+    background_classes: tuple[str, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def packaged_asset(self):
-        suffix = {"native": ".usdz", "isolated-official": ".ply", "isolated-gsplat": ".npz"}[
-            self.backend
-        ]
-        if not self.asset.is_absolute() or self.asset.suffix.lower() != suffix:
-            raise ValueError(f"neural background requires an absolute {suffix} asset path")
-        if self.backend != "native":
-            if self.render_recipe is None or not self.render_recipe.is_absolute():
-                raise ValueError("isolated-official requires an absolute host render_recipe")
-        elif self.render_recipe is not None:
-            raise ValueError("native backend does not use a render_recipe")
-        if self.backend == "isolated-gsplat":
-            if (
-                not self.background_classes
-                or self.superseded_static_instances
-                or self.static_task_appearance
-            ):
-                raise ValueError("background raster needs declared visible native context classes")
-        elif self.background_classes:
-            raise ValueError("background classes belong only to the isolated raster backend")
-        names = (*self.superseded_static_instances, *self.static_task_appearance)
-        if not self.world_frame.strip() or any(not n.strip() for n in names):
-            raise ValueError("neural background frame and instance names cannot be blank")
-        if len(set(names)) != len(names):
-            raise ValueError("superseded static instance names must be unique")
+    def registered(self):
+        if (
+            not self.asset.is_absolute()
+            or self.asset.suffix.lower() != ".npz"
+            or not self.render_recipe.is_absolute()
+        ):
+            raise ValueError("bind absolute paths to the metric NPZ and gsplat recipe")
+        if any(not name.strip() for name in self.background_classes):
+            raise ValueError("background class names cannot be empty")
         return self
-
-    @model_serializer(mode="wrap")
-    def serialize_background(self, handler):
-        value = handler(self)
-        if not self.static_task_appearance:
-            value.pop("static_task_appearance", None)
-        if not self.background_classes:
-            value.pop("background_classes", None)
-        if self.backend == "native":
-            value.pop("backend", None)
-            value.pop("render_recipe", None)
-        return value
 
 
 class EnvironmentLightSpec(Contract):
@@ -804,7 +918,7 @@ class RobotAppearance(Contract):
         return self
 
 
-class RenderSpec(Contract):
+class RenderSpec(CompactContract):
     renderer: Literal["RayTracedLighting", "PathTracing"]
     samples_per_pixel: int = Field(default=16, ge=1, le=32)
     accumulation_samples: int = Field(default=256, ge=1, le=4096)
@@ -818,19 +932,13 @@ class RenderSpec(Contract):
     area_lights: tuple[AreaLightSpec, ...] = ()
     robot_appearance: RobotAppearance | None = None
 
-    @model_serializer(mode="wrap")
-    def serialize_render(self, handler):
-        value = handler(self)
-        if self.environment_light is None:
-            value.pop("environment_light", None)
-        if not self.area_lights:
-            value.pop("area_lights", None)
-        if self.robot_appearance is None:
-            value.pop("robot_appearance", None)
-        for name in ("path_max_bounces", "path_transmission_bounces"):
-            if getattr(self, name) is None:
-                value.pop(name, None)
-        return value
+    omit_defaults = (
+        "environment_light",
+        "area_lights",
+        "robot_appearance",
+        "path_max_bounces",
+        "path_transmission_bounces",
+    )
 
 
 class ReplayDrive(Contract):
@@ -847,7 +955,7 @@ class ReplayResponse(Contract):
     basis: Claim
 
 
-class SceneSpec(Contract):
+class SceneSpec(CompactContract):
     version: str
     case: str
     world_frame: str
@@ -863,12 +971,14 @@ class SceneSpec(Contract):
     replay_response: ReplayResponse | None = None
     joints: tuple[PrismaticJointSpec, ...] = ()
 
-    @model_serializer(mode="wrap")
-    def serialize_scene(self, handler):
-        value = handler(self)
-        if self.replay_response is None:
-            value.pop("replay_response", None)
-        return value
+    @classmethod
+    def from_document(cls, data):
+        """Older scene files omitted the default stabilization=True."""
+        if isinstance(data, dict) and isinstance(solver := data.get("solver", {}), dict):
+            data = {**data, "solver": {"stabilization": True, **solver}}
+        return cls.model_validate(data)
+
+    omit_defaults = ("replay_response",)
 
     @property
     def semantic_classes(self) -> tuple[str, ...]:
@@ -898,7 +1008,7 @@ class SceneSpec(Contract):
             raise ValueError("instance references an unknown asset")
         if not set(self.task.objects).issubset(names):
             raise ValueError("task references an unknown object")
-        if self.task.container and self.task.container not in names:
+        if not set(self.task.containers) <= names:
             raise ValueError("task references an unknown container")
         definitions = {a.name: a for a in self.assets}
         if len({j.name for j in self.joints}) != len(self.joints):
@@ -932,34 +1042,39 @@ class SceneSpec(Contract):
                 raise ValueError("kinematic surfaces and declared external drivers must agree")
             if driven and instance.name in self.task.objects and self.task.kind != "press":
                 raise ValueError("manipulated task objects must move through contact physics")
+        if self.task.sequence:
+            moving = set(self.task.objects)
+            if any(not definitions[instance_map[name].asset].dynamic for name in moving):
+                raise ValueError("sequence objects must be passive dynamic bodies")
+            static = {n for n, i in instance_map.items() if not definitions[i.asset].dynamic}
+            for relation in self.task.sequence.relations.values():
+                allowed = moving if relation.kind == "cover" else moving | static
+                if relation.subject not in moving or not set(relation.targets) <= allowed:
+                    raise ValueError("sequence relations must bind their scene bodies")
         background = self.render.neural_background if self.render else None
         if background:
             if background.world_frame != self.world_frame:
                 raise ValueError("neural background world_frame differs from scene.world_frame")
-            instances = {i.name: i for i in self.instances}
             definitions = {a.name: a for a in self.assets}
             protected = (
-                set(self.task.objects) | {self.task.container} | {r.name for r in self.robots}
+                set(self.task.objects) | set(self.task.containers) | {r.name for r in self.robots}
             )
-            if background.backend == "isolated-gsplat":
-                protected_classes = {"robot"} | {
-                    definitions[i.asset].class_label
-                    for i in self.instances
-                    if i.name in protected or definitions[i.asset].dynamic
-                }
-                if protected_classes & set(background.background_classes):
-                    raise ValueError("background raster cannot replace robot or task classes")
-            for name in background.superseded_static_instances:
-                if name not in instances:
-                    raise ValueError(f"unknown superseded static instance: {name}")
-                if name in protected or definitions[instances[name].asset].dynamic:
-                    raise ValueError(f"cannot supersede robot, dynamic or task instance: {name}")
-            task_instances = set(self.task.objects) | {self.task.container}
-            for name in background.static_task_appearance:
-                if name not in instances or name not in task_instances:
-                    raise ValueError(f"static task radiance requires a known task instance: {name}")
-                if definitions[instances[name].asset].dynamic:
-                    raise ValueError(f"a fixed radiance field cannot replace a moving task: {name}")
+            protected_classes = {"robot"} | {
+                definitions[i.asset].class_label
+                for i in self.instances
+                if i.name in protected or definitions[i.asset].dynamic
+            }
+            if protected_classes & set(background.background_classes):
+                raise ValueError("background raster cannot replace robot or task classes")
+        if spec := self.task.hanging:
+            roles = {i.name: definitions[i.asset] for i in self.instances}
+            moving = (*self.task.objects, self.task.container)
+            if (
+                spec.support not in roles
+                or roles[spec.support].dynamic
+                or any(not roles[k].dynamic or roles[k].kinematic for k in moving)
+            ):
+                raise ValueError("hanging requires passive bodies and a static rack support")
         if self.task.predicate_version in OPEN_BUCKET_PROTOCOLS:
             container = next(i for i in self.instances if i.name == self.task.container)
             asset = next(a for a in self.assets if a.name == container.asset)
@@ -1088,7 +1203,8 @@ class EvidenceBundle(Contract):
 
 
 def read_contract(path: Path, kind: type[Contract]):
-    return kind.model_validate(yaml.safe_load(path.read_text()))
+    data = yaml.safe_load(path.read_text())
+    return SceneSpec.from_document(data) if kind is SceneSpec else kind.model_validate(data)
 
 
 class _ContractDumper(yaml.SafeDumper):
@@ -1103,10 +1219,13 @@ def write_contract(path: Path, value: Contract) -> None:
     # Pydantic model_copy(update=...) intentionally bypasses validation. Never persist
     # such a proposal as a valid scene/job before checking its complete nested contract.
     value = type(value).model_validate(value.model_dump(mode="python"))
+    data = value.model_dump(mode="json", exclude_defaults=True, exclude_none=True)
+    if isinstance(value, SceneSpec):
+        data.setdefault("solver", {})["stabilization"] = value.solver.stabilization
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         yaml.dump(
-            value.model_dump(mode="json", exclude_defaults=True, exclude_none=True),
+            data,
             Dumper=_ContractDumper,
             sort_keys=False,
             width=100,

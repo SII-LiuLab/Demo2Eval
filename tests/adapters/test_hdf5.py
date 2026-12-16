@@ -81,6 +81,65 @@ def test_adapter_preserves_variable_inventory_clocks_and_source_bytes(tmp_path, 
     )
 
 
+def test_encoded_color_binding_preserves_raw_bytes_and_versions_source_images(tmp_path):
+    from demo2eval.adapters.datasets import frames
+    from demo2eval.refinement.closeups import source_picture
+
+    path, evidence = tmp_path / "episode.hdf5", tmp_path / "color-evidence.txt"
+    recording(path, 30)
+    evidence.write_text("Corresponding published frames establish reversed red and blue.")
+    before = digest(path)
+    original = read_episode(path, bindings=bindings())
+    corrected = read_episode(
+        path,
+        bindings=bindings(
+            encoded_color={
+                "tool_eye": {
+                    "order": "BGR",
+                    "evidence": evidence,
+                    "provenance": {"kind": "derived", "source": "paired recording frames"},
+                }
+            }
+        ),
+    )
+    original_pixels = frame(original, "tool_eye", 0)
+    corrected_pixels = frame(corrected, "tool_eye", 0)
+    assert np.array_equal(original_pixels[..., ::-1], corrected_pixels)
+    assert np.array_equal(frame(original, "front", 0), frame(corrected, "front", 0))
+    with frames(corrected, "tool_eye") as stream:
+        assert all(np.array_equal(image, corrected_pixels) for image in stream)
+    assert source_picture(original, tmp_path, "tool_eye", 0) != source_picture(
+        corrected, tmp_path, "tool_eye", 0
+    )
+    assert evidence in corrected.input_files
+    assert digest(path) == before
+
+
+def test_diagnostic_closeup_only_pairs_captured_source_indices(tmp_path):
+    from demo2eval.refinement.agent import Closeup
+    from demo2eval.refinement.closeups import capture_closeup
+
+    path = tmp_path / "episode.hdf5"
+    recording(path, 30)
+    bundle = read_episode(path, bindings=bindings())
+    trace, buffers = tmp_path / "replay.npz", tmp_path / "frames.npz"
+    np.savez(trace, capture_front_indices=[1], capture_front_s=[0.034])
+    np.savez(buffers, indices_front=[1], rgb_front=np.zeros((1, 24, 32, 3), dtype=np.uint8))
+    candidate = tmp_path, {p.name: digest(p) for p in (trace, buffers)}
+    output = tmp_path / "crop.jpg"
+    request = Closeup(camera="front", source_frame=0, question="Where is the fixture?")
+    original = capture_closeup(bundle, request, output, candidate)["pairs"][0]
+    assert original == {
+        "source_frame": 0,
+        "source_s": 0.0,
+        "candidate_status": "frame_not_captured",
+    }
+    pair = capture_closeup(
+        bundle, request.model_copy(update={"source_frame": 1}), output, candidate
+    )["pairs"][0]
+    assert pair["candidate_capture_index"] == 0 and pair["candidate_s"] == 0.034
+
+
 def test_multiview_video_export_encodes_all_hdf_views_and_preserves_original(tmp_path):
     import shutil
 
@@ -133,6 +192,7 @@ def test_multiview_video_export_encodes_all_hdf_views_and_preserves_original(tmp
     assert result["layout"] == {"columns": 2, "rows": 2}
     assert result["source_frames_per_view"] == 2 and not result["text_overlay"]
     assert result["videos"]["comparison"]["info"]["nb_frames"] == "2"
+    assert result["output_fps"] == "25"
     assert result["videos"]["comparison"]["info"]["width"] == 64
     assert result["videos"]["comparison"]["info"]["height"] == 48
     assert digest(source) == before

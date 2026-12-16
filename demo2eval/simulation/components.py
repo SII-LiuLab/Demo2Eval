@@ -1,5 +1,3 @@
-"""Read-only task decomposition from attested native trajectories; no new success labels."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,9 +9,10 @@ from scipy.spatial.transform import Rotation
 from demo2eval.domain.contracts import OPEN_BUCKET_PROTOCOLS, SceneSpec, read_contract
 from demo2eval.reconstruction.geometry import contains_points, geometry
 from demo2eval.runtime.provenance import digest
+from demo2eval.simulation.contact_analysis import contact_evidence
 
 
-def actor_contacts(scene, trace):
+def actor_contacts(scene, trace, tracks=None):
     """Named finger/support intervals, not a learned grasp or task-success predicate."""
     import xml.etree.ElementTree as ET
 
@@ -26,71 +25,34 @@ def actor_contacts(scene, trace):
     }
     if not required <= trace.keys():
         return {"available": False, "reason": "named native contact trace missing"}
-    times = trace["time_s"]
-    force = trace["contacts_force_xyz_N_depth_m_count"]
-    subjects = list(map(str, trace["contact_object_names"]))
-    filters = list(map(str, trace["contact_filter_names"]))
-    names = list(map(str, trace["object_names"]))
-    fingers, unknown = {}, {}
+    filters = set(map(str, trace["contact_filter_names"]))
+    fingers, palms, unknown = {}, {}, {}
     for robot in scene.robots:
         try:
             description = describe(robot)
             joints = {
-                j.attrib["name"]: j.find("child").attrib["link"]
+                j.attrib["name"]: j
                 for j in ET.fromstring(description.urdf.read_bytes()).findall("joint")
             }
-            links = [robot.name + "/" + joints[f.joint] for f in description.fingers]
-            if not links or not set(links) <= set(filters):
+            digits = [joints[f.joint] for f in description.fingers]
+            # A single motor can drive both pads through a linkage.
+            pads = description.contact_links or [j.find("child").attrib["link"] for j in digits]
+            links = [f"{robot.name}/{pad}" for pad in pads]
+            if len(links) < 2:
+                raise ValueError("declare contact_links for a single-driver gripper")
+            if not set(links) <= filters:
                 raise ValueError("physical finger filters are not fully recorded")
-            fingers[robot.name] = [filters.index(link) for link in links]
+            fingers[robot.name] = links
+            parents = {j.find("parent").attrib["link"] for j in digits}
+            if len(parents) == 1:
+                palms[robot.name] = robot.name + "/" + parents.pop()
         except (ValueError, OSError, KeyError, ImportError) as error:
             unknown[robot.name] = str(error)
 
-    def spans(mask):
-        edges = np.diff(np.r_[False, mask, False].astype(int))
-        windows = [
-            {"start_s": float(times[a]), "end_s": float(times[min(b, len(times) - 1)])}
-            for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True)
-        ]
-        return sorted(windows, key=lambda w: w["end_s"] - w["start_s"], reverse=True)[:6]
-
-    objects = {}
-    for name in scene.task.objects:
-        if name not in subjects:
-            continue
-        i = subjects.index(name)
-        observed = (force[:, i, :, 4] > 0) & (np.linalg.norm(force[:, i, :, :3], axis=-1) > 0)
-        actors = {}
-        for robot, indices in fingers.items():
-            all_ = observed[:, indices].all(1)
-            any_ = observed[:, indices].any(1)
-            actors[robot] = {
-                "finger_filters": [filters[k] for k in indices],
-                "any_finger_contact_s": float(np.trapz(any_.astype(float), times)),
-                "all_fingers_contact_s": float(np.trapz(all_.astype(float), times)),
-                "all_finger_intervals": spans(all_),
-                "first_contact_s": float(times[np.flatnonzero(any_)[0]]) if any_.any() else None,
-                "last_contact_s": float(times[np.flatnonzero(any_)[-1]]) if any_.any() else None,
-                "max_lift_during_all_finger_contact_m": float(
-                    (
-                        trace["objects_pose"][all_, names.index(name), 2]
-                        - trace["objects_pose"][0, names.index(name), 2]
-                    ).max()
-                )
-                if all_.any()
-                else None,
-            }
-        supports = {
-            label: spans(observed[:, j])
-            for j, label in enumerate(filters)
-            if label != name
-            and not any(label.startswith(r.name + "/") for r in scene.robots)
-            and observed[:, j].any()
-        }
-        objects[name] = {"actors": actors, "supports": supports}
+    subjects = scene.task.objects or tuple(trace.get("contact_object_names", ()))
     return {
         "available": True,
-        "objects": objects,
+        **contact_evidence(trace, fingers, subjects, palms, tracks),
         "unknown_robots": unknown,
         "active_task_robot": scene.task.active_robot,
         "scope": "Observed positive-force/contact-count intervals and contact-conditioned motion. "
@@ -99,13 +61,95 @@ def actor_contacts(scene, trace):
     }
 
 
+def rim_approach(times, poses, rack, half_length, seating, *, events=(), trace=None):
+    """First descending tip sample at an opening in the moving rack frame."""
+    inverse = Rotation.from_quat(rack[:, 3:]).inv()
+    direction = Rotation.from_quat(poses[:, 3:]).as_matrix()[:, :, 2]
+    tip = poses[:, :3] - half_length * direction
+    local = inverse.apply(tip - rack[:, :3])
+    above = local[:, 2] > seating.rim_z_m
+    crossings = np.flatnonzero(above[:-1] & ~above[1:])
+    if not crossings.size:
+        return None
+    i = int(crossings[0])
+    offsets = local[i, :2] - np.asarray(seating.slots_xy_m)
+    idx = int(np.argmin(np.linalg.norm(offsets, axis=1)))
+    result = dict(
+        time_s=round(float(times[i]), 6),
+        slot=idx,
+        tip_offset_xy_mm=(1000 * offsets[idx]).round(3).tolist(),
+        radial_mm=round(float(1000 * np.linalg.norm(offsets[idx])), 3),
+    )
+    anchors = [
+        event["unsupported_load"]
+        for event in events
+        if "unsupported_load" in event
+        and event["unsupported_load"]["sample"] < i
+        and event["end_s"] >= times[i]
+    ]
+    if len(anchors) == 1 and trace is not None:
+        start = anchors[0]["sample"]
+        j = list(trace["link_names"]).index(anchors[0]["palm"])
+        hand = trace["link_pose_m_xyzw"][[start, i], j]
+        first, last = Rotation.from_quat(hand[:, 3:])
+        predicted = (last * first.inv()).apply(tip[start] - hand[0, :3]) + hand[1, :3]
+        drift = inverse[i].apply(tip[i] - predicted)[:2]
+        result.update(
+            unsupported_since_s=round(float(times[start]), 6),
+            rigid_offset_xy_mm=(1000 * (offsets[idx] - drift)).round(3).tolist(),
+            carry_drift_xy_mm=(1000 * drift).round(3).tolist(),
+        )
+    return result
+
+
 def task_components(scene_path: Path, rollout: Path) -> dict:
     scene = read_contract(scene_path, SceneSpec)
     report = yaml.safe_load((rollout / "replay.yaml").read_text())
     if report.get("scene_sha256") != digest(scene_path) or report.get("episode") != scene.case:
         raise ValueError("task decomposition requires the exact captured native scene")
     with np.load(rollout / "replay.npz", allow_pickle=False) as data:
-        trace = {k: data[k] for k in data.files}
+        return _decompose(scene, report, dict(data))
+
+
+def _motion_window(scene, trace, poses):
+    task = scene.task
+    if task.kind in {"diagnostic", "pickup", "press"}:
+        return None
+    times = trace["time_s"]
+    start = max(0, times.searchsorted(times[-1] - task.stable_s, side="right") - 1)
+    clock = times[start:]
+    targets = task.settling_bodies
+    bodies = {}
+    for names, key in (
+        ("object_names", "objects_velocity"),
+        ("context_body_names", "context_body_velocity"),
+    ):
+        if key in trace:
+            bodies.update(
+                zip(map(str, trace[names]), trace[key][start:].swapaxes(0, 1), strict=True)
+            )
+    if not targets or set(targets) - (bodies.keys() & poses.keys()):
+        return None
+    v = np.stack([bodies[name] for name in targets])
+    if v.shape != (len(targets), len(clock), 6) or not np.isfinite(v).all():
+        return None
+    speeds = np.linalg.norm(v.reshape(len(targets), len(clock), 2, 3), axis=3)
+    moving = (speeds > [task.velocity_limit_m_s, task.angular_limit_rad_s]).any(axis=2)
+    last = {k: float(clock[r][-1]) for k, r in zip(targets, moving, strict=True) if r.any()}
+    complete = clock[-1] - clock[0] >= task.stable_s and np.all(
+        np.diff(clock) <= scene.physics_dt_s + 1e-9
+    )
+    frozen = [name for name in last if complete and np.all(poses[name][start:] == poses[name][-1])]
+    return dict(
+        required_s=task.stable_s,
+        last_motion_s=last,
+        unchanged_pose_above_limit=frozen,
+        stabilization=scene.solver.stabilization,
+        passed=bool(complete and not last),
+    )
+
+
+def _decompose(scene, report, trace):
     names = list(map(str, trace["object_names"]))
     times, poses, velocities = trace["time_s"], trace["objects_pose"], trace["objects_velocity"]
     if len(times) < 2 or np.any(np.diff(times) <= 0) or not np.isfinite(poses).all():
@@ -133,6 +177,22 @@ def task_components(scene_path: Path, rollout: Path) -> dict:
             "final_still": v <= scene.task.velocity_limit_m_s
             and w <= scene.task.angular_limit_rad_s,
         }
+    contacts = actor_contacts(scene, trace, body)
+    if scene.task.kind == "hang":
+        from demo2eval.simulation.hanging import approach
+
+        approach(scene.task, body, contacts.get("events", ()), times)
+    if scene.task.kind == "insert":
+        for name, row in objects.items():
+            row["rim_approach"] = rim_approach(
+                times,
+                body[name],
+                body[scene.task.container],
+                assets[name].dimensions_m[2] / 2,
+                scene.task.seating,
+                trace=trace,
+                events=(e for e in contacts.get("events", ()) if e["subject"] == name),
+            )
     if scene.task.kind == "contain":
         container = body[scene.task.container]
         cavity = assets[scene.task.container]
@@ -211,7 +271,7 @@ def task_components(scene_path: Path, rollout: Path) -> dict:
             for key, value in placed["checks"].items()
             if key in {"released", "bucket_supported"} and not value
         )
-    if release is False and scene.task.kind not in {"pickup", "press"}:
+    if release is False and scene.task.kind not in {"pickup", "press", "diagnostic"}:
         failures.append("release")
     return {
         "version": "native-task-components-1",
@@ -221,10 +281,10 @@ def task_components(scene_path: Path, rollout: Path) -> dict:
         "native_task_success": report["task_outcome"]["success"],
         "objects": objects,
         "joints": joints,
-        "actor_contacts": actor_contacts(scene, trace),
+        "actor_contacts": contacts,
         "released_at_end": release,
         "failure_components": failures,
-        "stability_window_verified": False,
-        "scope": "Final geometry and native trace diagnostics. Native task outcome remains "
-        "authoritative; final stillness does not establish the complete stable-time window.",
+        "motion_window": _motion_window(scene, trace, body),
+        "scope": "The motion window verifies speed only. The native task outcome also requires "
+        "the task-specific conditions throughout the interval.",
     }

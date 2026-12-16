@@ -1,5 +1,3 @@
-"""Frozen objective calculations and geometry-aware task predicates."""
-
 from __future__ import annotations
 
 import hashlib
@@ -10,8 +8,9 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from demo2eval.domain.contracts import OPEN_BUCKET_PROTOCOLS, AssetSpec, SceneSpec, TaskSpec
+from demo2eval.domain.contracts import OPEN_BUCKET_PROTOCOLS, SceneSpec, TaskSpec
 from demo2eval.reconstruction.geometry import contains_points, geometry
+from demo2eval.simulation.sequence import RelationSequence, stack_interface
 
 
 def trajectory_rmse(times: np.ndarray, observed: np.ndarray, predicted: np.ndarray) -> np.ndarray:
@@ -24,44 +23,6 @@ def trajectory_rmse(times: np.ndarray, observed: np.ndarray, predicted: np.ndarr
     return np.sqrt(np.trapz((predicted - observed) ** 2, times, axis=0) / (times[-1] - times[0]))
 
 
-def reprojection_rmse(observed: np.ndarray, predicted: np.ndarray, visible: np.ndarray) -> float:
-    if not visible.any():
-        raise ValueError("no independently visible points")
-    return float(np.sqrt(np.mean(np.sum((observed[visible] - predicted[visible]) ** 2, axis=-1))))
-
-
-def mask_iou(real: np.ndarray, simulated: np.ndarray) -> float:
-    if real.shape != simulated.shape:
-        raise ValueError("mask comparison requires identical image geometry")
-    union = np.logical_or(real, simulated).sum()
-    if union == 0:
-        raise ValueError("empty reference and render do not establish agreement")
-    return float(np.logical_and(real, simulated).sum() / union)
-
-
-def event_f1(
-    reference: list[tuple[str, float]], predicted: list[tuple[str, float]], tolerance_s: float
-):
-    unmatched = set(range(len(predicted)))
-    matched = errors = 0
-    for label, t in reference:
-        eligible = [
-            i
-            for i in unmatched
-            if predicted[i][0] == label and abs(predicted[i][1] - t) <= tolerance_s
-        ]
-        if eligible:
-            i = min(eligible, key=lambda j: abs(predicted[j][1] - t))
-            errors += abs(predicted[i][1] - t)
-            matched += 1
-            unmatched.remove(i)
-    denominator = len(reference) + len(predicted)
-    return {
-        "f1": 2 * matched / denominator if denominator else None,
-        "timing_mae_s": errors / matched if matched else None,
-    }
-
-
 @dataclass(frozen=True)
 class BodyState:
     position: np.ndarray
@@ -69,19 +30,11 @@ class BodyState:
     linear_velocity: np.ndarray
     angular_velocity: np.ndarray
 
-    def world_points(self, asset: AssetSpec):
-        return (
-            Rotation.from_quat(self.quaternion_xyzw).apply(geometry(asset)[0].vertices)
-            + self.position
-        )
-
 
 def released_bucket_outcome(task, placement, strict_settled, contacts, subjects, filters):
     """Certify released placement with native support reaching the bucket."""
     targets = set(task.objects)
     support = {task.container}
-    # A stationary solver can alternate adjacent support pairs over a few steps.
-    # Each supported bottle must have an upward native contact path to the bucket.
     contacts = np.asarray(contacts)
     if contacts.ndim != 4 or contacts.shape[1:] != (len(subjects), len(filters), 5):
         raise ValueError("bucket placement requires a named native contact tail")
@@ -138,7 +91,6 @@ def released_bucket_outcome(task, placement, strict_settled, contacts, subjects,
 class TaskEvaluator:
     def __init__(self, scene: SceneSpec):
         self.task: TaskSpec = scene.task
-        # Native poses are float32. This opt-in protocol covers rounding, never contact penetration.
         self.boundary_tolerance_m = (
             8 * float(np.finfo(np.float32).eps)
             if self.task.predicate_version == "geometry-float32-2"
@@ -160,6 +112,8 @@ class TaskEvaluator:
             )
         if self.task.predicate_version in OPEN_BUCKET_PROTOCOLS:
             self.protocol["containment"] = "center and submerged surface inside open cavity"
+        if self.task.seating:
+            self.protocol["seating"] = self.task.seating.model_dump(mode="json")
         if self.task.placement:
             self.protocol["placement"] = self.task.placement.model_dump(mode="json")
         if self.task.kind == "nest":
@@ -175,15 +129,65 @@ class TaskEvaluator:
             )
         assets = {a.name: a for a in scene.assets}
         self.assets = {i.name: assets[i.asset] for i in scene.instances}
-        # Rigid geometry is frozen for an episode; avoid rebuilding collision hulls per step.
-        self.vertices = {
-            name: geometry(self.assets[name])[0].vertices for name in self.task.objects
-        }
+        self.sequence = RelationSequence(self.task, self.assets) if self.task.sequence else None
+        targets = (
+            ()
+            if self.task.kind in {"pickup", "press", "nest", "diagnostic", "sequence"}
+            else self.task.objects
+        )
+        self.vertices = {name: geometry(self.assets[name])[0].vertices for name in targets}
+        if self.task.kind == "hang":
+            from demo2eval.simulation.hanging import openings
+
+            self.apertures = openings(self.task, self.assets)
+        if self.task.kind == "sort":
+            from demo2eval.reconstruction.geometry import collision_planes
+            from demo2eval.simulation.sorting import cavity
+
+            self.support_surfaces = {n: collision_planes(self.assets[n]) for n in self.task.objects}
+
+            self.cavities = {name: cavity(self.assets[name]) for name in self.task.containers}
+            self.protocol["destinations"] = self.task.destinations
         for vertices in self.vertices.values():
             vertices.setflags(write=False)
         self.reset()
 
+    def _seated(self, bodies, points, home):
+        spec = self.task.seating
+        rack = bodies.get(self.task.container)
+        slots = np.asarray(spec.slots_xy_m)
+        taken, checks = set(), {}
+        up = np.cos(np.deg2rad(spec.tilt_deg))
+        ready = True
+        if rack:
+            frame = Rotation.from_quat(rack.quaternion_xyzw).inv()
+            ready = home is True and frame.as_matrix()[2, 2] >= up
+        for name in self.task.objects:
+            body = bodies[name]
+            axis = Rotation.from_quat(body.quaternion_xyzw).as_matrix()[:, 2]
+            valid = axis[2] >= up
+            bottom = points[name][:, 2].min()
+            if rack:
+                local = frame.apply(body.position - rack.position)
+                direction = frame.apply(axis)
+                bottom = frame.apply(points[name] - rack.position)[:, 2].min()
+                crossing = local + (spec.rim_z_m - local[2]) / max(direction[2], 1e-9) * direction
+                distances = np.linalg.norm(slots - crossing[:2], axis=1)
+                index = int(distances.argmin())
+                valid &= (
+                    direction[2] >= up
+                    and distances[index] <= spec.clearance_m
+                    and spec.rim_z_m - bottom >= spec.insertion_m
+                    and index not in taken
+                )
+                taken.add(index)
+            checks[name] = bool(valid and abs(bottom - spec.support_z_m) <= spec.clearance_m)
+        self.protocol["seated"] = checks
+        return bool(ready and all(checks.values()))
+
     def reset(self):
+        if self.sequence:
+            self.sequence.reset()
         self.stable_since: float | None = None
         self.previous_centers: dict[str, np.ndarray] = {}
         self.entered: set[str] = set()
@@ -211,6 +215,7 @@ class TaskEvaluator:
         tool_position: np.ndarray | None = None,
         tool_quaternion_xyzw: np.ndarray | None = None,
         button_measurements: list[dict] | None = None,
+        object_contacts=None,
     ) -> dict:
         if self.task.kind == "diagnostic":
             return {
@@ -228,19 +233,43 @@ class TaskEvaluator:
             }
         if self.dynamic_success:
             return {"terminated": True, "truncated": False, "success": True, "reason": "success"}
-        objects = [bodies[name] for name in self.task.objects]
+        objects = [bodies[name] for name in self.task.settling_bodies]
         points = {
-            # Newer SciPy requires a writable input buffer even for a rigid transform.
-            name: Rotation.from_quat(bodies[name].quaternion_xyzw).apply(self.vertices[name].copy())
+            name: Rotation.from_quat(bodies[name].quaternion_xyzw).apply(vertices.copy())
             + bodies[name].position
-            for name in self.task.objects
+            for name, vertices in self.vertices.items()
+            if self.task.kind != "hang"
         }
         still = all(
             np.linalg.norm(b.linear_velocity) <= self.task.velocity_limit_m_s
             and np.linalg.norm(b.angular_velocity) <= self.task.angular_limit_rad_s
             for b in objects
         )
-        if self.task.kind in {"pickup", "press"}:
+        if self.sequence:
+            outcome, detail = self.sequence.step(time_s, bodies, still, released, object_contacts)
+            self.protocol["sequence"] = detail
+            return outcome
+        if self.task.kind == "hang":
+            from demo2eval.simulation.hanging import hanging_status
+
+            if object_contacts is None:
+                raise ValueError("hanging requires per-body native contacts")
+            status = hanging_status(
+                self.task, self.apertures, bodies, self.vertices, object_contacts
+            )
+            self.protocol["hanging"] = status
+            completed = status["complete"] and robot_home is True
+        elif self.task.kind == "sort":
+            from demo2eval.simulation.sorting import sorting_status
+
+            if object_contacts is None:
+                raise ValueError("sorting requires all object and basket contact readbacks")
+            status = sorting_status(
+                self.task, self.cavities, bodies, points, object_contacts, self.support_surfaces
+            )
+            self.protocol["sorting"] = status
+            completed = status["complete"] and robot_home is True
+        elif self.task.kind in {"pickup", "press"}:
             name = self.task.objects[0]
             body = bodies[name]
             start = self.start_centers.setdefault(name, body.position.copy())
@@ -275,7 +304,6 @@ class TaskEvaluator:
                             )
                         held_still = self.relative_still
                         self.previous_hold_pose = (time_s, position, rotation)
-                # Legacy v1 retains world stability; v2 measures slip in the moving gripper.
                 condition = completed and held_still
             else:
                 rotation = Rotation.from_quat(body.quaternion_xyzw)
@@ -322,8 +350,6 @@ class TaskEvaluator:
                             and m["target_distance_m"] <= self.task.target_radius_m
                         ]
                     self.press_activated |= activated
-                    # A momentary switch changes a persistent device state. Confirm that
-                    # state for the unchanged stable_s, rather than requiring a long hold.
                     condition = self.press_activated
                     self.protocol["press_actuation"] = {
                         "reference": "native spring-button displacement and robot contact",
@@ -359,8 +385,6 @@ class TaskEvaluator:
                         self.entered.add(name)
                 self.previous_centers[name] = center
                 if self.task.predicate_version in OPEN_BUCKET_PROTOCOLS:
-                    # An open bucket can support a tall bottle above its rim. Its centre and
-                    # every submerged vertex must remain inside; entry and stability still apply.
                     submerged = local[local[:, 2] <= asset.dimensions_m[2] / 2]
                     local = np.vstack((submerged, center))
                 contained[name] = bool(
@@ -385,8 +409,6 @@ class TaskEvaluator:
                 if name not in self.previous_centers and contains_points(asset, center[None]).all():
                     self.entered.add(name)
                 self.previous_centers[name] = center
-                # The complete object must leave the container's horizontal footprint.
-                # Lifting inside its opening or spawning outside never establishes extraction.
                 if asset.shape == "bucket":
                     outside = np.linalg.norm(local[:, :2], axis=1).min() > asset.dimensions_m[0] / 2
                 else:
@@ -398,6 +420,8 @@ class TaskEvaluator:
                     and name in self.entered
                     and local[:, 2].min() >= -asset.dimensions_m[2] / 2 - 0.002
                 )
+        elif self.task.seating:
+            completed = self._seated(bodies, points, robot_home)
         elif target := self.task.placement:
             name = self.task.objects[0]
             xy = bodies[name].position[:2]
@@ -425,23 +449,15 @@ class TaskEvaluator:
                     and upper.position[2] - lower.position[2] >= 0.005
                 )
         else:
-            # A support chain is geometric; endpoint height alone cannot establish stacking.
             ordered = sorted(self.task.objects, key=lambda name: bodies[name].position[2])
-            completed = True
-            for lower, upper in zip(ordered[:-1], ordered[1:], strict=True):
-                a, b = points[lower], points[upper]
-                gap = float(b[:, 2].min() - a[:, 2].max())
-                overlap = np.minimum(a[:, :2].max(0), b[:, :2].max(0)) - np.maximum(
-                    a[:, :2].min(0), b[:, :2].min(0)
+            completed = all(
+                stack_interface(
+                    points[lower],
+                    points[upper],
+                    released_stack=self.task.predicate_version == "released-stack-1",
                 )
-                area = float(np.prod(np.maximum(overlap, 0)))
-                minimum = min(np.prod(np.ptp(a[:, :2], axis=0)), np.prod(np.ptp(b[:, :2], axis=0)))
-                supported = (
-                    area > 0
-                    if self.task.predicate_version == "released-stack-1"
-                    else area >= minimum * 0.5
-                )
-                completed &= -0.001 <= gap <= 0.002 and supported
+                for lower, upper in zip(ordered[:-1], ordered[1:], strict=True)
+            )
         if self.task.kind not in {"pickup", "press"}:
             condition = completed and still and released
         self.stable_since = (
@@ -451,7 +467,18 @@ class TaskEvaluator:
             if condition
             else None
         )
-        success = self.stable_since is not None and time_s - self.stable_since >= self.task.stable_s
+        dwell = time_s - self.stable_since if self.stable_since is not None else 0.0
+        success = dwell >= self.task.stable_s
+        if robot_home is not None:
+            self.protocol["settling"] = {
+                "home": bool(robot_home),
+                "released": bool(released),
+                "still": bool(still),
+                "dwell_s": float(dwell),
+                "required_s": self.task.stable_s,
+                "linear_limit_m_s": self.task.velocity_limit_m_s,
+                "angular_limit_rad_s": self.task.angular_limit_rad_s,
+            }
         if self.task.kind in {"pickup", "press"} and success:
             self.dynamic_success = True
         timeout = time_s >= self.task.timeout_s and not success

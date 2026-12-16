@@ -1,5 +1,3 @@
-"""Native evaluation with an external endpoint or an explicit observation-only fixture."""
-
 from __future__ import annotations
 
 import argparse
@@ -16,7 +14,7 @@ from pydantic import Field, model_validator
 
 from demo2eval.domain.contracts import Contract
 from demo2eval.runtime.config import resolve_document
-from demo2eval.runtime.process import spawn_process, terminate_process
+from demo2eval.runtime.process import isolated_environment, spawn_process, terminate_process
 
 
 class DiagnosticStop(RuntimeError):
@@ -71,7 +69,6 @@ def read_policy(path: Path) -> PolicyEndpoint:
 
 
 def policy_observation(observation: dict, endpoint: PolicyEndpoint | None) -> dict:
-    """Rename declared identities without decoding, resizing or changing RGB/state values."""
     if endpoint is None:
         return observation
     result = dict(observation)
@@ -139,7 +136,6 @@ class HoldPolicy:
         if self.target is None:
             self.target = {key: np.array(value, float).tolist() for key, value in state.items()}
             arm = next(key for key in sorted(self.target) if key.endswith("arm_joint_state"))
-            # A small nonzero action distinguishes policy control from an idle/replay stub.
             if self.mode == "probe":
                 self.target[arm][0] += 0.025
 
@@ -278,7 +274,15 @@ class LocalPolicyServer:
     ):
         self.ready = directory / ".policy-endpoint"
         self.ready.unlink(missing_ok=True)
-        environment = {**os.environ, **(environment or {})}
+        environment = {
+            **isolated_environment(os.environ),
+            **{
+                k: v
+                for k, v in os.environ.items()
+                if k in {"DEMO2EVAL_POLICY_LIBRARIES", "DEMO2EVAL_POLICY_PYTHON"}
+            },
+            **(environment or {}),
+        }
         libraries = environment.get("DEMO2EVAL_POLICY_LIBRARIES", "")
         environment["PYTHONPATH"] = os.pathsep.join(
             filter(
@@ -401,7 +405,6 @@ def evaluate(environment, output: Path):
     started = time.monotonic()
     environment.reset(seed=[0])
     initial = environment.observation()[0]
-    # Evaluator-only readback after settling; never added to the model observation.
     initial_bodies = {
         name: {
             "position_m": body.position.tolist(),

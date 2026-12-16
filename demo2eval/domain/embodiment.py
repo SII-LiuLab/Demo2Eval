@@ -1,5 +1,3 @@
-"""Declared hardware channels and monotone gripper transmissions in SI units."""
-
 from pathlib import Path
 from typing import Literal
 
@@ -67,6 +65,7 @@ class Embodiment(Contract):
     tool_offset_m: Vec3
     opening_command_range: tuple[Finite, Finite] = (0, 1)
     non_colliding_links: tuple[str, ...] = ()
+    contact_links: tuple[str, str] | None = None
     provenance: Claim
 
     @model_validator(mode="after")
@@ -74,6 +73,8 @@ class Embodiment(Contract):
         names = [*self.arm_joints, *(f.joint for f in self.fingers)]
         if not self.arm_joints or not self.fingers or len(names) != len(set(names)):
             raise ValueError("arm and parallel-gripper joints need distinct explicit names")
+        if self.contact_links and len(set(self.contact_links)) != 2:
+            raise ValueError("contact_links must identify two distinct pads")
         if self.opening_command_range[0] >= self.opening_command_range[1]:
             raise ValueError("gripper setpoint range must be explicitly ordered")
         return self

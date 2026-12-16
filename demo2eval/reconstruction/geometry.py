@@ -1,5 +1,3 @@
-"""Shared metric geometry for rendering, collision, predicates and previews."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from demo2eval.domain.contracts import AssetSpec, MaterialSpec
+from demo2eval.domain.contracts import CYLINDER_SECTORS, AssetSpec, MaterialSpec
 
 
 @dataclass(frozen=True)
@@ -32,13 +30,11 @@ def texture_uv(vertices: np.ndarray, material: MaterialSpec, *, upper_left: bool
             raise ValueError("object-fixed texture coordinates require a metric UV extent")
         uv = local[:, material.uv_axes] / np.asarray(material.uv_extent_m) + 0.5
     if upper_left:
-        # glTF starts at the image's upper-left; USD's st convention starts at the lower-left.
         uv[:, 1] = 1 - uv[:, 1]
     return uv.astype(np.float32)
 
 
 def textured_mesh(mesh: Mesh, material: MaterialSpec, *, upper_left: bool = False):
-    """Duplicate cylindrical seam vertices so interpolation cannot cross the label atlas."""
     uv = texture_uv(mesh.vertices, material, upper_left=upper_left)
     if material.uv_projection != "cylindrical_z":
         return mesh, uv
@@ -114,7 +110,6 @@ def write_stl(path: Path, mesh: Mesh):
 
 
 def clip_surface(mesh: Mesh, axis: int, offset_m: float, *, above: bool) -> Mesh:
-    """Clip surface triangles for paint boundaries; no collision caps are introduced."""
     if axis not in (0, 1, 2) or not np.isfinite(offset_m):
         raise ValueError("surface clipping needs an explicit metric coordinate plane")
     triangles = mesh.vertices[mesh.faces]
@@ -143,7 +138,6 @@ def clip_surface(mesh: Mesh, axis: int, offset_m: float, *, above: bool) -> Mesh
 
 
 def section(mesh: Mesh, normal: np.ndarray, offset_m: float) -> np.ndarray:
-    """Intersect triangle edges with n·x=offset; sparse vertex samples miss contact faces."""
     normal = np.array(normal, float, copy=True)
     if normal.shape != (3,) or not np.isfinite(normal).all() or np.linalg.norm(normal) < 1e-12:
         raise ValueError("section requires a finite nonzero plane normal")
@@ -223,8 +217,7 @@ def cylinder(radius: float, height: float, z: float = 0) -> Mesh:
 
 
 def cylinder_parts(radius: float, height: float, sectors: int) -> list[Mesh]:
-    """Partition the unchanged 64-segment cylinder into closed, disjoint convex solids."""
-    if sectors not in (1, 2, 4, 8, 16) or min(radius, height) <= 0:
+    if sectors not in CYLINDER_SECTORS or min(radius, height) <= 0:
         raise ValueError("cylinder parts need positive dimensions and a supported partition")
     if sectors == 1:
         return [cylinder(radius, height)]
@@ -249,7 +242,6 @@ def cylinder_parts(radius: float, height: float, sectors: int) -> list[Mesh]:
 
 
 def frustum_parts(r0: float, r1: float, z0: float, z1: float, sectors: int) -> list[Mesh]:
-    """Partition a regular 64-sided frustum without changing its metric boundary."""
     parts = []
     for part in cylinder_parts(1, 1, sectors):
         vertices = part.vertices.copy()
@@ -293,7 +285,6 @@ def profiled_bottle(
                 )
             )
         )
-    # Reuse the established ring topology, including its consistent surface winding.
     topology = lathe([(1, n) for n in range(len(rings))]).faces
     visual = Mesh(np.concatenate(rings), topology)
     collisions = []
@@ -320,7 +311,6 @@ def curtain_offset(y, z, height: float, parameters: dict) -> np.ndarray:
 
 
 def convex_xy_quarters(source: Mesh) -> tuple[Mesh, ...]:
-    """Partition a convex exterior at local x/y zero without changing its solid."""
     from scipy.spatial import ConvexHull, QhullError
 
     def hull_mesh(vertices):
@@ -351,13 +341,20 @@ def convex_xy_quarters(source: Mesh) -> tuple[Mesh, ...]:
     return tuple(parts)
 
 
-def bounded_convex_parts(source: Mesh, vertex_limit: int = 64) -> tuple[Mesh, ...]:
-    """Split an oversized convex solid exactly; keep its exterior and occupied volume.
+def tetrahedra(source: Mesh):
+    from scipy.spatial import ConvexHull
 
-    Leave capacity for cooked faces as well as vertices; the authored native hull
-    vertex limit remains 128. Neither native surface tolerance nor geometry changes.
-    Partition through the solid's own center, so translated compound parts work too.
-    """
+    hull = ConvexHull(source.vertices)
+    center = source.vertices[hull.vertices].mean(axis=0)
+    faces = np.array([[0, 1, 2], [3, 1, 0], [3, 2, 1], [3, 0, 2]])
+    for indices, plane in zip(hull.simplices, hull.equations, strict=True):
+        v = source.vertices[indices]
+        if np.dot(np.cross(v[1] - v[0], v[2] - v[0]), plane[:3]) < 0:
+            v = v[[0, 2, 1]]
+        yield Mesh(np.vstack([v, center]), faces.copy())
+
+
+def bounded_convex_parts(source: Mesh, vertex_limit: int = 64) -> tuple[Mesh, ...]:
     from scipy.spatial import ConvexHull
 
     hull = ConvexHull(source.vertices)
@@ -439,7 +436,6 @@ def geometry(asset: AssetSpec) -> tuple[Mesh, list[Mesh]]:
             (r * 0.45, h / 2),
         ]
         visual = lathe([(0, -h / 2), *profile, (0, h / 2)])
-        # Closed convex frusta share the visual profile; coarse cylinders miss its ends.
         parts = []
         for (r0, z0), (r1, z1) in zip(profile[:-1], profile[1:], strict=True):
             parts.extend(
@@ -473,7 +469,6 @@ def geometry(asset: AssetSpec) -> tuple[Mesh, list[Mesh]]:
                 for part in cylinder_parts(rb, thickness, sectors)
             ]
         )
-        # Individual convex wedges preserve the cavity under PhysX collision cooking.
         for i in range(64):
             angles = np.array([i, i + 1]) * 2 * np.pi / 64
             verts = []
@@ -537,7 +532,6 @@ def geometry(asset: AssetSpec) -> tuple[Mesh, list[Mesh]]:
 
 
 def profiled_bucket(asset: AssetSpec) -> tuple[Mesh, list[Mesh]]:
-    """Separate a vessel's foot/floor from its wall and visible outer profile."""
     x, _, h = asset.dimensions_m
     wall = asset.parameters["wall_m"]
     rb, rt = asset.parameters["bottom_radius_m"], x / 2
@@ -589,30 +583,18 @@ def contains_points(asset: AssetSpec, points_local: np.ndarray, margin_m: float 
     return allowed
 
 
-def opening_features(asset: AssetSpec) -> dict[str, tuple[float, float, float]]:
-    """Functional points of the declared cavity, in the asset's local SI frame."""
-    z = asset.dimensions_m[2] / 2
-    if asset.shape == "coin_bin":
-        x, y = asset.parameters["slot_length_m"] / 2, asset.parameters["slot_width_m"] / 2
-    elif asset.shape == "bucket":
-        x = y = asset.dimensions_m[0] / 2 - asset.parameters["wall_m"]
-    else:
-        raise ValueError("select a feature provider for this asset's functional geometry")
-    return {
-        "center": (0, 0, z),
-        "positive_x": (x, 0, z),
-        "negative_x": (-x, 0, z),
-        "positive_y": (0, y, z),
-        "negative_y": (0, -y, z),
-    }
-
-
 @dataclass(frozen=True)
 class MassProperties:
     center_m: np.ndarray
     inertia_kg_m2: np.ndarray
     principal_axes_xyzw: np.ndarray
     distribution: str
+
+
+def collision_planes(asset: AssetSpec):
+    from scipy.spatial import ConvexHull
+
+    return [ConvexHull(m.vertices).equations for m in geometry(asset)[1]]
 
 
 def mass_properties(asset: AssetSpec) -> MassProperties:
@@ -647,7 +629,6 @@ def mass_properties(asset: AssetSpec) -> MassProperties:
             np.einsum("ni,ni->n", triangles[:, 0], np.cross(triangles[:, 1], triangles[:, 2])) / 6
         )
         first_divisor, second_divisor = 4, 20
-        # A volume prior requires a closed surface, including duplicated seam vertices.
         _, inverse = np.unique(np.round(mesh.vertices, 12), axis=0, return_inverse=True)
         faces = inverse[mesh.faces]
         faces = faces[

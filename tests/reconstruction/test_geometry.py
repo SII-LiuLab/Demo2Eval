@@ -1,10 +1,12 @@
 import numpy as np
+import pytest
 
 from demo2eval.domain.contracts import (
     AssetSpec,
     Claim,
     InstanceSpec,
     MaterialSpec,
+    PhysicsSpec,
     Pose,
     SceneSpec,
     TaskSpec,
@@ -12,29 +14,39 @@ from demo2eval.domain.contracts import (
 from demo2eval.reconstruction.geometry import box
 
 
-def test_box_contact_proxy_keeps_visual_uv_and_mass_distribution():
-    import pytest
+def moving(claim, name, shape, size, friction=(0.6, 0.5), **attributes):
+    physics = PhysicsSpec(
+        mass_kg=0.005,
+        friction_static=friction[0],
+        friction_dynamic=friction[1],
+        restitution=0,
+        provenance=claim,
+    )
+    return AssetSpec(
+        name=name,
+        shape=shape,
+        dimensions_m=size,
+        dynamic=True,
+        color_rgb=(0.5,) * 3,
+        physics=physics,
+        provenance=claim,
+        **attributes,
+    )
 
-    from demo2eval.domain.contracts import PhysicsSpec
+
+def volume(mesh):
+    a, b, c = mesh.vertices[mesh.faces].transpose(1, 0, 2)
+    return np.einsum("ni,ni->n", a, np.cross(b, c)).sum() / 6
+
+
+def test_box_contact_proxy_keeps_visual_uv_and_mass_distribution():
+
     from demo2eval.reconstruction.geometry import geometry, mass_properties, texture_uv
 
     claim = Claim(kind="estimated", source="bounded contact proxy")
-    parent = AssetSpec(
-        name="block",
-        shape="box",
-        dimensions_m=(0.024,) * 3,
-        collision="primitive",
-        color_rgb=(0.5, 0.5, 0.5),
-        dynamic=True,
-        provenance=claim,
-        physics=PhysicsSpec(
-            mass_kg=0.005,
-            friction_static=0.8,
-            friction_dynamic=0.7,
-            restitution=0,
-            provenance=claim,
-        ),
-        material=MaterialSpec(uv_extent_m=(0.024, 0.024), provenance=claim),
+    uv = MaterialSpec(uv_extent_m=(0.024, 0.024), provenance=claim)
+    parent = moving(
+        claim, "block", "box", (0.024,) * 3, (0.8, 0.7), collision="primitive", material=uv
     )
     candidate = AssetSpec.model_validate(
         {**parent.model_dump(), "collision_dimensions_m": (0.025,) * 3}
@@ -62,47 +74,22 @@ def test_box_contact_proxy_keeps_visual_uv_and_mass_distribution():
             AssetSpec.model_validate({**candidate.model_dump(), **override})
 
 
-def test_precision_cylinder_partition_preserves_surface_volume_and_physics():
-    from demo2eval.domain.contracts import ConvexCookingSpec, PhysicsSpec
+@pytest.mark.parametrize("sectors,diameter,height", [(4, 0.0209, 0.001), (64, 0.009, 0.128)])
+def test_precision_cylinder_partition_preserves_surface_volume_and_physics(
+    sectors, diameter, height
+):
+    from demo2eval.domain.contracts import ConvexCookingSpec
     from demo2eval.reconstruction.geometry import geometry, mass_properties
 
     claim = Claim(kind="derived", source="numerical cooking regression")
-    original = AssetSpec(
-        name="thin_disk",
-        shape="cylinder",
-        dimensions_m=(0.0209, 0.0209, 0.001),
-        color_rgb=(0.5, 0.5, 0.5),
-        dynamic=True,
-        physics=PhysicsSpec(
-            mass_kg=0.005,
-            friction_static=0.6,
-            friction_dynamic=0.5,
-            restitution=0,
-            provenance=claim,
-        ),
-        provenance=claim,
-    )
-    cooked = original.model_copy(
-        update={
-            "collision_cooking": ConvexCookingSpec(
-                coordinate_scale=1000,
-                cylinder_sectors=4,
-                provenance=claim,
-            )
-        }
-    )
+    original = moving(claim, "cylinder", "cylinder", (diameter, diameter, height))
+    cooking = ConvexCookingSpec(coordinate_scale=1000, cylinder_sectors=sectors, provenance=claim)
+    cooked = original.model_copy(update={"collision_cooking": cooking})
     before, _ = geometry(original)
     visual, parts = geometry(cooked)
     np.testing.assert_array_equal(visual.vertices, before.vertices)
     np.testing.assert_array_equal(visual.faces, before.faces)
-    assert len(parts) == 4 and all(len(part.vertices) <= 64 for part in parts)
-
-    def volume(mesh):
-        triangles = mesh.vertices[mesh.faces]
-        return (
-            np.einsum("ij,ij->i", triangles[:, 0], np.cross(triangles[:, 1], triangles[:, 2])).sum()
-            / 6
-        )
+    assert len(parts) == sectors and all(len(part.vertices) <= 64 for part in parts)
 
     np.testing.assert_allclose(sum(volume(part) for part in parts), volume(before), rtol=1e-12)
     for part in parts:
@@ -141,10 +128,8 @@ def test_cylindrical_texture_seams_do_not_interpolate_across_the_atlas():
 
 
 def test_compound_mesh_collision_preserves_visual_inertia_and_freezes_every_part(tmp_path):
-    import pytest
 
     from demo2eval.adapters.backends.robodojo import scene_inputs
-    from demo2eval.domain.contracts import PhysicsSpec
     from demo2eval.reconstruction.geometry import geometry, mass_properties, write_stl
 
     directory = tmp_path / "assets"
@@ -155,22 +140,7 @@ def test_compound_mesh_collision_preserves_visual_inertia_and_freezes_every_part
     for path, center in zip(parts, (-0.01, 0.01), strict=True):
         write_stl(path, box((0.02, 0.02, 0.02), (center, 0, 0)))
     claim = Claim(kind="derived", source="two disjoint convex halves of one visual box")
-    original = AssetSpec(
-        name="body",
-        shape="mesh",
-        dimensions_m=(0.04, 0.02, 0.02),
-        color_rgb=(0.5, 0.5, 0.5),
-        dynamic=True,
-        visual_source=visual_source,
-        physics=PhysicsSpec(
-            mass_kg=0.005,
-            friction_static=0.6,
-            friction_dynamic=0.5,
-            restitution=0,
-            provenance=claim,
-        ),
-        provenance=claim,
-    )
+    original = moving(claim, "body", "mesh", (0.04, 0.02, 0.02), visual_source=visual_source)
     asset = AssetSpec.model_validate({**original.model_dump(), "collision_sources": parts})
     visual, collision = geometry(asset)
     assert len(collision) == 2
@@ -228,10 +198,6 @@ def test_bucket_floor_and_convex_quarters_preserve_source_geometry():
         np.testing.assert_array_equal(a.vertices, b.vertices)
     directions = np.random.default_rng(5).normal(size=(200, 3))
 
-    def volume(mesh):
-        t = mesh.vertices[mesh.faces]
-        return np.einsum("ni,ni->n", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum() / 6
-
     sources = [before[0], cylinder(0.03, 0.1), box((0.04, 0.02, 0.01), (0.01, 0, 0))]
     for source in sources:
         parts = convex_xy_quarters(source)
@@ -245,7 +211,6 @@ def test_bucket_floor_and_convex_quarters_preserve_source_geometry():
 
 
 def test_profiled_vessel_separates_interior_floor_from_outer_foot():
-    import pytest
     from scipy.spatial import ConvexHull
 
     from demo2eval.reconstruction.geometry import contains_points, geometry
