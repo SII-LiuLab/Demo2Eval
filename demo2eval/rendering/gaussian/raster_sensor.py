@@ -1,10 +1,3 @@
-"""Current-camera gsplat background worker, sharing the bounded sensor transport.
-
-Static context is the default composition. A recipe can also declare a bounded
-foreground occluder with supported depth. Gaussian clutter supplies no physical
-shadows or refraction.
-"""
-
 from __future__ import annotations
 
 import json
@@ -22,7 +15,7 @@ from pydantic import Field, model_validator
 from demo2eval.domain.contracts import Contract, Finite, Vec3
 from demo2eval.rendering.gaussian.sensor import (
     DEPTH,
-    OfficialSensor,
+    CameraWorker,
     _receive,
     _send,
     _UnixEndpoint,
@@ -106,8 +99,56 @@ def depth_occlusion_mask(native_z, receiver, gaussian, to_world, intrinsics, rul
     return candidate
 
 
+_DERIVED = {".git", "__pycache__", "cache", ".cache", "build", "dist", ".pytest_cache"}
+_SOURCE_SUFFIXES = {
+    ".py",
+    ".so",
+    ".cu",
+    ".cuh",
+    ".h",
+    ".hpp",
+    ".cpp",
+    ".c",
+    ".cc",
+    ".slang",
+    ".slangh",
+    ".inl",
+    ".inc",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".toml",
+    ".cmake",
+    ".txt",
+}
+
+
+def _stable_files(root: Path, *, sources_only=False) -> tuple[Path, ...]:
+    if root.name in _DERIVED:
+        raise ValueError("derived build/cache directories are not authored environment inputs")
+    if root.is_file():
+        return (root,)
+    if not root.is_dir():
+        raise ValueError("missing declared raster source/environment input: " + str(root))
+    files = []
+    visited = set()
+    for directory, dirs, names in os.walk(root, followlinks=True):
+        resolved = Path(directory).resolve()
+        if resolved in visited:
+            dirs[:] = []
+            continue
+        visited.add(resolved)
+        dirs[:] = sorted(d for d in dirs if d not in _DERIVED)
+        for name in sorted(names):
+            p = Path(directory) / name
+            if p.suffix not in {".pyc", ".pyo"} and (
+                not sources_only or p.suffix in _SOURCE_SUFFIXES
+            ):
+                files.append(p)
+    return tuple(files)
+
+
 def render_inputs(path: Path, background) -> tuple[Path, ...]:
-    from demo2eval.rendering.gaussian.official_inputs import _stable_files
 
     recipe = read_recipe(path)
     if recipe.field.resolve() != background.asset.resolve():
@@ -120,7 +161,7 @@ def render_inputs(path: Path, background) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(files))
 
 
-class RasterSensor(OfficialSensor):
+class RasterSensor(CameraWorker):
     def __init__(self, path: Path):
         super().__init__(path, recipe=read_recipe(path))
         self.report.update(
@@ -134,9 +175,7 @@ class RasterSensor(OfficialSensor):
         )
         if self.recipe.foreground_occlusion:
             self.report["foreground_occlusion"] = self.recipe.foreground_occlusion.model_dump()
-            self.report["depth"] = (
-                "gsplat opacity-weighted camera-Z for scoped foreground occlusion"
-            )
+            self.report["depth"] = "gsplat opacity-weighted Z for scoped foreground occlusion"
             self.report["limitations"][0] = "Native foreground retained outside declared occlusion."
 
 
@@ -149,7 +188,7 @@ def _renderer(recipe: RasterRecipe):
     )
 
     configure_toolkit(recipe.toolkit)
-    os.environ["TORCH_EXTENSIONS_DIR"] = str(recipe.cache)
+    os.environ["TORCH_EXTENSIONS_DIR"] = os.getenv("DEMO2EVAL_RASTER_CACHE", str(recipe.cache))
     return GaussianRenderer(
         GaussianCloud.load(recipe.field, expected_frame=recipe.world_frame),
         rasterize_mode=recipe.rasterize_mode,

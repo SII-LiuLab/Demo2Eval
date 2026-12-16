@@ -1,5 +1,3 @@
-"""A real RoboDojo TaskEnv with explicit reset, action and predicate semantics."""
-
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -28,7 +26,6 @@ class RecordedJointTargets(MetaControl):
 
 
 class Demo2EvalTask(TaskEnv):
-    # reset() already restores and settles the owned layout before writing robot state.
     reset_prepares_layout = True
 
     def __init__(self, config, app, **kwargs):
@@ -44,7 +41,6 @@ class Demo2EvalTask(TaskEnv):
                 raise ValueError("motor effort limiter requires an affine finger transmission")
         self.evaluator = TaskEvaluator(self.spec)
         self.visual_context_attachment = None
-        self._neural_background_binding = None
         self.elapsed_s = 0.0
         self.commanded_joint_position = {}
         self.policy_actuation_profile = None
@@ -151,9 +147,6 @@ class Demo2EvalTask(TaskEnv):
     def _post_setup_scene(self, sim):
         import carb
 
-        # IsaacLab disables reporting when creating the simulation context. Enable
-        # it before our rigid bodies enter PhysX; enabling it only when reading
-        # contacts can leave a valid-looking tensor full of zeros.
         carb.settings.get_settings().set_bool("/physics/disableContactProcessing", False)
         super()._post_setup_scene(sim)
         self.mechanism_readback = {}
@@ -182,14 +175,30 @@ class Demo2EvalTask(TaskEnv):
             x, y, z, w = settings.pose.quaternion_xyzw
             panel.AddOrientOp().Set(Gf.Quatf(w, Gf.Vec3f(x, y, z)))
         if self.spec.render and self.spec.render.neural_background:
-            from demo2eval.simulation.visual_context import prepare_neural_background
+            from demo2eval.rendering.gaussian.raster_sensor import read_recipe
+            from demo2eval.runtime.provenance import digest
 
-            self._neural_background_binding = prepare_neural_background(self.stage, self.spec)
-            self.visual_context_attachment = self._neural_background_binding.report
+            field = self.spec.render.neural_background
+            recipe = read_recipe(field.render_recipe)
+            if (
+                recipe.world_frame != self.spec.world_frame
+                or recipe.field.resolve() != field.asset.resolve()
+                or digest(field.asset) != field.sha256
+            ):
+                raise ValueError("background raster differs from the registered asset or frame")
+            self.visual_context_attachment = field.model_dump(mode="json")
 
     def gen_instruction(self, env_idx):
+        if self.spec.task.sequence:
+            return [self.spec.task.sequence.instruction]
         if self.spec.task.kind == "diagnostic":
             return ["Robot model admission only; no reconstructed task."]
+        if self.spec.task.kind == "upright":
+            return ["Stand all bottles upright on the table and release them."]
+        if self.spec.task.kind == "insert":
+            return ["Insert each tube upright in a distinct rack slot and return home."]
+        if self.spec.task.kind == "hang":
+            return ["Hang every item by its handle on the rack and release it."]
         if self.spec.task.kind == "nest":
             return ["Stack the three bowls together and return both arms home."]
         if self.spec.task.kind == "extract":
@@ -206,14 +215,11 @@ class Demo2EvalTask(TaskEnv):
         if self.sim is None:
             super().reset(seed=seed or [0] * self.num_envs, options=options)
         else:
-            # A frozen layout reuses native actors; recreating them retains stale PhysX handles.
             self.sim.reset(options=options)
             self.scene_manager.post_init()
             self.robot_manager.reset()
             self.camera_manager.reset()
             self.capture_manager.reset()
-        # RoboDojo's layout restoration settles objects through physics. It must
-        # precede the measured robot state write, or unpowered arms drift during reset.
         self.scene_manager.apply_saved_poses(env_idx_list=list(range(self.num_envs)))
         self._write_initial_robot_state()
         from demo2eval.simulation.control import TargetDelay
@@ -232,7 +238,6 @@ class Demo2EvalTask(TaskEnv):
         import omni.physx
         from isaacsim.core.simulation_manager import SimulationManager
 
-        # Refresh kinematics and render state without taking another physics step.
         SimulationManager.get_physics_sim_view().update_articulations_kinematic()
         omni.physx.get_physx_interface().update_transformations(True, True)
         self.sim.sim.forward()
@@ -242,33 +247,10 @@ class Demo2EvalTask(TaskEnv):
         self.configure_intrinsics()
         self.configure_labels()
         self.sim.scene.update(self.dt)
-        if self.spec.task.kind == "nest":
+        if self.spec.task.kind in {"nest", "insert", "sort", "hang"}:
             self.home_tool_poses = self._tool_poses()
         if not all(value["valid"] for value in self.drive_contract().values()):
             raise RuntimeError("loaded actuator drive types contradict their declared gain units")
-        if self.spec.render and self.spec.render.neural_background:
-            from demo2eval.simulation.visual_context import (
-                configure_neural_color_transport,
-                supersede_static_context,
-            )
-
-            if self._neural_background_binding is None:
-                raise RuntimeError(
-                    "neural background was not prepared before physics initialization"
-                )
-            self.visual_context_attachment = supersede_static_context(
-                self.stage,
-                self.spec,
-                self.scene_manager,
-                self._neural_background_binding,
-                num_envs=self.num_envs,
-            )
-            import carb
-
-            if getattr(self.spec.render.neural_background, "backend", "native") == "native":
-                self.visual_context_attachment["registered_compositing"] = (
-                    configure_neural_color_transport(carb.settings.get_settings())
-                )
         from demo2eval.simulation.motion import DrivenSurfaces
 
         self.external_motion = DrivenSurfaces(self)
@@ -286,7 +268,6 @@ class Demo2EvalTask(TaskEnv):
             apply_path_limits(carb.settings.get_settings(), self.spec.render)
 
             if self.spec.render.tonemap_operator is not None:
-                # Stage/reset opinions must not replace the declared native profile.
                 apply_tonemap_operator(
                     carb.settings.get_settings(), self.spec.render.tonemap_operator
                 )
@@ -329,7 +310,6 @@ class Demo2EvalTask(TaskEnv):
                 controller.reset(spec.initial_gripper[0])
 
     def _apply_gripper_limits(self):
-        """SDK target update at the physics clock; only native feedback enters it."""
         from demo2eval.simulation.gripper import motor_feedback
 
         for index, controller in enumerate(self.gripper_limiters):
@@ -400,7 +380,6 @@ class Demo2EvalTask(TaskEnv):
                     limit[:, native.arm_joint_indices]
                     - feedforward[:, native.arm_joint_indices].abs()
                 )
-                # Bound the combined implicit drive and feedforward, not each term separately.
                 key.root_physx_view.set_dof_max_forces(
                     drive, torch.arange(key.num_instances, dtype=torch.int32, device=key.device)
                 )
@@ -419,8 +398,6 @@ class Demo2EvalTask(TaskEnv):
         if self.spec.joints and not self.mechanism_readback:
             from demo2eval.simulation.mechanisms import create_mechanisms
 
-            # Geometry actors are spawned during reload_scene, after _post_setup_scene.
-            # Bind constraints before the first environment settling/episode step.
             self.mechanism_readback = create_mechanisms(self)
         if self.episode_active:
             self.external_motion.step(self.elapsed_s + self.dt)
@@ -440,7 +417,6 @@ class Demo2EvalTask(TaskEnv):
         self.reward_manager.latest = self.evaluate()
 
     def initial_stability_check(self):
-        # This scene declares its own metric supports in place of the default fixtures.
         states = self.bodies()
         self.initial_stability_diagnostics = {
             n: {
@@ -507,7 +483,6 @@ class Demo2EvalTask(TaskEnv):
             from demo2eval.simulation.links import body_paths
 
             for name, path in body_paths(key).items():
-                # The importer instances visual subtrees; material edits must target editable prims.
                 visuals = self.stage.GetPrimAtPath(f"{path}/visuals")
                 if visuals and visuals.IsInstance():
                     visuals.SetInstanceable(False)
@@ -591,7 +566,6 @@ class Demo2EvalTask(TaskEnv):
         return result
 
     def policy_state(self, env_id: int):
-        """Measured source-contract state, without camera rendering."""
         if self.policy_actuation is not None:
             return self.policy_actuation.observe(self.spec.task.observation)
         protocol = set(self.spec.task.observation)
@@ -608,7 +582,6 @@ class Demo2EvalTask(TaskEnv):
                 limits = key.root_physx_view.get_dof_limits()[env_id, indices].cpu().numpy()
                 names = [key.joint_names[int(j)] for j in indices]
                 opening = self.gripper_adapters[index].measured(names, positions, limits)
-                # Report measured opening; native bookkeeping stores previous targets.
                 state[self.robot_manager.process_name(native.gripper_name)] = [float(opening)]
         return state
 
@@ -638,7 +611,6 @@ class Demo2EvalTask(TaskEnv):
         return self.policy_observations(observations)
 
     def step(self, meta_control_list):
-        """Retain raw targets after either native Dojo or external control submits them."""
         TaskEnv.step(self, meta_control_list=meta_control_list)
         for spec, key in zip(self.spec.robots, self.robot_manager.robot_key, strict=True):
             if spec.gravity_compensation_mode == "drive_bias" or spec.gripper_limiter:
@@ -739,15 +711,14 @@ class Demo2EvalTask(TaskEnv):
             key = self.robot_manager.robot_key[index]
             names = [key.joint_names[int(j)] for j in native.gripper_joint_indices]
             opening.append(self.gripper_adapters[index].predicate(names, np.asarray(position)))
-        names = self.spec.task.objects + (
-            (self.spec.task.container,) if self.spec.task.container else ()
-        )
+        names = self.spec.task.objects + self.spec.task.containers
         press_children = tuple(
             j.child for j in self.spec.joints if j.name in self.spec.task.press_joints
         )
         names += press_children
+        self.last_evaluated_bodies = self.bodies(names)
         home = None
-        if self.spec.task.kind == "nest":
+        if self.spec.task.kind in {"nest", "insert", "sort", "hang"}:
             from scipy.spatial.transform import Rotation
 
             current = self._tool_poses()
@@ -761,7 +732,18 @@ class Demo2EvalTask(TaskEnv):
             )
         dynamic = {}
         released = min(opening) >= 0.8
-        if self.spec.task.kind in {"pickup", "press"}:
+        if self.spec.task.kind in {"sort", "hang", "sequence"}:
+            from demo2eval.simulation.contacts import ContactRecorder
+
+            if not hasattr(self, "task_contacts"):
+                self.task_contacts = ContactRecorder(self, names)
+            self.task_forces = self.task_contacts.read(self.spec.physics_dt_s)
+            dynamic["object_contacts"] = (
+                self.task_contacts.names,
+                self.task_contacts.filters,
+                self.task_forces,
+            )
+        elif self.spec.task.kind in {"pickup", "press"}:
             from demo2eval.simulation.contacts import ContactRecorder
 
             if not hasattr(self, "task_contacts"):
@@ -785,11 +767,11 @@ class Demo2EvalTask(TaskEnv):
 
                 forces = np.linalg.norm(contacts[:, columns, :3], axis=-1).sum(-1)
                 dynamic["button_measurements"] = press_measurements(
-                    self.spec, self.bodies(names), forces, self.task_contacts.names
+                    self.spec, self.last_evaluated_bodies, forces, self.task_contacts.names
                 )
             released = opening[index] >= 0.8
         return self.evaluator.step(
-            self.elapsed_s, self.bodies(names), released, robot_home=home, **dynamic
+            self.elapsed_s, self.last_evaluated_bodies, released, robot_home=home, **dynamic
         )
 
     def _tool_poses(self):

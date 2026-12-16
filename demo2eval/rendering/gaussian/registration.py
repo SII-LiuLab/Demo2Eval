@@ -1,10 +1,3 @@
-"""Explicit Gaussian gauge conversion; diagnostics do not fit or admit a scene.
-
-x_world = s * R_world_from_network * x_network + t. CV cameras have +z forward,
-+y down. A caller must establish the scale/frame provenance independently.
-Only NumPy and the existing core SciPy dependency are used.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -176,13 +169,6 @@ def _sphere(count: int, phase: float = 0) -> np.ndarray:
 
 
 def rotate_sh(coefficients: np.ndarray, rotation: np.ndarray) -> np.ndarray:
-    """Rotate each SH band so f_world(R*d_network) == f_network(d_network).
-
-    Recover the small linear band maps by overdetermined polynomial collocation;
-    independently verify the maps on different directions and verify orthogonality.
-    Tolerances below check numerical algebra, not scene/calibration acceptance.
-    No torch/e3nn imports and no per-Gaussian fitting or coefficient truncation.
-    """
     c, r = _array(coefficients, "SH coefficients"), _rotation(rotation)
     if c.ndim != 3 or c.shape[1] not in (1, 4, 9, 16) or c.shape[2] != 3 or not len(c):
         raise ValueError("SH must be nonempty Nx{1,4,9,16}x3 (degree 0..3)")
@@ -203,45 +189,3 @@ def rotate_sh(coefficients: np.ndarray, rotation: np.ndarray) -> np.ndarray:
             raise ValueError("real-SH rotation failed independent numerical verification")
         out[:, sl] = np.einsum("ij,njc->nic", m, c[:, sl])
     return out
-
-
-def diagnose_cameras(similarity: Sim3, source: np.ndarray, target: np.ndarray) -> dict:
-    """Compare matched estimated world-to-CV cameras using only the explicit transform.
-
-    Reports full SO(3) angles (including roll), destination-unit center residuals,
-    centered singular values and rotation-information eigenvalues in both gauges.
-    Rank is numerical rank, NOT a conditioning/acceptance threshold. Planar centers
-    can constrain rotation; collinear centers leave roll about their line unobservable.
-    Repeated centers are reported with rank zero. No fitting, gate, or truth claim.
-    """
-    a, b = _cameras(source), _cameras(target)
-    if a.shape != b.shape or len(a) < 3:
-        raise ValueError("diagnostics need matching cameras from at least three views")
-    predicted = similarity.world_to_camera(a)
-
-    def centers(e):
-        return -np.einsum("nji,nj->ni", e[:, :3, :3], e[:, :3, 3])
-
-    def conditioning(c):
-        centered = c - c.mean(0)
-        singular = np.linalg.svd(centered, compute_uv=False)
-        # Infinitesimal rotation information: trace(C) I - C, C=sum(x*x.T).
-        information = np.linalg.eigvalsh(
-            np.sum(centered * centered) * np.eye(3) - centered.T @ centered
-        )
-        return {
-            "singular_values": singular,
-            "numerical_rank": int(np.linalg.matrix_rank(centered)),
-            "second_to_first": float(singular[1] / singular[0]) if singular[0] else 0.0,
-            "rotation_information_eigenvalues": information,
-        }
-
-    relative = predicted[:, :3, :3] @ b[:, :3, :3].transpose(0, 2, 1)
-    return {
-        "source_conditioning": conditioning(centers(a)),
-        "target_conditioning": conditioning(centers(b)),
-        "center_residual_destination_units": np.linalg.norm(
-            centers(predicted) - centers(b), axis=1
-        ),
-        "orientation_residual_degrees": np.rad2deg(Rotation.from_matrix(relative).magnitude()),
-    }

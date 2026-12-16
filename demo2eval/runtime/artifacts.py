@@ -37,14 +37,9 @@ def referenced_files(scene: SceneSpec) -> tuple[Path, ...]:
         if not background.asset.is_file() or digest(background.asset) != background.sha256:
             raise ValueError("neural background asset is missing or its SHA256 differs")
         resources.append(background.asset)
-        if background.backend == "isolated-official":
-            from demo2eval.rendering.gaussian.sensor import render_inputs
+        from demo2eval.rendering.gaussian.raster_sensor import render_inputs
 
-            resources.extend(render_inputs(background.render_recipe, background))
-        elif background.backend == "isolated-gsplat":
-            from demo2eval.rendering.gaussian.raster_sensor import render_inputs
-
-            resources.extend(render_inputs(background.render_recipe, background))
+        resources.extend(render_inputs(background.render_recipe, background))
     missing = [str(p) for p in resources if not p.is_file()]
     if missing:
         raise ValueError("missing scene resources: " + ", ".join(missing))
@@ -92,7 +87,7 @@ def reference_identity(
     version = hashlib.sha256(raw).hexdigest()
     if result.get("inputs", {}).get(str(source)) != version:
         raise ValueError("archived inspector scene differs from its executed input")
-    scene = SceneSpec.model_validate(yaml.safe_load(raw))
+    scene = SceneSpec.from_document(yaml.safe_load(raw))
     return {
         "case": scene.case,
         "task": scene.task.name,

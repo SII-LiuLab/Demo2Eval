@@ -1,9 +1,3 @@
-"""Static metric Gaussians and conservative hybrid rendering, outside the physics runtime.
-
-gsplat / torch are optional tool dependencies. A splat is an appearance estimate, never a
-collider or an independently validated world. All cameras use the same metric cloud.
-"""
-
 from __future__ import annotations
 
 import os
@@ -13,7 +7,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 
 def configure_toolkit(root: Path):
@@ -106,20 +99,6 @@ class GaussianCloud:
             )
         np.savez_compressed(path, version=version, units="metres", **values)
 
-    def overlaps_box(self, center, rotation, lower, upper) -> np.ndarray:
-        """Conservative 3-sigma footprint overlap in a metric box's oriented axes."""
-        lower, upper = np.asarray(lower), np.asarray(upper)
-        result = np.zeros(len(self.means_m), bool)
-        for first in range(0, len(result), 131072):
-            window = slice(first, first + 131072)
-            means = (self.means_m[window] - center) @ rotation
-            axes = Rotation.from_quat(self.quaternions_wxyz[window], scalar_first=True).as_matrix()
-            radius = 3 * np.linalg.norm(
-                (rotation.T @ axes) * self.scales_m[window, None, :], axis=-1
-            )
-            result[window] = ((means + radius >= lower) & (means - radius <= upper)).all(axis=1)
-        return result
-
     @classmethod
     def load(cls, path: Path, *, expected_frame: str):
         with np.load(path, allow_pickle=False) as data:
@@ -202,7 +181,6 @@ class GaussianCloud:
 
 
 def camera_arrays(world_to_camera, intrinsics):
-    """Validate OpenCV x-right, y-down, z-forward poses without silently reorienting them."""
     transform, k = np.asarray(world_to_camera), np.asarray(intrinsics)
     if (
         transform.shape != (4, 4)
@@ -272,7 +250,6 @@ class GaussianRenderer:
                 packed=False,
                 rasterize_mode=self.rasterize_mode,
             )
-        # Saturate display RGB consistently with fitting; SH can extrapolate above unit colour.
         rgb = (
             torch.minimum(image[0, ..., :3], alpha[0]) if degree is not None else image[0, ..., :3]
         )
@@ -283,57 +260,10 @@ class GaussianRenderer:
         )
 
 
-def composite_background(
-    native_rgb, replaceable, splat_rgb, alpha, depth_m, surface_depth_m, *, tolerance_m=0.02
-):
-    """Replace only declared opaque static pixels supported by a nearby 3D surface.
-
-    RGB is premultiplied sRGB from gsplat. Non-static pixels (including transparent task
-    objects) remain exactly native. This preserves their original transport, not a new
-    physically accurate refraction of the splat. Such output is labelled hybrid/diagnostic.
-    """
-    h, w = native_rgb.shape[:2]
-    if (
-        native_rgb.shape != (h, w, 3)
-        or native_rgb.dtype != np.uint8
-        or splat_rgb.shape != (h, w, 3)
-        or replaceable.shape != (h, w)
-        or replaceable.dtype != np.bool_
-        or any(x.shape != (h, w) for x in (alpha, depth_m, surface_depth_m))
-    ):
-        raise ValueError("hybrid layers need aligned native RGB, static mask and metric z depths")
-    if (
-        not np.isfinite(splat_rgb).all()
-        or not np.isfinite(alpha).all()
-        or np.any((alpha < 0) | (alpha > 1))
-        or np.any(splat_rgb < 0)
-        or np.any(splat_rgb > alpha[..., None] + 1e-5)
-        or not np.isfinite(tolerance_m)
-        or tolerance_m <= 0
-    ):
-        raise ValueError("hybrid colours, opacity and metric tolerance must be valid")
-    supported = (
-        replaceable
-        & np.isfinite(depth_m)
-        & np.isfinite(surface_depth_m)
-        & (depth_m > 0)
-        & (surface_depth_m > 0)
-        & (np.abs(depth_m - surface_depth_m) <= tolerance_m)
-    )
-    result = native_rgb.copy()
-    mixed = splat_rgb + native_rgb.astype(float) / 255 * (1 - alpha[..., None])
-    result[supported] = np.uint8(np.rint(np.clip(mixed[supported], 0, 1) * 255))
-    return result, supported
-
-
 def blend_static_appearance(
     native, premultiplied, alpha, replaceable, *, transition=None, backend="numpy"
 ):
-    """Shared training/export rule for a diagnostic static appearance layer.
-
-    This confidence-gated fallback is not a physical refraction/secondary-ray renderer.
-    The caller supplies native static semantics and independently bounded room geometry.
-    """
+    """Shared training/export rule for a diagnostic static appearance layer."""
     if backend == "numpy":
         module, boolean = np, np.bool_
         clip = np.clip

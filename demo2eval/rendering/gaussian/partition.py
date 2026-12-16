@@ -1,9 +1,3 @@
-"""Partition a shared radiance field from explicitly represented native geometry.
-
-This conservative representation boundary does not reconstruct hidden geometry or
-certify a collision-free real scene. Retain the native replacement and its uncertainty.
-"""
-
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -31,62 +25,6 @@ class Workspace:
             or np.any(bounds[0] >= bounds[1])
         ):
             raise ValueError("workspace needs a frame and increasing finite metric bounds")
-
-
-def project_to_plane(
-    cloud: GaussianCloud,
-    selected: np.ndarray,
-    point_m: np.ndarray,
-    normal: np.ndarray,
-    *,
-    normal_std_m: float,
-) -> GaussianCloud:
-    """Apply an explicit geometric initialization prior, not measured reconstruction.
-
-    Project selected means and tangential covariance onto a plane in the cloud's
-    frame, retaining the supplied normal uncertainty and every radiance attribute.
-    """
-    selected = np.asarray(selected)
-    if selected.dtype != np.bool_ or selected.shape != (len(cloud.means_m),):
-        raise ValueError("selection must be a boolean (N,) array")
-    point = np.asarray(point_m, dtype=float)
-    axis = np.asarray(normal, dtype=float)
-    std = np.asarray(normal_std_m, dtype=float)
-    if (
-        point.shape != (3,)
-        or axis.shape != (3,)
-        or not np.isfinite(point).all()
-        or not np.isfinite(axis).all()
-        or not np.any(axis)
-    ):
-        raise ValueError("plane needs a finite 3D point and finite nonzero 3D normal")
-    if std.ndim != 0 or not np.isfinite(std) or std <= 0:
-        raise ValueError("normal_std_m must be finite and positive")
-    # Scaling first avoids overflow/underflow when normalizing finite normals.
-    axis = axis / np.max(np.abs(axis))
-    axis = axis / np.linalg.norm(axis)
-    values = {
-        name: value.copy() if isinstance(value, np.ndarray) else value
-        for name, value in vars(cloud).items()
-    }
-    if selected.any():
-        means = cloud.means_m[selected]
-        values["means_m"][selected] = means - ((means - point) @ axis)[:, None] * axis
-        rotations = Rotation.from_quat(
-            cloud.quaternions_wxyz[selected][:, [1, 2, 3, 0]]
-        ).as_matrix()
-        covariance = np.einsum(
-            "nik,nk,njk->nij", rotations, cloud.scales_m[selected] ** 2, rotations
-        )
-        normal_outer = np.outer(axis, axis)
-        projection = np.eye(3) - normal_outer
-        covariance = projection @ covariance @ projection + float(std) ** 2 * normal_outer
-        eigenvalues, axes = np.linalg.eigh((covariance + covariance.swapaxes(1, 2)) * 0.5)
-        # Eigenvectors may form a reflection; flip one column before quaternion conversion.
-        axes[:, :, 0] *= np.where(np.linalg.det(axes) < 0, -1.0, 1.0)[:, None]
-        values["scales_m"][selected] = np.sqrt(np.maximum(eigenvalues, np.finfo(float).tiny))
-        values["quaternions_wxyz"][selected] = Rotation.from_matrix(axes).as_quat()[:, [3, 0, 1, 2]]
-    return GaussianCloud(**values)
 
 
 def workspace_from_scene(
@@ -147,11 +85,6 @@ def workspace_from_scene(
 def partition_cloud(
     cloud: GaussianCloud, workspaces: Sequence[Workspace], *, sigma: float
 ) -> tuple[GaussianCloud, np.ndarray]:
-    """Exclude covariance support intersecting native workspaces; retain exact rows.
-
-    Axis-aligned covariance bounds are computed in each workspace's own orientation.
-    This can conservatively remove particles whose support AABB intersects a corner.
-    """
     if not workspaces or not np.isfinite(sigma) or sigma <= 0:
         raise ValueError("explicit workspaces and positive finite covariance support required")
     keep = np.ones(len(cloud.means_m), dtype=bool)

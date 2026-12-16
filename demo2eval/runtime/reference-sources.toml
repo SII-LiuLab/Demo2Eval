@@ -19,7 +19,3 @@ source = "https://github.com/facebookresearch/vggt-omega"
 source_revision = "39a0cb8af88554f15ddcb5354cd52bde588fa014"
 repository = "facebook/VGGT-Omega"
 revision = "f4fe2040e400351980060e5391e12f00a6c037b2"
-
-[three_dgrut]
-source = "https://github.com/nv-tlabs/3dgrut"
-source_revision = "e6f4552b408af020a96de09ab5757f9b57430aaa"

@@ -1,5 +1,3 @@
-"""Native CPU readback avoids the local tiled Warp ABI crash without changing optics."""
-
 from __future__ import annotations
 
 import os
@@ -13,7 +11,6 @@ from demo2eval.domain.contracts import RenderSpec
 
 
 def capture_rgb(environment, camera_names: tuple[str, ...]) -> dict[str, np.ndarray]:
-    """Fence the current state once and read only the requested recording cameras."""
     names = tuple(camera_names)
     if not names or len(set(names)) != len(names):
         raise ValueError("recording capture needs distinct nonempty camera names")
@@ -46,7 +43,6 @@ class _TonemapSettings(Protocol):
 
 
 def apply_tonemap_operator(settings: _TonemapSettings, operator: Literal[2, 6] | None) -> None:
-    """Apply only an explicit native profile; reject coercion or refused readback."""
     if operator is None:
         return
     if type(operator) is not int or operator not in (2, 6):
@@ -59,7 +55,6 @@ def apply_tonemap_operator(settings: _TonemapSettings, operator: Literal[2, 6] |
 
 
 def apply_path_limits(settings: _TonemapSettings, profile: RenderSpec) -> None:
-    """Keep declared optical path depths after stage/reset settings are applied."""
     for name, path in (
         ("path_max_bounces", "/rtx/pathtracing/maxBounces"),
         ("path_transmission_bounces", "/rtx/pathtracing/maxSpecularAndTransmissionBounces"),
@@ -126,10 +121,9 @@ class DirectCapture:
         background = (
             self.scene.render.neural_background if self.scene and self.scene.render else None
         )
-        return background is not None and background.backend != "native"
+        return background is not None
 
     def pose(self, cam_id: int, env_id: int = 0):
-        """Read the delivered camera's metric CV pose, without rendering or stepping."""
         camera = self.camera_manager.cameras[env_id][cam_id]
         position, wxyz = camera.get_world_pose(camera_axes="ros")
         position, wxyz = [
@@ -207,7 +201,6 @@ class DirectCapture:
         for cam_id in cam_ids:
             frames = []
             for env_id in env_ids:
-                # Read the simulator's delivered image; no custom GPU reshape or image warp.
                 for _attempt in range(16):
                     frame = np.asarray(self.annotators[cam_id][env_id].get_data(device="cpu"))
                     if frame.ndim == 3 and frame.shape[-1] in {3, 4} and frame.size:
@@ -236,7 +229,7 @@ class DirectCapture:
                             self.sensor.close()
                             self.sensor = None
                         raise
-                    info = {"backend": "isolated-official", "composition": diagnostic}
+                    info = {"backend": "isolated-gsplat", "composition": diagnostic}
                 frames.append({"data": delivered, "info": info})
             result.append({"rgb": frames})
         return result
@@ -244,35 +237,20 @@ class DirectCapture:
     def _compose(self, cam_id, env_id, rgb):
         from scipy.spatial.transform import Rotation
 
-        from demo2eval.rendering.gaussian.sensor import (
-            OfficialSensor,
-            compose,
-            require_opaque_scene,
-            require_opaque_stage,
-        )
+        from demo2eval.rendering.gaussian.raster_sensor import RasterSensor
 
         if self.num_envs != 1:
             raise ValueError(
-                "isolated official cameras currently require one shared world/environment"
+                "isolated raster cameras currently require one shared world/environment"
             )
         if self.sensor is None:
-            from omni.usd import get_context
-
             background = self.scene.render.neural_background
-            if background.backend == "isolated-official":
-                require_opaque_scene(self.scene)
-                require_opaque_stage(get_context().get_stage())
             if any(
                 any(s.distortion) or s.model not in {"pinhole", "opencv"}
                 for s in self.scene.sensors
             ):
-                raise ValueError("isolated official cameras require undistorted pinhole optics")
-            if background.backend == "isolated-gsplat":
-                from demo2eval.rendering.gaussian.raster_sensor import RasterSensor
-
-                self.sensor = RasterSensor(background.render_recipe)
-            else:
-                self.sensor = OfficialSensor(background.render_recipe)
+                raise ValueError("isolated raster cameras require undistorted pinhole optics")
+            self.sensor = RasterSensor(background.render_recipe)
             if (
                 self.sensor.recipe.world_frame != self.scene.world_frame
                 or self.sensor.recipe.field.resolve() != background.asset.resolve()
@@ -285,7 +263,6 @@ class DirectCapture:
         width, height = map(int, camera.get_resolution())
         if rgb.shape[:2] != (height, width):
             raise RuntimeError("current SDK camera resolution differs from delivered RGB")
-        # Isaac SDK returns principal point first, followed by focal lengths.
         cx, cy, fx, fy = camera.get_opencv_pinhole_properties()[:4]
         k = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], np.float64)
         pose = self.pose(cam_id, env_id)
@@ -294,12 +271,8 @@ class DirectCapture:
         to_world[:3, 3] = pose[:3]
         background = self.scene.render.neural_background
         audit_root = os.environ.get("DEMO2EVAL_SENSOR_AUDIT_ROOT")
-        scoped = (
-            self.sensor.recipe.foreground_occlusion
-            if background.backend == "isolated-gsplat"
-            else None
-        )
-        use_depth = background.backend != "isolated-gsplat" or audit_root
+        scoped = self.sensor.recipe.foreground_occlusion
+        use_depth = audit_root
         native_z = None
         if use_depth or scoped:
             native_z = np.asarray(self.depth[cam_id][env_id].get_data(device="cpu"))
@@ -321,60 +294,54 @@ class DirectCapture:
             ]
             foreground = np.isin(labels, ids)
         gaussian = self.sensor.render(np.linalg.inv(to_world), k, (width, height))
-        if background.backend == "isolated-gsplat":
-            from demo2eval.rendering.gaussian.composite import background_transition
-            from demo2eval.rendering.gaussian.field import blend_static_appearance
-            from demo2eval.rendering.gaussian.raster_sensor import depth_occlusion_mask
+        from demo2eval.rendering.gaussian.composite import background_transition
+        from demo2eval.rendering.gaussian.field import blend_static_appearance
+        from demo2eval.rendering.gaussian.raster_sensor import depth_occlusion_mask
 
-            static_ids = [
+        static_ids = [
+            int(identity)
+            for identity, description in semantics["info"]["idToLabels"].items()
+            if description.get("class") in background.background_classes
+        ]
+        static = np.isin(labels, static_ids)
+        admitted = static
+        if scoped:
+            receiver_ids = [
                 int(identity)
                 for identity, description in semantics["info"]["idToLabels"].items()
-                if description.get("class") in background.background_classes
+                if description.get("class") in scoped.native_classes
             ]
-            static = np.isin(labels, static_ids)
-            admitted = static
-            if scoped:
-                receiver_ids = [
-                    int(identity)
-                    for identity, description in semantics["info"]["idToLabels"].items()
-                    if description.get("class") in scoped.native_classes
-                ]
-                occluded = depth_occlusion_mask(
-                    native_z, np.isin(labels, receiver_ids), gaussian, to_world, k, scoped
-                )
-                admitted = static | occluded
-            previous = self._transition_cache.get((cam_id, env_id))
-            if previous is not None and np.array_equal(previous[0], admitted):
-                transition = previous[1]
-            else:
-                transition = background_transition(admitted, self.sensor.recipe.transition_px)
-                self._transition_cache[cam_id, env_id] = (admitted, transition)
-            if scoped:
-                transition = np.where(occluded, 1.0, transition)
-            supported = admitted & np.isfinite(gaussian["depth_z_m"]) & (gaussian["depth_z_m"] > 0)
-            mixed = blend_static_appearance(
-                rgb.astype(np.float32) / 255,
-                gaussian["rgb"],
-                gaussian["alpha"],
-                supported,
-                transition=transition,
+            occluded = depth_occlusion_mask(
+                native_z, np.isin(labels, receiver_ids), gaussian, to_world, k, scoped
             )
-            image = np.uint8(np.rint(np.clip(mixed, 0, 1) * 255))
-            if not np.array_equal(image[~admitted], rgb[~admitted]):
-                raise RuntimeError("background raster modified protected native foreground")
-            diagnostic = {
-                "static_background_pixels": int(static.sum()),
-                "gaussian_opaque_supported_pixels": int(
-                    (supported & (gaussian["alpha"] > 0.9)).sum()
-                ),
-                "native_foreground_preserved_pixels": int((~admitted).sum()),
-            }
-            if scoped:
-                diagnostic["native_foreground_occluded_pixels"] = int((occluded & ~static).sum())
+            admitted = static | occluded
+        previous = self._transition_cache.get((cam_id, env_id))
+        if previous is not None and np.array_equal(previous[0], admitted):
+            transition = previous[1]
         else:
-            image, diagnostic = compose(rgb, native_z, foreground, gaussian)
+            transition = background_transition(admitted, self.sensor.recipe.transition_px)
+            self._transition_cache[cam_id, env_id] = (admitted, transition)
+        if scoped:
+            transition = np.where(occluded, 1.0, transition)
+        supported = admitted & np.isfinite(gaussian["depth_z_m"]) & (gaussian["depth_z_m"] > 0)
+        mixed = blend_static_appearance(
+            rgb.astype(np.float32) / 255,
+            gaussian["rgb"],
+            gaussian["alpha"],
+            supported,
+            transition=transition,
+        )
+        image = np.uint8(np.rint(np.clip(mixed, 0, 1) * 255))
+        if not np.array_equal(image[~admitted], rgb[~admitted]):
+            raise RuntimeError("background raster modified protected native foreground")
+        diagnostic = {
+            "static_background_pixels": int(static.sum()),
+            "gaussian_opaque_supported_pixels": int((supported & (gaussian["alpha"] > 0.9)).sum()),
+            "native_foreground_preserved_pixels": int((~admitted).sum()),
+        }
+        if scoped:
+            diagnostic["native_foreground_occluded_pixels"] = int((occluded & ~static).sum())
         if audit_root:
-            # Keep one current-state depth diagnostic per camera, outside policy observations.
             path = Path(audit_root)
             path.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(
@@ -416,7 +383,6 @@ class DirectCapture:
 
 @contextmanager
 def _projection_visibility(stage, active_root: str):
-    """Temporarily expose only one fixture's geometry, leaving cameras/lights intact."""
     from pxr import Sdf, Usd, UsdGeom, UsdLux
 
     layer = stage.GetSessionLayer()
@@ -426,7 +392,6 @@ def _projection_visibility(stage, active_root: str):
         with Usd.EditContext(stage, layer):
             for prim in stage.Traverse():
                 if prim.IsInstance():
-                    # The instance root is editable; its geometry proxies are not.
                     prototype = tuple(Usd.PrimRange(prim.GetPrototype()))
                     if not UsdGeom.Imageable(prim) or any(
                         p.IsA(UsdGeom.Camera) or p.HasAPI(UsdLux.LightAPI) for p in prototype
@@ -447,10 +412,8 @@ def _projection_visibility(stage, active_root: str):
                 for prefix in prim.GetPath().GetPrefixes():
                     if not layer.GetPrimAtPath(prefix):
                         created.add(prefix)
-                # Register before authoring, so a partial Set failure also unwinds.
                 edits.append(path)
                 if layer.GetPropertyAtPath(path):
-                    # A default value must not leave stronger time samples in effect.
                     layer.GetPrimAtPath(prim.GetPath()).RemoveProperty(
                         layer.GetPropertyAtPath(path)
                     )
@@ -470,7 +433,6 @@ def _projection_visibility(stage, active_root: str):
                     layer.GetPrimAtPath(path.GetPrimPath()).RemoveProperty(authored)
                 if backup.GetPropertyAtPath(path):
                     Sdf.CopySpec(backup, path, layer, path)
-            # Remove only overs created here; pre-existing inert specs are preserved.
             for path in sorted(created, key=lambda p: p.pathElementCount, reverse=True):
                 spec = layer.GetPrimAtPath(path)
                 if spec and spec.IsInert():
@@ -491,14 +453,12 @@ def projection_probe(environment, frames_path: Path | None = None) -> dict:
     from demo2eval.reconstruction.calibration import fit_projection
     from demo2eval.simulation.audit import render_guard
 
-    # A top-level fixture cannot inherit task-world invisibility.
     stage, root = environment.stage, "/Demo2EvalProjectionProbe"
     if stage.GetPrimAtPath(root):
         raise RuntimeError("projection probe path is already occupied")
     fixtures, views, frames = [], {}, {}
     palette = [(1, 0, 1), (0, 1, 1), (1, 1, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
     try:
-        # Create every identity before rendering: dynamic ID tables can otherwise lag geometry.
         for cam_id, spec in enumerate(environment.spec.sensors):
             if any(spec.distortion) or spec.model not in {"pinhole", "opencv"}:
                 views[spec.name] = {"passed": False, "status": "unsupported optical model"}
@@ -544,7 +504,6 @@ def projection_probe(environment, frames_path: Path | None = None) -> dict:
                 frames[f"labels_{spec.name}"] = labels.copy()
                 channels = rgb.astype(np.int16)
                 high, low = np.flatnonzero(color), np.flatnonzero(np.array(color) == 0)
-                # Channel contrast survives antialiasing against bright, neutral backgrounds.
                 mask = channels[..., high].min(2) - channels[..., low].max(2) > 45
                 count, _, statistics, centers = cv2.connectedComponentsWithStats(
                     mask.astype(np.uint8)

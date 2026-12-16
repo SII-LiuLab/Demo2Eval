@@ -1,9 +1,3 @@
-"""Relocatable reconstruction inputs, compiled through the existing RoboDojo bridge.
-
-Portable scenes use explicit bundle:// resource references. Installation resolves them
-once; ordinary SceneSpec and the native compiler remain the execution contracts.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +38,6 @@ PREFIX = "bundle://"
 class CaseSource(Contract):
     scene: Path
     robot_asset: Path
-    # Relative to robot_asset's directory. None discovers USD dependencies with OpenUSD.
     robot_dependencies: tuple[Path, ...] | None = None
     reference_run: Path | None = None
     reference_kind: Literal["replay", "conformance"] = "replay"
@@ -56,7 +49,6 @@ class CaseSource(Contract):
     camera_hz: float = Field(gt=0, allow_inf_nan=False)
     frequency_basis: str = Field(min_length=1)
     background: Path | None = None
-    background_instances: tuple[str, ...] = ()
     background_classes: tuple[str, ...] = ()
     non_colliding_links: tuple[str, ...] = ()
     execution_profiles: tuple[ExecutionProfile, ...] = ()
@@ -114,7 +106,6 @@ class CaseInitialization(Contract):
 
 
 def initialize_scene(scene: SceneSpec, initial: CaseInitialization) -> SceneSpec:
-    """Apply source conditions; preserve task, physics, robot definition and visual assets."""
     unknown = set(initial.instances) - {item.name for item in scene.instances}
     if unknown:
         raise ValueError(f"initialization references unknown instances: {sorted(unknown)}")
@@ -164,8 +155,10 @@ def _urdf_dependencies(urdf: Path, root: Path) -> set[Path]:
             continue
         uri = urlsplit(node.attrib["filename"])
         path = Path(unquote(uri.path))
-        if not uri.path or any(
-            (uri.scheme, uri.netloc, uri.query, uri.fragment, path.is_absolute())
+        if (
+            not uri.path
+            or path.is_absolute()
+            or any((uri.scheme, uri.netloc, uri.query, uri.fragment))
         ):
             raise ValueError(
                 f"use a relative robot resource filename in {urdf}: {node.attrib['filename']}"
@@ -229,7 +222,7 @@ def load_scene(bundle: Path, name: str, *, profile: str | None = None) -> SceneS
     if name not in manifest["cases"]:
         raise ValueError(f"unknown bundle case: {name}")
     path = _contained(bundle, manifest["cases"][name]["scene"])
-    scene = SceneSpec.model_validate(_resolve(yaml.safe_load(path.read_text()), bundle))
+    scene = SceneSpec.from_document(_resolve(yaml.safe_load(path.read_text()), bundle))
     if profile is not None:
         profiles = manifest["cases"][name].get("execution_profiles", ())
         selected = next((p for p in profiles if p["name"] == profile), None)
@@ -240,7 +233,6 @@ def load_scene(bundle: Path, name: str, *, profile: str | None = None) -> SceneS
 
 
 def freeze_runtime(runtime: Path, bundle: Path):
-    """Retain only the patched Dojo execution code, not assets, logs or experiments."""
     archive = bundle / "software/dojo-runtime.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     roots = [runtime / name for name in ("env", "src", "utils", "XPolicyLab")]
@@ -391,32 +383,26 @@ def create(
             if item.background:
                 background = (project / item.background).resolve(strict=True)
                 value = scene.model_dump(mode="python")
-                raster = background.suffix == ".npz"
                 recipe = output / "cases" / name / "render.yaml"
-                if raster:
-                    recipe.parent.mkdir(parents=True, exist_ok=True)
-                    recipe.write_text(
-                        yaml.safe_dump(
-                            {
-                                "version": "raster-camera-1",
-                                "rasterize_mode": "classic",
-                                "world_frame": scene.world_frame,
-                            }
+                recipe.parent.mkdir(parents=True, exist_ok=True)
+                recipe.write_text(
+                    yaml.safe_dump(
+                        dict(
+                            version="raster-camera-1",
+                            rasterize_mode="classic",
+                            world_frame=scene.world_frame,
                         )
                     )
-                value["render"]["neural_background"] = {
-                    "asset": background,
-                    "sha256": digest(background),
-                    "world_frame": scene.world_frame,
-                    "superseded_static_instances": () if raster else item.background_instances,
-                    "backend": "isolated-gsplat" if raster else "native",
-                    "render_recipe": recipe if raster else None,
-                    "background_classes": item.background_classes if raster else (),
-                }
+                )
+                value["render"]["neural_background"] = dict(
+                    asset=background,
+                    sha256=digest(background),
+                    world_frame=scene.world_frame,
+                    backend="isolated-gsplat",
+                    render_recipe=recipe,
+                    background_classes=item.background_classes,
+                )
                 scene = SceneSpec.model_validate(value)
-            if scene.render and scene.render.neural_background:
-                if scene.render.neural_background.backend == "isolated-official":
-                    raise ValueError("official fitted-field packaging needs a runtime profile")
             robot_dir = output / "assets" / name / "robot"
             root = robot.parent
             robot_files = {robot}
@@ -451,7 +437,6 @@ def create(
                 shutil.copyfile(_robot_file(root, source_file), target)
                 packed_robot.add(target)
             if item.robot_dependencies is None:
-                # Re-resolve from the copied files so absolute authored paths cannot pass.
                 _usd_dependencies(robot_dir / robot.name, robot_dir)
             scene = scene.model_copy(update={"robots": tuple(descriptions)})
             copied = {}
@@ -462,7 +447,6 @@ def create(
                     if path.is_relative_to(output):
                         return PREFIX + path.relative_to(output).as_posix()
                     if path not in copied:
-                        # Preserve role and original basename without content-hash filenames.
                         if location[:1] == ("assets",):
                             role = Path(
                                 "objects", scene.assets[int(location[1])].name, *location[2:]
@@ -618,7 +602,6 @@ def create(
         validate(output)
         return manifest
     except BaseException:
-        # The directory was created by this call and has never been admitted as a bundle.
         shutil.rmtree(output)
         raise
 
@@ -702,7 +685,6 @@ def install(
     if output.exists():
         raise ValueError("install into a new runtime directory")
     case = yaml.safe_load((bundle / "bundle.yaml").read_text())["cases"][name]
-    # The copied inputs make an installed runtime independent of its export location.
     inputs = output / "bundle"
     for directory in ("assets", "cases", "validation"):
         shutil.copytree(bundle / directory / name, inputs / directory / name)
@@ -726,7 +708,6 @@ def install(
     if initialization is not None:
         initial = read_contract(initialization, CaseInitialization)
         scene = initialize_scene(scene, initial)
-        # This installed candidate owns a derived scene; the exported best bundle stays immutable.
         portable = inputs / case["scene"]
         data = yaml.safe_load(portable.read_text())
         for instance in data["instances"]:

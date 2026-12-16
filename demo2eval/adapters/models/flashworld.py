@@ -1,21 +1,55 @@
-"""Restore pinned FlashWorld output to the caller's common metric world.
-
-The official utility normalizes cameras into the first query camera's OpenGL frame
-and divides translations by T_norm + 0.01. Its convenience PLY exporter only
-multiplies by T_norm, so that file alone does not restore the original world.
-This adapter preserves every particle and raw SH coefficient; it performs no fit.
-"""
-
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
+from pydantic import Field
 from scipy.spatial.transform import Rotation
 
+from demo2eval.domain.contracts import Contract
 from demo2eval.rendering.gaussian.field import GaussianCloud
 from demo2eval.rendering.gaussian.registration import Sim3, _cameras
-from demo2eval.runtime.config import REFERENCE_SOURCES
+from demo2eval.runtime.config import REFERENCE_SOURCES, resolve_document
 
 SOURCE_COMMIT = REFERENCE_SOURCES["flashworld"]["source_revision"]
+
+
+class FlashWorldProfile(Contract):
+    executable: Path
+    source: Path
+    checkpoint: Path
+    checkpoint_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    hf_home: Path
+    wan_revision: str = Field(
+        default=REFERENCE_SOURCES["wan"]["revision"], pattern=r"^[0-9a-f]{40}$"
+    )
+    cuda_toolkit: Path
+    renderer_cache: Path
+    libraries: tuple[Path, ...] = ()
+    worker: Path | None = None
+    timeout_s: float = Field(default=900, ge=30, le=3600)
+    memory_gib: float = Field(default=48, gt=0)
+    gpu_memory_gib: float = Field(default=28, gt=0)
+    offload_vae: bool = False
+
+
+def read_profile(path: Path) -> FlashWorldProfile:
+    data, _ = resolve_document(path)
+    profile = FlashWorldProfile.model_validate(data)
+    files = (
+        profile.executable,
+        profile.source / "app.py",
+        profile.checkpoint,
+        *((profile.worker,) if profile.worker else ()),
+    )
+    directories = (profile.hf_home, profile.cuda_toolkit, *profile.libraries)
+    if not all(p.is_absolute() and p.is_file() for p in files):
+        raise ValueError("FlashWorld needs absolute existing Python, source, checkpoint and worker")
+    if not all(p.is_absolute() and p.is_dir() for p in directories):
+        raise ValueError("FlashWorld needs an existing local HF cache, toolkit and libraries")
+    if not profile.renderer_cache.is_absolute():
+        raise ValueError("FlashWorld renderer cache must be an absolute writable local path")
+    return profile
 
 
 def query_cameras(
@@ -78,7 +112,6 @@ def world_from_normalized(ref_world_to_camera: np.ndarray, trajectory_extent_m) 
         raise ValueError("FlashWorld needs a finite positive metric query-trajectory extent")
     denominator = float(np.float32(extent) + np.float32(0.01))
     camera_to_world = np.linalg.inv(reference)
-    # Camera validity is checked above; remove float32 roundoff for strict SH algebra.
     rotation = Rotation.from_matrix(camera_to_world[:3, :3]).as_matrix()
     return Sim3(denominator, rotation, camera_to_world[:3, 3])
 

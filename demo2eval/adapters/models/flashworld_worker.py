@@ -11,8 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from demo2eval.adapters.models.flashworld import SOURCE_COMMIT
-from demo2eval.refinement.background import read_profile
+from demo2eval.adapters.models.flashworld import SOURCE_COMMIT, read_profile
 from demo2eval.rendering.gaussian.field import configure_toolkit
 from demo2eval.runtime.layout import atomic_json
 from demo2eval.runtime.provenance import digest
