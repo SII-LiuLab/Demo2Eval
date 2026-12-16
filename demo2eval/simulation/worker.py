@@ -21,9 +21,6 @@ def main():
             "inspect",
             "optics",
             "evaluate",
-            "trace",
-            "conformance",
-            "control-fit",
         ],
     )
     parser.add_argument("--source", type=Path, required=True)
@@ -49,7 +46,6 @@ def main():
         profile = read_contract(args.source, SceneSpec).render
         options = {"headless": not args.gui, "enable_cameras": True, "kit_args": settings}
         if profile:
-            # Stage resets restore SimulationApp's launch profile, so set it at bootstrap too.
             options.update(
                 renderer=profile.renderer,
                 samples_per_pixel_per_frame=profile.samples_per_pixel,
@@ -67,7 +63,6 @@ def main():
 
             execute(app, args.mode, args.source.resolve(), args.output.resolve(), started)
     except BaseException as error:
-        # Kit shutdown can exit the interpreter; preserve the cause before closing it.
         import sys
         import traceback
 
@@ -121,7 +116,6 @@ def import_robot(source: Path, output: Path):
             for axis in ("angular", "linear"):
                 drive = UsdPhysics.DriveAPI(prim, axis)
                 if drive:
-                    # ActuatorSpec gains have force/torque units, not mass-normalized units.
                     drive.CreateTypeAttr("force")
     coupled = {j.attrib["name"]: j for j in model.findall("joint") if j.find("mimic") is not None}
     found = set()
@@ -134,7 +128,6 @@ def import_robot(source: Path, output: Path):
             if name.startswith("physxMimicJoint:") and name.endswith(
                 ("naturalFrequency", "dampingRatio")
             ):
-                # Block inherited importer values; removing an opinion reveals the lower layer.
                 attribute.Block()
         limit = coupled[prim.GetName()].find("limit")
         angular = prim.IsA(UsdPhysics.RevoluteJoint)

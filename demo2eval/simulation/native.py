@@ -1,5 +1,3 @@
-"""Exercise the inspected native task loader and environment implementation."""
-
 from __future__ import annotations
 
 import os
@@ -18,7 +16,6 @@ from demo2eval.simulation.state import initial_errors
 
 
 def _close_resources(closers, primary_error):
-    """Keep the real job failure when an invalidated SDK also fails to close."""
     cleanup_error = None
     for close in closers:
         try:
@@ -89,7 +86,6 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
     sys.path.insert(0, str(runtime))
     import importlib.util
 
-    # The local editable IsaacLab omits its existing contrib package from sys.path.
     lab_source = Path(importlib.util.find_spec("isaaclab").origin).parents[2]
     contrib = lab_source / "isaaclab_contrib"
     if contrib.is_dir():
@@ -143,21 +139,6 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
         environment = task(cfg, app)
     advance("environment_created", force=True)
     try:
-        if mode == "control-fit":
-            from demo2eval.simulation.control_alignment import fit
-
-            fit(environment, Path(os.environ["DEMO2EVAL_CONTROL_ALIGNMENT"]), output)
-            return
-        if mode == "conformance":
-            from demo2eval.simulation.conformance import run
-
-            run(environment, output)
-            return
-        if mode == "trace":
-            from demo2eval.simulation.control_replay import run
-
-            run(environment, app, Path(os.environ["DEMO2EVAL_CONTROL_TRACE"]), output)
-            return
         if mode == "evaluate":
             from demo2eval.simulation.policy import evaluate
 
@@ -225,8 +206,6 @@ def execute(app, mode: str, source: Path, output: Path, started: float):
             "assets_loaded": set(spec.task.objects).issubset(baseline),
             "cameras": set(initial[0]["vision"]) == {s.name for s in spec.sensors},
         }
-        # Check targets themselves: a teleoperation limiter can otherwise silently
-        # change a recorded closure even when the arm visibly responds to actions.
         closure = {r.name: np.r_[r.initial_joint_rad, 0.0] for r in spec.robots}
         velocity = {r.name: np.full(len(closure[r.name]), 0.1) for r in spec.robots}
         environment.advance(closure, velocity=velocity)
