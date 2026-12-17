@@ -440,3 +440,36 @@ def test_hard_servo_checks_requested_and_loaded_gains():
     group.stiffness = 100
     with pytest.raises(ValueError, match="hard servo"):
         require_hard_servo(scene, "state-trajectory")
+
+
+def test_replay_clock_follows_the_native_grid():
+    from demo2eval.adapters.backends import replay_clock
+
+    for hz in (250, 300, 360, 400, 500):
+        dt = 1 / hz
+        clock = replay_clock(dt)
+        render = 1 / (dt * clock["render_interval"])
+        assert render == (60 if hz == 360 else 50)
+        assert render % clock["camera_hz"] == 0
+        assert hz % clock["observation_hz"] == 0
+    assert replay_clock(0.003)["quantized_control"]
+
+
+def test_approximate_cooking_allows_capture_but_cannot_pass(tmp_path, monkeypatch):
+    from demo2eval.simulation import audit
+    from demo2eval.simulation.replay_evidence import physical_constraints
+
+    asset = SimpleNamespace(collision_dimensions_m=None, dimensions_m=(0.025, 0.1, 0.1))
+    task = SimpleNamespace(seating=SimpleNamespace(clearance_m=0.002))
+    assert audit._replay_surface_limit(asset, task) == 0.0005
+    result = {"valid": False, "replayable": True, "instances": {}}
+    monkeypatch.setattr(audit, "collision_cooking_settings", lambda _: result)
+    args = (None, tmp_path / "replay.yaml")
+    cooking = audit.verify_collision_cooking(*args, replay=True)
+    facts = physical_constraints({"collision_cooking": cooking, "task_outcome": {"success": True}})
+    assert facts["collision_verified"] is False and facts["task_success"] is None
+    with pytest.raises(ValueError, match="native collision"):
+        audit.verify_collision_cooking(*args)
+    result["replayable"] = False
+    with pytest.raises(ValueError, match="native collision"):
+        audit.verify_collision_cooking(*args, replay=True)

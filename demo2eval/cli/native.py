@@ -5,6 +5,7 @@ import yaml
 
 from demo2eval.adapters.backends import (
     compile_bundle,
+    replay_clock,
     robot_asset_from_run,
     runtime_inputs,
     scene_inputs,
@@ -96,7 +97,7 @@ def _runtime(args, parser, scene, endpoint):
         installed = {}
         runtime = args.output.parent / "runtime"
         snapshot(args.robodojo.resolve(), runtime, args.workbench / "ledger.sqlite")
-        clock = {}
+        clock = replay_clock(scene.physics_dt_s) if args.command == "replay" else {}
         if endpoint is not None:
             if endpoint.control_hz is None and args.async_config:
                 parser.error("AsyncSim requires the policy's explicit source frequency")

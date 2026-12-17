@@ -141,3 +141,32 @@ def test_source_picture_reuses_bytes_but_rekeys_changed_capture(tmp_path, monkey
     fresh.write_bytes(b"changed")
     with pytest.raises(ValueError, match="hash verification"):
         closeups.source_picture(bundle, tmp_path, "top", 1)
+
+
+def test_validation_failure_permits_only_an_intact_provider_reply(tmp_path, monkeypatch):
+    config = Agents(transport="responses")
+    role = "scene_architect"
+    reply = dict(
+        kind="propose",
+        evidence="cup hit the stack",
+        experiment=dict(
+            parent=1, change="shift cup", prediction="x" * 331, veto="y" * 327, tool_id="fit"
+        ),
+    )
+
+    def request(*args, telemetry, **kwargs):
+        telemetry.update(model=config.model, effort=config.architect_effort, http_status=200)
+        return reply, {}
+
+    monkeypatch.setattr(responses, "request", request)
+    original = run_agent(config, role, tmp_path, {})
+    path = tmp_path / "receipt.json"
+    receipt = saved(path)
+    receipt.update(state="failed", error="ValidationError: description length")
+    atomic_json(path, receipt)
+    monkeypatch.setattr(responses, "request", lambda *a, **kw: pytest.fail("second request"))
+    assert run_agent(config, role, tmp_path, {}) == original
+    assert saved(path) == receipt
+    atomic_json(tmp_path / "response.json", dict(kind="stop", evidence="modified"))
+    with pytest.raises(ValueError, match="response changed"):
+        run_agent(config, role, tmp_path, {})

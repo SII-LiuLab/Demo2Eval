@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from demo2eval.adapters.backends import snapshot
+from demo2eval.adapters.backends import replay_clock, snapshot
 from demo2eval.adapters.datasets import read_episode
 from demo2eval.domain.contracts import (
     SceneSpec,
@@ -427,6 +427,7 @@ def _run(
     plan = {
         "budget": case.max_rounds,
         "first_success_limit": 5,
+        "replay_clock": replay_clock(scene.physics_dt_s),
         "recording_max_starts": case.recording_max_starts,
         "engineering": case.engineering,
         "diagnostic": bool(case.diagnostic or case.diagnostic_until_s),

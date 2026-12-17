@@ -2,6 +2,7 @@
 
 from .robodojo import (
     compile_bundle,
+    replay_clock,
     robot_asset_from_run,
     runtime_inputs,
     scene_inputs,
@@ -11,6 +12,7 @@ from .robodojo import (
 
 __all__ = [
     "compile_bundle",
+    "replay_clock",
     "robot_asset_from_run",
     "runtime_inputs",
     "scene_inputs",

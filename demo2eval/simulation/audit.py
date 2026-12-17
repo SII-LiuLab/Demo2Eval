@@ -180,7 +180,7 @@ def collision_cooking_settings(environment) -> dict:
         "absence of penetration or unconfigured triangle-mesh approximations."
     )
     if not configured:
-        return {"scope": scope, "instances": {}, "valid": True}
+        return {"scope": scope, "instances": {}, "valid": True, "replayable": True}
     import omni.physx
     from pxr import Gf, PhysicsSchemaTools, Usd, UsdGeom, UsdPhysics, UsdUtils
     from scipy.spatial import cKDTree
@@ -198,6 +198,8 @@ def collision_cooking_settings(environment) -> dict:
         name = obj.instance_config["label"]
         if assets[name] not in configured:
             continue
+        asset = configured[assets[name]]
+        limit = _replay_surface_limit(asset, environment.spec.task)
         parts = []
         actor = stage.GetPrimAtPath(obj._prim_path)
         for prim in Usd.PrimRange(actor):
@@ -210,8 +212,7 @@ def collision_cooking_settings(environment) -> dict:
                     _analytic_box(
                         prim,
                         actor,
-                        configured[assets[name]].collision_dimensions_m
-                        or configured[assets[name]].dimensions_m,
+                        asset.collision_dimensions_m or asset.dimensions_m,
                         unit,
                     )
                 )
@@ -251,8 +252,12 @@ def collision_cooking_settings(environment) -> dict:
                     shape_error = surface_error(source, actual)
                 except ValueError:
                     pass
-            valid = shape_error is not None and shape_error <= 1e-6 and len(cooked) == 1
-            valid &= bool(statuses) and all(s.endswith("RESULT_VALID") for s in statuses)
+            usable = (
+                shape_error is not None
+                and len(cooked) == 1
+                and bool(statuses)
+                and all(s.endswith("RESULT_VALID") for s in statuses)
+            )
             parts.append(
                 {
                     "path": str(prim.GetPath()),
@@ -262,10 +267,10 @@ def collision_cooking_settings(environment) -> dict:
                     "convex_surface_error_m": shape_error,
                     "cooked_hull_count": len(cooked),
                     "status": statuses,
-                    "valid": valid,
+                    "valid": usable and shape_error <= 1e-6,
+                    "replayable": usable and shape_error <= limit,
                 }
             )
-        asset = configured[assets[name]]
         count_ok = True
         if asset.collision_sources or asset.collision_cooking:
             from demo2eval.reconstruction.geometry import geometry
@@ -282,22 +287,35 @@ def collision_cooking_settings(environment) -> dict:
             },
             "parts": parts,
             "valid": count_ok and bool(parts) and all(p["valid"] for p in parts),
+            "replay_limit_m": limit,
+            "replayable": count_ok
+            and bool(parts)
+            and all(p.get("replayable", p["valid"]) for p in parts),
         }
     expected = {name for name, asset in assets.items() if asset in configured}
     return {
         "scope": scope,
         "instances": results,
         "valid": set(results) == expected and all(r["valid"] for r in results.values()),
+        "replayable": set(results) == expected and all(r["replayable"] for r in results.values()),
     }
 
 
-def verify_collision_cooking(environment, output):
+def _replay_surface_limit(asset, task) -> float:
+    """Bound diagnostic capture only. Acceptance still requires the original 1 µm audit."""
+    limit = min(0.001, 0.03 * min(asset.collision_dimensions_m or asset.dimensions_m))
+    if task.seating:
+        limit = min(limit, task.seating.clearance_m / 4)
+    return max(1e-6, limit)
+
+
+def verify_collision_cooking(environment, output, *, replay=False):
     import json
 
     result = collision_cooking_settings(environment)
     path = output.parent / "collision-audit.json"
     path.write_text(json.dumps(result, indent=2))
-    if not result["valid"]:
+    if not result["valid"] and not (replay and result["replayable"]):
         failed = [
             {
                 "instance": name,

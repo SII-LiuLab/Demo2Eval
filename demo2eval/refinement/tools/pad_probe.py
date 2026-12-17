@@ -6,6 +6,7 @@ from scipy.spatial.transform import Rotation
 
 from demo2eval.adapters.backends import (
     compile_bundle,
+    replay_clock,
     runtime_inputs,
     scene_inputs,
     snapshot,
@@ -229,6 +230,7 @@ def sample_pads(case, scene, scene_path, directory, workbench, queries):
         runtime,
         case.robot_asset,
         initial_joint_tolerance_rad=case.initial_joint_tolerance_rad,
+        **replay_clock(scene.physics_dt_s),
     )
     output = directory / "pad-surfaces.json"
     query_input = output.with_name("pad-queries.json")

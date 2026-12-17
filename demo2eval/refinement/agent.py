@@ -26,8 +26,8 @@ class Edit(Contract):
 
 class Proposal(Contract):
     parent: int = Field(ge=1)
-    change: str = Field(min_length=1, max_length=500)
-    evidence: str = Field(min_length=1, max_length=1200)
+    change: str = Field(min_length=1)
+    evidence: str = Field(min_length=1)
     edits: tuple[Edit, ...] = Field(max_length=24)
     tool_id: str | None = None
 
@@ -63,7 +63,7 @@ class Closeup(Contract):
     camera: str = Field(min_length=1)
     source_frame: int = Field(ge=0)
     crop: ImageCrop | None = None
-    question: str = Field(min_length=1, max_length=320)
+    question: str = Field(min_length=1)
 
 
 class Measurement(Contract):
@@ -74,11 +74,11 @@ class Measurement(Contract):
 
 class Experiment(Contract):
     parent: int = Field(ge=1)
-    change: str = Field(min_length=1, max_length=400)
+    change: str = Field(min_length=1)
     tool_id: str | None = None
     edits: tuple[Edit, ...] = Field(default=(), max_length=12)
-    prediction: str = Field(min_length=1, max_length=300)
-    veto: str = Field(min_length=1, max_length=300)
+    prediction: str = Field(min_length=1)
+    veto: str = Field(min_length=1)
 
     @model_validator(mode="after")
     def actionable(self):
@@ -91,7 +91,7 @@ class Decision(Contract):
     """A turn may ask for data or propose an experiment. It cannot do both."""
 
     kind: Literal["observe", "propose", "stop"]
-    evidence: str = Field(min_length=1, max_length=600)
+    evidence: str = Field(min_length=1)
     trial_verdict: Literal["supported", "refuted", "mixed", "unmeasured"] = "unmeasured"
     experiment: Experiment | None = None
     measurements: tuple[Measurement, ...] = Field(default=(), max_length=2)
@@ -110,7 +110,7 @@ class Review(Contract):
     camera: str | None = None
     source_frame: int | None = Field(default=None, ge=0)
     preference: Literal["candidate", "incumbent", "insufficient_evidence"]
-    evidence: str = Field(min_length=1, max_length=500)
+    evidence: str = Field(min_length=1)
 
 
 class LocalReview(Review):
@@ -126,10 +126,10 @@ class TextureResult(Contract):
 
 
 class SourceRead(Contract):
-    observed_motion: str = Field(min_length=1, max_length=650)
-    transition: str = Field(min_length=1, max_length=300)
-    ambiguity: str = Field(min_length=1, max_length=400)
-    distinguishing_observation: str = Field(min_length=1, max_length=400)
+    observed_motion: str = Field(min_length=1)
+    transition: str = Field(min_length=1)
+    ambiguity: str = Field(min_length=1)
+    distinguishing_observation: str = Field(min_length=1)
 
 
 AGENT_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
@@ -286,7 +286,13 @@ def run_agent(
     image_hashes = {str(path): value for value, path in by_digest.items()}
     if receipt_path.is_file():
         receipt = saved(receipt_path)
-        if receipt["state"] in {"completed", "received"}:
+        # A complete response can outlive a stricter local text validator.
+        if receipt["state"] in {"completed", "received"} or (
+            receipt["state"] == "failed"
+            and receipt.get("response_sha256")
+            and (receipt.get("provider") or {}).get("http_status") == 200
+            and receipt.get("error", "").startswith("ValidationError:")
+        ):
             if (
                 prompt.read_text() != prompt_text
                 or saved(schema) != schema_value

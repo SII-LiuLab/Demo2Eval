@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sqlite3
 import subprocess
@@ -309,8 +310,6 @@ def _solver_physx_options(solver) -> dict:
 
 def validate_hardware(scene: SceneSpec, robot_asset: Path, initial_joint_tolerance_rad: float):
     """Shared admission before staging a run or spending a native start."""
-    import math
-
     if (
         not math.isfinite(initial_joint_tolerance_rad)
         or not 0 <= initial_joint_tolerance_rad <= 0.02
@@ -357,6 +356,22 @@ def validate_hardware(scene: SceneSpec, robot_asset: Path, initial_joint_toleran
     ):
         raise ValueError("this camera bridge needs calibrated fixed/mounted RGB cameras")
     return descriptions[0]
+
+
+def replay_clock(physics_dt_s: float) -> dict:
+    """Choose compatible SDK clocks without resampling recorded actions or exposures."""
+    for render_hz, camera_hz in ((50, 25), (60, 30), (30, 30), (25, 25)):
+        interval = round(1 / (physics_dt_s * render_hz))
+        # Isaac checks the actual rendering frequency with an exact modulus.
+        if interval and 1 / (interval * physics_dt_s) == render_hz:
+            return dict(observation_hz=camera_hz, camera_hz=camera_hz, render_interval=interval)
+
+    # Request-driven capture avoids Isaac's integer camera-rate check on irregular grids.
+    return dict(
+        observation_hz=min(25, 1 / physics_dt_s),
+        render_interval=max(1, round(1 / (50 * physics_dt_s))),
+        quantized_control=True,
+    )
 
 
 def compile_bundle(

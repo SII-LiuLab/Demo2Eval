@@ -354,18 +354,23 @@ def tetrahedra(source: Mesh):
         yield Mesh(np.vstack([v, center]), faces.copy())
 
 
-def bounded_convex_parts(source: Mesh, vertex_limit: int = 64) -> tuple[Mesh, ...]:
+def bounded_convex_parts(source: Mesh, vertex_limit: int = 60) -> tuple[Mesh, ...]:
+    """Reserve headroom for both vertices and faces during native convex cooking."""
     from scipy.spatial import ConvexHull
 
-    hull = ConvexHull(source.vertices)
-    if len(hull.vertices) <= vertex_limit:
+    def complexity(mesh):
+        hull = ConvexHull(mesh.vertices)
+        # Qhull triangulates flat faces. Count distinct supporting normals once.
+        normals = np.unique(hull.equations[:, :3].round(6), axis=0)
+        return max(len(hull.vertices), len(normals))
+
+    size = complexity(source)
+    if size <= vertex_limit:
         return (source,)
     center = (source.vertices.min(0) + source.vertices.max(0)) / 2
     local = Mesh(source.vertices - center, source.faces)
     quarters = convex_xy_quarters(local)
-    if len(quarters) < 2 or any(
-        len(ConvexHull(part.vertices).vertices) >= len(hull.vertices) for part in quarters
-    ):
+    if len(quarters) < 2 or any(complexity(part) >= size for part in quarters):
         raise ValueError("precision hull cannot be partitioned within the native vertex limit")
     return tuple(
         Mesh(part.vertices + center, part.faces)

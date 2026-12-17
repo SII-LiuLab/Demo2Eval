@@ -13,6 +13,7 @@ from demo2eval.adapters.datasets import presentation_rate, read_bindings, read_e
 from demo2eval.adapters.datasets.video import VideoWriter, video_frames, video_info
 from demo2eval.domain.recording import HdfBindings
 from demo2eval.runtime.provenance import digest
+from demo2eval.simulation.replay_evidence import physical_constraints
 
 
 def _review_video_frames(path, chosen, expected):
@@ -318,6 +319,7 @@ def export_comparison(
         raise ValueError("different camera frame counts require an explicit alignment recipe")
     count = counts.pop()
     report = yaml.safe_load((rollout / "replay.yaml").read_text())
+    outcome = physical_constraints(report)["task_success"]
     if (
         report.get("episode") != bundle.episode
         or report.get("pose_injections_after_reset") != 0
@@ -328,7 +330,7 @@ def export_comparison(
         or report.get("rigid_body_ccd", {}).get("valid") is not True
         or not report.get("actuator_drive_types")
         or any(v.get("valid") is not True for v in report["actuator_drive_types"].values())
-        or (not diagnostic and report.get("task_outcome", {}).get("success") is not True)
+        or (not diagnostic and outcome is not True)
     ):
         raise ValueError("comparison requires an audited complete rollout of this source episode")
     sizes = {s.name: s.resolution for s in bundle.sensors}
@@ -407,7 +409,7 @@ def export_comparison(
         "output_fps": str(fps),
         "physical_duration_s": report["duration_s"],
         "text_overlay": False,
-        "task_success": report["task_outcome"]["success"],
+        "task_success": outcome,
         "timing": "Frame-index comparison at the common source presentation rate where available. "
         "Recording clocks and replay.npz specify the source and native capture times.",
         "policy_observation_certified": False,

@@ -196,6 +196,10 @@ def test_multiview_video_export_encodes_all_hdf_views_and_preserves_original(tmp
     assert result["videos"]["comparison"]["info"]["width"] == 64
     assert result["videos"]["comparison"]["info"]["height"] == 48
     assert digest(source) == before
+    report["collision_cooking"] = {"valid": False, "replayable": True}
+    (rollout / "replay.yaml").write_text(yaml.safe_dump(report))
+    with pytest.raises(ValueError, match="audited complete rollout"):
+        export_comparison(source, rollout, rollout / "frames.npz", output, bindings=mapping)
     with pytest.raises(ValueError, match="every distinct"):
         export_comparison(
             source, rollout, rollout / "frames.npz", output, bindings=mapping, views=("front",)
@@ -246,6 +250,7 @@ def test_init_binds_a_new_arm_without_inventing_a_scene(tmp_path):
     assert main(args) == 0
     assert json.loads((output / "intake.json").read_bytes())["hardware"]["family"] == "demo"
     data = yaml.safe_load((output / "scene.draft.yaml").read_bytes())
+    assert data["physics_dt_s"] == 0.002
     assert data["robots"][0]["initial_joint_rad"] == [0.1, 0.2]
     assert data["task"] is None and not (output / "case.yaml").exists()
     assert main(args) == 1

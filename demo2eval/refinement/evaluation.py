@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from demo2eval.adapters.backends import compile_bundle, runtime_inputs, scene_inputs
+from demo2eval.adapters.backends import compile_bundle, replay_clock, runtime_inputs, scene_inputs
 from demo2eval.domain.contracts import SceneSpec
 from demo2eval.refinement.config import Case
 from demo2eval.runtime.jobs import JobSpec, Runner
@@ -87,6 +87,7 @@ def launch_replay(
         runtime,
         case.robot_asset,
         initial_joint_tolerance_rad=case.initial_joint_tolerance_rad,
+        **replay_clock(scene.physics_dt_s),
     )
     report = directory / "replay.yaml"
     progress = directory / "progress.json"

@@ -258,3 +258,16 @@ def test_radial_frusta_preserve_the_closed_solid_without_exceeding_gpu_hull_size
     assert len(parts) == 4 and all(len(p.vertices) <= 64 for p in parts)
     assert all(m.is_watertight and m.is_convex for m in meshes)
     np.testing.assert_allclose(sum(m.volume for m in meshes), expected, rtol=1e-10)
+
+
+def test_convex_cooking_splits_many_faces_even_below_the_vertex_limit():
+    import trimesh
+    from scipy.spatial import ConvexHull
+
+    from demo2eval.reconstruction.geometry import Mesh, bounded_convex_parts
+
+    sphere = trimesh.creation.icosphere(subdivisions=1, radius=0.01)
+    parts = bounded_convex_parts(Mesh(sphere.vertices, sphere.faces))
+    assert len(sphere.vertices) == 42 and len(sphere.faces) == 80
+    assert all(len(part.faces) < 64 for part in parts)
+    assert sum(ConvexHull(p.vertices).volume for p in parts) == pytest.approx(sphere.volume)

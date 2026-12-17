@@ -212,7 +212,7 @@ def run(
     if spec.assets and not boundaries["valid"]:
         bad = [name for name, row in boundaries["assets"].items() if not row["valid"]]
         raise ValueError(f"loaded collision/material boundary differs from the scene: {bad}")
-    collision_cooking = verify_collision_cooking(environment, output)
+    collision_cooking = verify_collision_cooking(environment, output, replay=True)
     dynamics = rigid_body_dynamics(environment)
     if not dynamics["valid"]:
         raise ValueError("native mass or inertia differs from the authored physics")

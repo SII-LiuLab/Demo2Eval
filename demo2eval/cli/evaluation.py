@@ -122,6 +122,7 @@ def score_episode(args, parser):
     import numpy as np
 
     from demo2eval.rendering.metrics import score_rollout
+    from demo2eval.simulation.replay_evidence import physical_constraints
 
     bindings = args.bindings
     if bool(args.catalog) != bool(args.scene):
@@ -151,15 +152,18 @@ def score_episode(args, parser):
         appearance_frames=args.appearance_frames,
         bindings=bindings,
     )
+    outcome = physical_constraints(physical)["task_success"]
     report = {
-        "valid": physical["pose_injections_after_reset"] == 0 and visual["all_views"],
+        "valid": outcome is not None
+        and physical["pose_injections_after_reset"] == 0
+        and visual["all_views"],
         "physical": physical,
         "visual": visual,
         "joint_rmse_rad": float(np.mean(physical["joint_rmse_rad"])),
-        "task_success": bool(physical["task_outcome"]["success"]),
+        "task_success": outcome,
         "object_catalog": catalog,
         "object_catalog_sha256": digest(args.catalog) if args.catalog else None,
-        "complete_task_success": bool(physical["task_outcome"]["success"] and catalog["verified"]),
+        "complete_task_success": bool(outcome and catalog["verified"]),
         "fidelity_certified": False,
     }
     args.output.write_text(yaml.safe_dump(report, sort_keys=False))

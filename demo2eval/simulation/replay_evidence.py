@@ -103,10 +103,14 @@ def _full_replay(report: dict) -> TriState:
 def physical_constraints(report: dict) -> dict[str, TriState]:
     if not isinstance(report, dict):
         raise TypeError("physical report must be a dict")
+    # A runnable approximation can show a predicate result without certifying it.
+    outcome = _boolean(_mapping(report.get("task_outcome")).get("success"))
+    if _mapping(report.get("collision_cooking")).get("valid") is False:
+        outcome = None
     writes = report.get("pose_injections_after_reset")
     no_injection = writes == 0 if type(writes) is int and writes >= 0 else None
     return {
-        "task_success": _boolean(_mapping(report.get("task_outcome")).get("success")),
+        "task_success": outcome,
         "legal_control": _boolean(report.get("legal_control")),
         "no_state_injection": no_injection,
         "no_hidden_binding": _boolean(_mapping(report.get("binding_audit")).get("valid")),

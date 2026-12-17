@@ -143,6 +143,7 @@ def initialize(args):
         robots=[dict(s, pose=None, actuators=[], provenance=None) for s in starts.values()],
         sensors=[s.model_dump(mode="json", exclude_defaults=True) for s in bundle.sensors],
         execution_profile="replay",
+        physics_dt_s=0.002,
         assets=[],
         instances=[],
         task=None,

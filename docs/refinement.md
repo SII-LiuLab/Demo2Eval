@@ -18,6 +18,10 @@ Set `seed_run` to a measured run directory and use the original recording's ledg
 
 Supply the recording's other ledgers in `historical_ledgers`. Starts with a different path still count when the ledger attests the same recording bytes. If a saved candidate fails a cheap preflight, pass `--reject-prepared` a JSON receipt with `candidate_sha256` and `reason`. The draft and receipt remain available for review, and the operation consumes zero starts.
 
+New `init` drafts specify a 2 ms physics step. Existing scenes keep their step. Check `plan.replay_clock` before launch. The SDK prefers 50 Hz rendering with 25 Hz camera and observation settings. It uses a compatible cadence or request-driven capture on other grids. The recording still supplies the timestamps for actions and images.
+
+A convex part may be usable for replay even if it fails the 1 µm surface check. See `replayable`, `replay_limit_m` and `valid` in `collision-audit.json`. The capture limit is the smallest of 1 mm, 3% of the shortest declared dimension and one quarter of the seating clearance when specified, with a floor of 1 µm. An approximate capture remains unverified. Missing, invalid or multiple hulls still block replay.
+
 ## Decide from evidence
 
 The [Scene Architect](../demo2eval/refinement/prompts/scene_architect.md) returns a single structured decision for one measured scene.
@@ -30,7 +34,7 @@ The [Scene Architect](../demo2eval/refinement/prompts/scene_architect.md) return
 
 After a repeated physical discrepancy the [source reader](../demo2eval/refinement/prompts/source.md) sees the original frames only. A separate [reviewer](../demo2eval/refinement/prompts/reviewer.md) compares two successful scenes at matched times and can abstain. Neither role can change the task verdict. A setup failure and a task failure require different responses. Repair setup before tuning the scene.
 
-Keep the matching ledger, case and inputs together. A changed role, model, reasoning effort, schema, prompt or ordered image set cannot reuse a different response. If an interrupted request has no confirmed result, inspect the receipt before another submission. Use local edits to continue. If the recording or frozen protocol changes, start a separate run.
+Keep the matching ledger, case and inputs together. A changed role, model, reasoning effort, schema, prompt or ordered image set cannot reuse a different response. If an interrupted request has no confirmed result, inspect the receipt before another submission. Use local edits to continue. If the recording or frozen protocol changes, start a separate run. A complete HTTP 200 response previously rejected by local validation can be parsed again on an identical request. The host checks the role, inputs, provider and response hashes and preserves the original receipt.
 
 ## Measure before editing
 

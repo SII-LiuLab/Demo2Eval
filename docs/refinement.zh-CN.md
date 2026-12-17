@@ -18,6 +18,10 @@ demo2eval --workbench workbench/example refine workbench/example/case.yaml --out
 
 在 `historical_ledgers` 中登记同一录制的其他账本。即使路径不同，只要账本证明录制字节一致，启动也会计入累计数。预检否证已保存候选时，可将含 `candidate_sha256` 和 `reason` 的 JSON 回执传给 `--reject-prepared`。原草案和回执均保留，此操作消耗零次启动。
 
+新建 `init` 草稿采用 2 ms 物理步长，旧场景沿用原步长。启动前查看 `plan.replay_clock`。SDK 优先采用 50 Hz 渲染和 25 Hz 相机与观测设置，其他步长会选择兼容频率或按需采集。动作与图像仍按原始录制的时间戳调度。
+
+在 `collision-audit.json` 中，`replayable` 表示能否采集，`valid` 表示是否通过严格检查。采集误差上限 `replay_limit_m` 取 1 mm、声明最小尺寸的 3% 和已声明就位间隙的四分之一中的最小值，下限为 1 µm。超过 1 µm 的近似凸包仍不能通过验收。缺失、无效或异常拆成多个凸包的部件仍会阻止重放。
+
 ## 依据证据决策
 
 [场景架构师](../demo2eval/refinement/prompts/scene_architect.md)在一次决策中只选一项。
@@ -30,7 +34,7 @@ demo2eval --workbench workbench/example refine workbench/example/case.yaml --out
 
 物理分歧重复时，[原片观察者](../demo2eval/refinement/prompts/source.md)只看原图。两个版本都通过且画面可配对时，[独立评审](../demo2eval/refinement/prompts/reviewer.md)比较相同时刻的画面，证据不足时可弃权。两者均无权修改判据。环境故障需先排除，再考虑调场景。
 
-账本、case 和输入一起保留。角色、模型、推理强度、结构、提示词或有序图像集合变化时，不复用旧回答。请求中断且结果未知时先对账，再决定是否重发。可提交本地修改继续。原始录制或冻结协议变化时另开运行。
+账本、case 和输入一起保留。角色、模型、推理强度、结构、提示词或有序图像集合变化时，不复用旧回答。请求中断且结果未知时先对账，再决定是否重发。可提交本地修改继续。原始录制或冻结协议变化时另开运行。对曾因本地校验失败而被拒绝的完整 HTTP 200 回复，再次处理相同请求时可重新解析。系统核对角色、输入、服务端返回的模型与推理强度，以及回复哈希，并保留原始回执。
 
 ## 分割、深度与前景
 
