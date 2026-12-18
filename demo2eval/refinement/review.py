@@ -10,7 +10,7 @@ from demo2eval.domain.contracts import (
     SceneSpec,
     read_contract,
 )
-from demo2eval.refinement.agent import AGENT_ERRORS, run_agent
+from demo2eval.refinement.agent import AGENT_ERRORS, Decision, Review, run_agent
 from demo2eval.refinement.boundaries import measure_boundaries
 from demo2eval.refinement.candidate import measured_scene
 from demo2eval.refinement.closeups import (
@@ -25,6 +25,7 @@ from demo2eval.refinement.responses import provider_limit
 from demo2eval.refinement.selection import _untried_tools, candidate_parents, replay_allowance
 from demo2eval.refinement.session import checkpoint_state
 from demo2eval.refinement.tools import (
+    GEOMETRY_TOOLS,
     MEASUREMENT_TOOLS,
     tool_cards,
 )
@@ -369,6 +370,18 @@ def _review_closeups(bundle, directory, row, cameras, requests):
     return images
 
 
+def _paired_turn(config, role, folder, packet, images):
+    if config.transport != "responses" or config.architect_effort != config.reviewer_effort:
+        return run_agent(config, role, folder, packet, images)
+    # Both calls see the same frames. Only the planner sees the verdict and editable fields.
+    details = dict(packet)
+    shared = {"task": details.pop("task"), "feedback": {"step": role, **details}}
+    result = run_agent(config, "visual", folder, shared, images).result
+    if not isinstance(result, Review if role == "reviewer" else Decision):
+        raise ValueError(f"unexpected visual result for {role}")
+    return result
+
+
 def _decide(case, root, row, state, bundle, scene, directory):
     physical = row["task"]["status"] != "success"
     paired = row.get("paired_round") is not None
@@ -380,7 +393,7 @@ def _decide(case, root, row, state, bundle, scene, directory):
         "remaining_gain": "unknown",
     }
     if paired and not physical and images and row["visual"]["status"] == "measured":
-        verdict = run_agent(
+        verdict = _paired_turn(
             case.agents,
             "reviewer",
             directory / "reviewer",
@@ -424,6 +437,8 @@ def _next_experiment(case, root, row, state, bundle, scene, directory, current, 
             for c in choices
             if before_success(c["operation"]) or c["operation"] in MEASUREMENT_TOOLS
         ]
+    else:
+        choices = [c for c in choices if c["operation"] not in GEOMETRY_TOOLS]
     memory = history(state, row)
     if (
         not physical
@@ -457,8 +472,8 @@ def _next_experiment(case, root, row, state, bundle, scene, directory, current, 
         packet["appearance"] = {
             a.name: {
                 "shape": a.shape,
-                "color": a.color_rgb,
-                "material": a.material and a.material.roughness,
+                "color_rgb": a.color_rgb,
+                "material": {"roughness": a.material.roughness} if a.material else None,
             }
             for a in scene.assets
         }
@@ -472,9 +487,8 @@ def _next_experiment(case, root, row, state, bundle, scene, directory, current, 
     if not physical and case.review_reference:
         packet["reference_note"] = case.review_reference.note
         inputs += case.review_reference.images
-    decision = run_agent(
-        case.agents, "scene_architect", directory / "scene_architect-1", packet, inputs
-    )
+    turn = _paired_turn if not physical and row.get("paired_round") is not None else run_agent
+    decision = turn(case.agents, "scene_architect", directory / "scene_architect-1", packet, inputs)
     if decision.kind == "observe":
         measurements = [m.model_dump(mode="json") for m in decision.measurements]
         known = {t["id"] for t in choices if t["operation"] in MEASUREMENT_TOOLS}

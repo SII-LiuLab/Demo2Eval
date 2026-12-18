@@ -156,11 +156,15 @@ def project_surface(scene, case, action, asset, instance, directory, rollout=Non
         r, g, blue = rgb.astype(np.int16).transpose(2, 0, 1)
         if curtain:
             valid = (blue >= r - 2) & (r > 40) & (y < h * 0.52)
+        elif native_masks:
+            valid = visible & native_masks[int(index)]
+            if valid.any():
+                # Estimate the support palette inside the eroded semantic mask.
+                center = np.median(rgb[valid], axis=0)
+                valid &= np.abs(rgb - center).max(axis=-1) <= 28
         else:
             valid = (r > blue + 12) & (g > blue + 4)
             valid = cv2.erode((visible & valid).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-        if native_masks:
-            valid &= native_masks[int(index)]
         colors.append(rgb)
         support.append(visible & valid)
     rgb, mask, _ = fuse_views(
@@ -182,7 +186,16 @@ def project_surface(scene, case, action, asset, instance, directory, rollout=Non
     )
     filled = rgb[mask][nearest - 1]
     unseen = "nearest observed prior"
-    if native_masks:
+    palette = np.median(rgb[mask], axis=0)
+    if native_masks and palette.min() >= 160 and np.ptp(palette) < 20:
+        # For neutral supports, fit only broad shading. Never bake occluder edges into albedo.
+        grid = np.stack((np.ones_like(u), u, v, u * u, u * v, v * v), axis=-1)
+        fit = np.linalg.lstsq(grid[mask], rgb[mask], rcond=None)[0]
+        smooth = grid @ fit
+        white = max(1.0, np.percentile(smooth[mask], 99))
+        filled = np.uint8(np.clip(np.rint(smooth * (255 / white)), 0, 255))
+        unseen = "quadratic fit to visible neutral support, normalized to its white point"
+    elif native_masks:
         window = (48, 30)
         coverage = cv2.boxFilter(mask.astype(np.float32), -1, window)
         coverage[: window[1], :] = coverage[-window[1] :, :] = 0

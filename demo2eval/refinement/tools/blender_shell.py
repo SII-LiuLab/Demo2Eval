@@ -60,6 +60,19 @@ def open_form(bpy, spec, dims):
     w, d, h = dims
     if spec["form"] == "filaments":
         return filaments(bpy, spec)
+    if spec["form"] == "finish":
+        # Keep the measured mesh in its object frame. Only the display mesh is bevelled.
+        bpy.ops.wm.stl_import(filepath=spec["backing"])
+        part = bpy.context.object
+        finish = surface(bpy, "Surface", spec["color"])
+        shader = finish.node_tree.nodes.get("Principled BSDF")
+        shader.inputs["Roughness"].default_value = spec["roughness"]
+        part.data.materials.append(finish)
+        bevel = part.modifiers.new("Edge finish", "BEVEL")
+        bevel.width, bevel.segments = spec["bevel_m"], 3
+        bevel.limit_method = "ANGLE"
+        bpy.ops.object.modifier_apply(modifier=bevel.name)
+        return
     wall = spec["wall_m"]
     if not 0 < wall < min(dims) / 3:
         raise ValueError("invalid wall or bottom thickness")

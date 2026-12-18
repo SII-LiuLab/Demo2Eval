@@ -113,6 +113,10 @@ class Review(Contract):
     evidence: str = Field(min_length=1)
 
 
+class VisualTurn(Contract):
+    result: Review | Decision
+
+
 class LocalReview(Review):
     assessment: str
     priority: str
@@ -138,6 +142,7 @@ SCHEMAS = {
     "method_engineer": MethodDraft,
     "scene_architect": Decision,
     "reviewer": Review,
+    "visual": VisualTurn,
     "source": SourceRead,
     "texture": TextureResult,
 }
@@ -231,7 +236,7 @@ def _packet_text(packet):
 def _prompt_parts(role, packet):
     header = (PROMPTS / f"{role}.md").read_text().strip() + "\n\n"
     data = {k: v for k, v in packet.items() if v is not None}
-    limit = 24000 if role == "scene_architect" else 12000
+    limit = 24000 if role in {"scene_architect", "visual"} else 12000
     for optional in ("examples", "supplemental", "appearance", "registration", None):
         body = _packet_text(data)
         if len((header + body).encode()) <= limit:
@@ -255,7 +260,7 @@ def _split_evidence(packet):
     context = (
         take("physics_fields", "tool_choices"),
         take("task", "recorded_instruction", "source_channels", "source_outcome"),
-        take("parent_scene"),
+        take("first_image", "cameras", "native_finger_filters"),
     )
     feedback = take("feedback", "previous_proposal_error")
     return tuple(filter(None, context)), _packet_text(rest), feedback
@@ -263,7 +268,7 @@ def _split_evidence(packet):
 
 def run_agent(
     config: Agents,
-    role: Literal["method_engineer", "scene_architect", "reviewer", "texture", "source"],
+    role: Literal["method_engineer", "scene_architect", "reviewer", "texture", "source", "visual"],
     directory: Path,
     packet: dict,
     images: tuple[Path, ...] = (),

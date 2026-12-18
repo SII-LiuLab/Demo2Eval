@@ -25,6 +25,9 @@ frame or time window. Judge the prior prediction. Preserve working stages.
   or `/instances/NAME/pose/position_m`. Use actual names, JSON text in
   `value_json`, whole arrays, SI units and xyzw quaternions. Layout summaries
   are read-only. Never resize scored geometry through direct edits.
+- For a successful or appearance-locked parent, keep physics, poses and
+  cameras fixed. Use a listed visual tool or `/assets/NAME/color_rgb`.
+  Check which material or mesh controls the visible surface before editing.
 - `stop` · Name the missing evidence or reason to finish.
 
 Once feedback arrives, choose one test or stop. Do not repeat the analysis.

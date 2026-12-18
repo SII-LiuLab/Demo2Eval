@@ -435,9 +435,17 @@ def execute(
         ]
         if form:
             spec = json.loads(resource.read_text())
-            if spec["form"] == "filaments":
+            if spec["form"] == "finish":
+                if not asset.visual_source or action.mesh != asset.visual_source:
+                    raise ValueError("finish requires the declared visual mesh")
+                if not (
+                    0 <= spec["roughness"] <= 1
+                    and 0 < spec["bevel_m"] <= min(asset.dimensions_m) / 20
+                ):
+                    raise ValueError("invalid surface finish")
+            if spec["form"] in {"filaments", "finish"}:
                 if not action.mesh or action.mesh.suffix.lower() != ".stl":
-                    raise ValueError("filaments require a declared STL backing")
+                    raise ValueError("declare the source STL for this form")
                 spec["backing"] = str(action.mesh)
             argv.append(json.dumps({**spec, "color": asset.color_rgb}, allow_nan=False))
         run_worker(argv, directory / "blender.log", 60)

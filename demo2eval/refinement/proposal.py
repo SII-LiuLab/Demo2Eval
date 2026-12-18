@@ -163,6 +163,10 @@ def _propose(
     candidate = (
         apply_edits(base, edit, allowed | set(referenced_files(base))) if edit.edits else base
     )
+    if state.get("best_round") and pending.get("applied_plan"):
+        if row["task"]["status"] != "success":
+            raise ValueError("appearance edits require a successful parent")
+        check_visual_candidate(parent, candidate)
     _preflight(parent, candidate, case.robot_asset)
     check_mass_properties(baseline, candidate)
     if case.support_instance and not (case.diagnostic or case.diagnostic_until_s):
