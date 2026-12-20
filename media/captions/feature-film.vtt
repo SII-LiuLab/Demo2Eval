@@ -30,7 +30,7 @@ simulated π0.5 success.
 
 00:00:26.600 --> 00:00:32.000
 Five tasks and two policies give ten points.
-Asynchronous correlation is 0.955.
+Asynchronous correlation is 0.932.
 
 00:00:33.100 --> 00:00:37.600
 Demo2Eval builds a simulation benchmark from a
@@ -68,11 +68,11 @@ The synchronous grasp succeeds. The
 asynchronous grasp misses.
 
 00:01:21.400 --> 00:01:23.900
-Sync gives r = 0.917 and MAE = 11.3 pp.
+Sync gives r = 0.885 and MAE = 11.44 pp.
 
 00:01:24.500 --> 00:01:28.600
-Asynchronous r is 0.955. Mean absolute error
-is 6.7 pp.
+Asynchronous r is 0.932. Mean absolute error
+is 8.64 pp.
 
 00:01:29.600 --> 00:01:34.300
 The titles highlight parallel rollouts,

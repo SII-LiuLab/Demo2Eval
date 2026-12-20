@@ -57,7 +57,7 @@ sub { vertical-align: sub; }
 .nav-code { display: inline-flex; align-items: center; min-height: 42px; font-size: .8rem; font-weight: 545; }
 .nav-paper { white-space: nowrap; display: inline-flex; align-items: center; gap: .42rem; padding: .38rem .85rem; border-radius: 99px; background: #f1f1f1; color: #161616; font-size: .79rem; font-weight: 620; }
 .nav-paper small, .paper-status small { font-size: .76rem; font-weight: 520; color: #626269; }
-.authors a, .citation-authors a { color: inherit; text-decoration: none; }
+.authors a { color: inherit; text-decoration: none; }
 .small-nav { display: none; position: relative; }
 .small-nav summary { display: inline-flex; align-items: center; gap: .35rem; cursor: pointer; list-style: none; min-height: 44px; }
 .small-nav summary::-webkit-details-marker { display: none; }
@@ -209,11 +209,29 @@ replay-inspector, demo-scenes, fidelity-bench, timing-figure, timing-bench, agre
 }
 .policy-watch { display: inline-flex; align-items: center; gap: .55rem; margin-top: 1rem; font-size: .88rem; font-weight: 590; }
 .resources { padding-block: clamp(54px, 6.6vw, 106px); background: #efefed; }
-.resource-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, .65fr); align-items: start; gap: clamp(32px, 8vw, 128px); }
-.publication h2 { font-size: clamp(2.2rem, 3.7vw, 3.7rem); }
-.citation-title { margin-top: 1.25rem; max-width: 53ch; font-weight: 570; letter-spacing: -.016em; }
-.citation-authors { margin-top: .55rem; font-size: .89rem; color: var(--quiet); }
-.copy-button { display: inline-flex; gap: .45rem; align-items: center; border: 0; padding: 5px 0; min-height: 40px; margin-top: 9px; background: none; font-size: .82rem; font-weight: 580; }
+.resource-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, .65fr); align-items: start; column-gap: clamp(32px, 8vw, 128px); row-gap: clamp(24px, 2.6vw, 40px); }
+.resource-layout h2 { grid-column: 1 / -1; font-size: clamp(2.2rem, 3.7vw, 3.7rem); }
+.publication { --inset: clamp(16px, 2.1vw, 28px); border-radius: 20px; background: #fff; padding-inline: var(--inset); }
+.citation-bar { min-height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid #e8e8ed; }
+.citation-bar h3 { margin: 0; font-size: .95rem; font-weight: 600; letter-spacing: -.02em; }
+.copy-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 96px; min-height: 36px; border: 0; border-radius: 999px; background: #f1f2f4; color: #1d1d1f; font-size: .82rem; font-weight: 560; }
+.copy-button .icon { width: 15px; height: 15px; stroke-width: 1.8; }
+.copy-button .copied-icon, .copy-button.copied .icon:first-child { display: none; }
+.copy-button.copied .copied-icon { display: block; }
+.copy-button.copied { color: #126650; background: #e2f5ef; }
+.publication pre { margin: 0; padding: 1.25rem 0 1.5rem; }
+#bibtex { display: block; white-space: normal; color: #303037; font: 400 clamp(.78rem, .8vw + .2rem, .9rem)/1.68 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; }
+#bibtex > span { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+#bibtex .bib-field { padding-left: 12ch; text-indent: -12ch; }
+.bib-type { color: #075f68; font-weight: 600; }
+.bib-key { color: #385c95; }
+@media (max-width: 850px) {
+  .resource-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 540px) {
+  #bibtex .bib-field { padding-left: 4ch; text-indent: -4ch; }
+  .citation-bar { min-height: 56px; }
+}
 .resource-links { display: grid; }
 .resource-links :is(a, .paper-status) { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-top: 1px solid #c6c6c1; padding-block: .85rem; font-size: .95rem; font-weight: 565; }
 .resource-links a:last-child { border-bottom: 1px solid #c6c6c1; }
@@ -233,7 +251,8 @@ replay-inspector, demo-scenes, fidelity-bench, timing-figure, timing-bench, agre
 .dark .component-note { color: #b8b8bc; }
 
 @media (hover: hover) {
-  .action:hover, .opening-exit:hover, .copy-button:hover, .policy-example:hover .policy-watch, .resource-links a:hover { text-decoration: underline; text-underline-offset: .28em; }
+  .action:hover, .opening-exit:hover, .policy-example:hover .policy-watch, .resource-links a:hover { text-decoration: underline; text-underline-offset: .28em; }
+  .copy-button:not(.copied):hover { background: #e6e7eb; }
   .round-button:hover:enabled, .dialog-head button:hover { background: #444449; }
   .slide-play:hover { background: #fff; }
   .layer-picker button:hover:not([aria-pressed="true"]) { background: #333438; color: white; }
