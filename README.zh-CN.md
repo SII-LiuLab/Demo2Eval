@@ -2,9 +2,9 @@
 <p align="center"><strong>From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</strong></p>
 
 <p align="center">
-  Kaifeng&nbsp;Zheng<sup>1,2*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1</sup><br>
-  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University</sub><br>
-  <sub>* 前两位作者同等贡献，署名顺序由抛硬币决定。</sub>
+  Kaifeng&nbsp;Zheng<sup>1,2,*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2,*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · Yun&nbsp;Hong<sup>1,3</sup> · Guantian&nbsp;Huang<sup>1,4</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2,†</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1,†</sup><br>
+  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University　 <sup>3</sup> Fudan&nbsp;University　 <sup>4</sup> Tongji&nbsp;University</sub><br>
+  <sub>* 同等贡献，署名顺序随机。　 †&nbsp;通讯作者。</sub>
 </p>
 
 <p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">项目主页</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ 影片</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D 场景</a> &nbsp;·&nbsp; <a href="docs/start.zh-CN.md">指南</a> &nbsp;·&nbsp; <a href="README.md">English</a></p>
@@ -64,7 +64,7 @@ uv run --no-sync demo2eval init "$RECORDING" \
 ```bibtex
 @misc{zheng2026demo2eval,
   title  = {{Demo2Eval}: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
-  author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Yang, Xue and Liu, Minghuan},
+  author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Hong, Yun and Huang, Guantian and Yang, Xue and Liu, Minghuan},
   year   = {2026},
   url    = {https://github.com/SII-LiuLab/Demo2Eval}
 }
