@@ -146,7 +146,10 @@ class Demo2EvalTask(TaskEnv):
     def _post_setup_scene(self, sim):
         import carb
 
+        from demo2eval.simulation.links import resolve_mounted_cameras
+
         carb.settings.get_settings().set_bool("/physics/disableContactProcessing", False)
+        resolve_mounted_cameras(self.stage, self.camera_manager.init_config)
         super()._post_setup_scene(sim)
         self.mechanism_readback = {}
         self._surface_velocity_declared = False
@@ -271,9 +274,12 @@ class Demo2EvalTask(TaskEnv):
                     carb.settings.get_settings(), self.spec.render.tonemap_operator
                 )
 
+            from demo2eval.simulation.progress import advance
+
             with render_guard(self):
                 for _ in range(self.spec.render.warmup_frames):
                     self.sim.render()
+                    advance("render_warmup", force=True)
             actual = render_settings()
             for name in ("path_max_bounces", "path_transmission_bounces"):
                 value = getattr(self.spec.render, name)
@@ -530,11 +536,13 @@ class Demo2EvalTask(TaskEnv):
     @contextmanager
     def policy_capture_guard(self):
         from demo2eval.simulation.audit import render_guard
+        from demo2eval.simulation.progress import advance
 
         with render_guard(self):
             if self.spec.render:
                 for _ in range(self.spec.render.passes_per_frame - 1):
                     self.sim.render()
+                    advance("render_pass")
             yield
 
     def policy_observations(self, observations):

@@ -169,9 +169,12 @@ class DirectCapture:
             self.annotators.append(row)
             self.semantic.append(labels)
             self.depth.append(depths)
+        from demo2eval.simulation.progress import advance
+
         before = self.sim.sim.current_time
         for _ in range(16):
             self.sim.render()
+            advance("material_warmup", force=True)
         if self.sim.sim.current_time != before:
             raise RuntimeError("material warm-up advanced physical time")
 
@@ -211,6 +214,9 @@ class DirectCapture:
                         break
                     before = self.sim.sim.current_time
                     self.sim.render()
+                    from demo2eval.simulation.progress import advance
+
+                    advance("camera_capture")
                     if self.sim.sim.current_time != before:
                         raise RuntimeError("rendering advanced physical time")
                 else:
@@ -490,11 +496,14 @@ def projection_probe(environment, frames_path: Path | None = None) -> dict:
                 UsdShade.MaterialBindingAPI.Apply(sphere.GetPrim()).Bind(material)
                 add_labels(sphere.GetPrim(), [classes[i]])
             fixtures.append((cam_id, spec, pixels, rays, classes, color))
+        from demo2eval.simulation.progress import advance
+
         with render_guard(environment):
             for cam_id, spec, pixels, rays, classes, color in fixtures:
                 with _projection_visibility(stage, f"{root}/camera_{cam_id}"):
                     for _ in range(32):
                         environment.sim.render()
+                        advance("projection_probe")
                     observation = environment.observation()[0]
                     labels = environment.capture_manager.labels(cam_id, classes)
                     direct = environment.capture_manager.step(cam_ids=[cam_id])[0]["rgb"][0]["data"]
