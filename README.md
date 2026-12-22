@@ -7,7 +7,7 @@
   <sub>* Equal contribution. Listing order is random.　 †&nbsp;Corresponding&nbsp;authors.</sub>
 </p>
 
-<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">Project</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ Film</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D&nbsp;scenes</a> &nbsp;·&nbsp; <a href="docs/start.md">Guide</a> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">Project</a> &nbsp;·&nbsp; <a href="https://arxiv.org/abs/2612.33436">Paper</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ Film</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D&nbsp;scenes</a> &nbsp;·&nbsp; <a href="docs/start.md">Guide</a> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
   <a href="https://sii-liulab.github.io/Demo2Eval/#reconstruction"><img width="72%" src="website/public/media/build/replay.webp" alt="A reconstructed YAM workcell with two arms, four bottles and the recorded paths to the bucket"></a>
@@ -66,7 +66,7 @@ Check joint order and camera timestamps in `workbench/draft/intake.json`. Fill i
   title  = {{Demo2Eval}: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
   author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Hong, Yun and Huang, Guantian and Yang, Xue and Liu, Minghuan},
   year   = {2026},
-  url    = {https://github.com/SII-LiuLab/Demo2Eval}
+  url    = {https://arxiv.org/abs/2612.33436}
 }
 ```
 
