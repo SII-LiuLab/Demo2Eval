@@ -62,11 +62,14 @@ Check joint order and camera timestamps in `workbench/draft/intake.json`. Fill i
 ## Citation
 
 ```bibtex
-@misc{zheng2026demo2eval,
-  title  = {{Demo2Eval}: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
-  author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Hong, Yun and Huang, Guantian and Yang, Xue and Liu, Minghuan},
-  year   = {2026},
-  url    = {https://arxiv.org/abs/2612.33436}
+@misc{zheng2026demo2evalsingledemonstrationfaithful,
+      title={Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
+      author={Kaifeng Zheng and Yiyang Jin and Ziyang Gong and Yun Hong and Guantian Huang and Xue Yang and Minghuan Liu},
+      year={2026},
+      eprint={2612.33436},
+      archivePrefix={arXiv},
+      primaryClass={cs.RO},
+      url={https://arxiv.org/abs/2612.33436},
 }
 ```
 
