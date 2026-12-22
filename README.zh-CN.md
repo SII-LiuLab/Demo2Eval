@@ -7,7 +7,7 @@
   <sub>* 同等贡献，署名顺序随机。　 †&nbsp;通讯作者。</sub>
 </p>
 
-<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">项目主页</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ 影片</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D 场景</a> &nbsp;·&nbsp; <a href="docs/start.zh-CN.md">指南</a> &nbsp;·&nbsp; <a href="README.md">English</a></p>
+<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">项目主页</a> &nbsp;·&nbsp; <a href="https://arxiv.org/abs/2612.33436">论文</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ 影片</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D 场景</a> &nbsp;·&nbsp; <a href="docs/start.zh-CN.md">指南</a> &nbsp;·&nbsp; <a href="README.md">English</a></p>
 
 <p align="center">
   <a href="https://sii-liulab.github.io/Demo2Eval/#reconstruction"><img width="72%" src="website/public/media/build/replay.webp" alt="重建的 YAM 双臂工作台、四只瓶子与通向桶口的示范轨迹"></a>
@@ -66,7 +66,7 @@ uv run --no-sync demo2eval init "$RECORDING" \
   title  = {{Demo2Eval}: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
   author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Hong, Yun and Huang, Guantian and Yang, Xue and Liu, Minghuan},
   year   = {2026},
-  url    = {https://github.com/SII-LiuLab/Demo2Eval}
+  url    = {https://arxiv.org/abs/2612.33436}
 }
 ```
 
