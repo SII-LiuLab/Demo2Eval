@@ -2,9 +2,9 @@ import { modePicker, renderFigure } from "./shared.js?v=7";
 
 const css = new URL("./agreement.css?v=7", import.meta.url);
 const ticks = [0, 25, 50, 75, 100];
-const rate = count => (100 * count / 30).toFixed(1) + "%";
+const rate = value => value.toFixed(1) + "%";
 
-// Use the integer trial counts, not the rounded labels in the fallback table.
+// Table IV uses the reported one-decimal percentages for both trial groups.
 function summarize(samples, mode) {
   const mean = key => samples.reduce((sum, row) => sum + row[key], 0) / samples.length;
   const x = mean("real"), y = mean(mode);
@@ -18,7 +18,7 @@ function summarize(samples, mode) {
   }
   return {
     correlation: (xy / Math.sqrt(xx * yy)).toFixed(3),
-    gap: (gap * 100 / (30 * samples.length)).toFixed(1),
+    gap: (gap / samples.length).toFixed(2),
   };
 }
 
@@ -30,7 +30,7 @@ export class AgreementFigure extends HTMLElement {
     }
     const rows = Array.from(this.querySelectorAll("tbody tr"), tr => {
       const [task, policy] = Array.from(tr.cells, cell => cell.textContent);
-      const [real, sync, async] = Array.from(tr.querySelectorAll("[data-count]"), cell => Number(cell.dataset.count));
+      const [real, sync, async] = Array.from(tr.querySelectorAll("[data-count]"), cell => Number(cell.textContent));
       return { task, policy, real, sync, async };
     }).sort((a, b) => a.real - b.real || a.async - b.async);
     const stats = { sync: summarize(rows, "sync"), async: summarize(rows, "async") };
@@ -51,7 +51,7 @@ export class AgreementFigure extends HTMLElement {
                 <path d="M0 100L100 0" fill="none" stroke="currentColor" stroke-dasharray="4 6" vector-effect="non-scaling-stroke"/>
               </svg>
               <div class="trace" aria-hidden="true"></div>
-              ${rows.map((row, i) => `<button type="button" style="--delay:${125+i*103}ms;left:${row.real / .3}%;bottom:${row.async / .3}%"
+              ${rows.map((row, i) => `<button type="button" style="--delay:${125+i*103}ms;left:${row.real}%;bottom:${row.async}%"
                 class="datum ${row.policy === "XR1" ? "xr" : "pi"}"><span><b></b></span></button>`).join("")}
             </div>
             <div class="key" aria-hidden="true"><span class="pi"><b></b>π0.5</span><span class="xr"><b></b>XR1</span><span><i></i>Equal success</span></div>
@@ -88,12 +88,12 @@ export class AgreementFigure extends HTMLElement {
       find("h3 small").textContent = row.policy;
       find(".prediction span").textContent = mode === "async" ? "Async" : "Sync";
       for (const [selector, value] of [[".actual", row.real], [".prediction", row[mode]]]) {
-        find(selector).style.setProperty("--amount", value / 30);
+        find(selector).style.setProperty("--amount", value / 100);
         find(selector + " output").textContent = rate(value);
       }
       const trace = find(".trace");
-      trace.style.width = row.real / .3 + "%";
-      trace.style.height = row[mode] / .3 + "%";
+      trace.style.width = row.real + "%";
+      trace.style.height = row[mode] + "%";
     }
     function refresh() {
       mode = find("input:checked").value;
@@ -103,7 +103,7 @@ export class AgreementFigure extends HTMLElement {
       find(".gap b").textContent = stats[mode].gap + " pts";
       buttons.forEach((button, i) => {
         const row = rows[i];
-        button.style.bottom = row[mode] / .3 + "%";
+        button.style.bottom = row[mode] + "%";
         button.setAttribute("aria-label", `${row.task}, ${row.policy}, real ${rate(row.real)}, ${mode} ${rate(row[mode])}`);
       });
       select(current);

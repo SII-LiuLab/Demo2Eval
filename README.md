@@ -2,9 +2,9 @@
 <p align="center"><strong>From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</strong></p>
 
 <p align="center">
-  Kaifeng&nbsp;Zheng<sup>1,2*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1</sup><br>
-  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University</sub><br>
-  <sub>* Equal contribution. A coin flip determined the order of the first two authors.</sub>
+  Kaifeng&nbsp;Zheng<sup>1,2,*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2,*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · Yun&nbsp;Hong<sup>1,3</sup> · Guantian&nbsp;Huang<sup>1,4</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2,†</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1,†</sup><br>
+  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University　 <sup>3</sup> Fudan&nbsp;University　 <sup>4</sup> Tongji&nbsp;University</sub><br>
+  <sub>* Equal contribution. Listing order is random.　 †&nbsp;Corresponding&nbsp;authors.</sub>
 </p>
 
 <p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">Project</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ Film</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D&nbsp;scenes</a> &nbsp;·&nbsp; <a href="docs/start.md">Guide</a> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
@@ -64,7 +64,7 @@ Check joint order and camera timestamps in `workbench/draft/intake.json`. Fill i
 ```bibtex
 @misc{zheng2026demo2eval,
   title  = {{Demo2Eval}: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},
-  author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Yang, Xue and Liu, Minghuan},
+  author = {Zheng, Kaifeng and Jin, Yiyang and Gong, Ziyang and Hong, Yun and Huang, Guantian and Yang, Xue and Liu, Minghuan},
   year   = {2026},
   url    = {https://github.com/SII-LiuLab/Demo2Eval}
 }

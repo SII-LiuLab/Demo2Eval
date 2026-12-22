@@ -556,7 +556,7 @@ function setupFilm() {
     track.kind = "captions";
     track.srclang = "en";
     track.label = "English visual guide";
-    track.src = new URL((taskClip ? "" : "../captions/") + filename + ".vtt", link.href).href;
+    track.src = new URL((taskClip ? "" : "../captions/") + filename + (id === "feature" ? ".vtt?v=2" : ".vtt"), link.href).href;
     track.default = captionsOn;
     player.replaceChildren(track);
     player.poster = new URL(taskClip ? id + "-poster.webp?v=7" : "../posters/" + filename + ".webp", link.href).href;
@@ -616,7 +616,7 @@ function setupContent() {
     for (const host of document.querySelectorAll(selector)) {
       const upgrade = () => {
         if (!modules.has(path)) {
-          const version = selector === "demo-scenes" ? 14 : selector === "replay-inspector" ? 12 : 7;
+          const version = selector === "demo-scenes" ? 14 : selector === "replay-inspector" ? 12 : selector === "agreement-figure" ? 8 : 7;
           modules.set(path, import(path + "?v=" + version).then(module => {
             if (component && !customElements.get(selector)) customElements.define(selector, module[component]);
           }));
@@ -702,13 +702,13 @@ function setupNavigation() {
 
 function setupCitation() {
   const button = document.querySelector("#copy-citation");
-  const title = document.querySelector(".citation-title");
-  const authors = document.querySelector(".citation-authors");
+  const citation = document.querySelector("#bibtex");
+  const label = button.querySelector("span");
   const status = document.querySelector("#copy-status");
   let restore = 0;
   button.hidden = false;
   button.addEventListener("click", async () => {
-    const text = authors.textContent + ". " + title.textContent + ".";
+    const text = citation.textContent;
     let copied = false;
     try {
       await navigator.clipboard.writeText(text);
@@ -723,18 +723,22 @@ function setupCitation() {
       temporary.remove();
       if (!copied) {
         const range = document.createRange();
-        range.setStartBefore(title);
-        range.setEndAfter(authors);
+        range.selectNodeContents(citation);
         const selection = window.getSelection();
         selection.removeAllRanges();
         selection.addRange(range);
       }
       button.focus({ preventScroll: true });
     }
-    button.querySelector("span").textContent = copied ? "Copied" : "Citation selected";
-    status.textContent = copied ? "Title and authors copied." : "Use your device’s copy command on the selected citation.";
+    button.classList.toggle("copied", copied);
+    label.textContent = copied ? "Copied" : "Selected";
+    status.textContent = copied ? "BibTeX copied." : "BibTeX selected. Use your device’s copy command.";
     clearTimeout(restore);
-    restore = setTimeout(() => { button.querySelector("span").textContent = "Copy title and authors"; }, 1900);
+    restore = setTimeout(() => {
+      label.textContent = "Copy";
+      button.classList.remove("copied");
+      status.textContent = "";
+    }, 1900);
   });
 }
 
