@@ -40,11 +40,19 @@ class DirectPolicyEnvironment:
             from demo2eval.adapters.datasets.video import VideoWriter
 
             directory = Path(self.save_dir)
+            native_names = dict(
+                zip(
+                    (sensor.name for sensor in self.task.spec.sensors),
+                    self.task.camera_manager.camera_names[0],
+                    strict=True,
+                )
+            )
             for name, view in observation["vision"].items():
                 frame = np.asarray(view["color"])
+                native_name = native_names.get(name, name)
                 if name not in self._writers:
                     self._writers[name] = VideoWriter(
-                        directory / f"policy_{name}_episode.mp4",
+                        directory / f"policy_{native_name}_episode.mp4",
                         tuple(frame.shape[1::-1]),
                         self.timing.policy_hz,
                     )
