@@ -36,89 +36,51 @@ def resolve_mounted_cameras(
 
     prefix = env_prefix.rstrip("/") + "/"
 
-    def is_valid(prim) -> bool:
-        return bool(prim and prim.IsValid())
-
-    def is_rigid_body(prim) -> bool:
-        return is_valid(prim) and bool(prim.HasAPI(UsdPhysics.RigidBodyAPI))
-
-    def is_mount_xform(prim, rel_path: str) -> bool:
-        if not is_valid(prim) or prim.IsA(UsdGeom.Gprim):
+    def can_mount(prim, path: str) -> bool:
+        # RoboDojo authors a Camera_N child here. USD instances are read-only below the root.
+        if prim.IsInstance() or prim.IsInstanceProxy() or not prim.IsActive():
             return False
-        parts = rel_path.split("/")
-        if "visuals" in parts or "collisions" in parts:
+        if {"visuals", "collisions"}.intersection(path.split("/")):
             return False
-        return bool(UsdGeom.Xformable(prim))
+        return bool(UsdGeom.Xformable(prim)) and (
+            prim.HasAPI(UsdPhysics.RigidBodyAPI) or not prim.IsA(UsdGeom.Gprim)
+        )
 
-    resolved: dict[str, str] = {}
-    for key in list(init_config.keys()):
-        entry = init_config[key]
-        if not isinstance(entry, Mapping) or "camera" not in entry:
-            continue
-        cam = entry["camera"]
-        if not isinstance(cam, Mapping):
-            continue
-        raw_link = cam.get("mount_link")
-        if not raw_link:
-            continue
-        mount_link = str(raw_link).strip("/")
-        parts = [part for part in mount_link.split("/") if part]
-        if len(parts) < 2:
-            raise ValueError(
-                f"mounted camera {key} link must include robot and link name: {raw_link}"
-            )
-        robot_token, link_name = parts[0], parts[-1]
-        direct = f"{robot_token}/{link_name}"
+    def resolve_link(key: str, link: str) -> str:
+        parts = link.split("/")
+        if len(parts) < 2 or any(part in {"", ".", ".."} for part in parts):
+            raise ValueError(f"mounted camera {key} link must include robot and link name: {link}")
 
-        exact_prim = stage.GetPrimAtPath(prefix + mount_link)
-        if is_rigid_body(exact_prim):
-            cam["mount_link"] = mount_link
-            resolved[key] = mount_link
-            continue
+        exact = stage.GetPrimAtPath(prefix + link)
+        if exact and exact.IsValid():
+            if not can_mount(exact, link):
+                raise ValueError(f"mounted camera {key} cannot create a camera under {link}")
+            return link
 
-        direct_prim = stage.GetPrimAtPath(prefix + direct)
-        if is_rigid_body(direct_prim):
-            cam["mount_link"] = direct
-            resolved[key] = direct
-            continue
-
-        robot_prim = stage.GetPrimAtPath(prefix + robot_token)
-        rigid_matches: list[str] = []
-        xform_matches: list[str] = []
-        if is_valid(robot_prim):
-            for candidate in Usd.PrimRange(robot_prim, Usd.TraverseInstanceProxies()):
-                if candidate.GetName() != link_name:
+        # A missing path may reflect a different robot hierarchy. Only a unique
+        # eligible frame can substitute for it, regardless of depth or body type.
+        robot = stage.GetPrimAtPath(prefix + parts[0])
+        matches = []
+        if robot and robot.IsValid():
+            for candidate in Usd.PrimRange(robot):
+                if candidate.GetName() != parts[-1]:
                     continue
-                path_str = str(candidate.GetPath())
-                if not path_str.startswith(prefix):
-                    continue
-                rel = path_str[len(prefix) :]
-                if is_rigid_body(candidate):
-                    rigid_matches.append(rel)
-                elif is_mount_xform(candidate, rel):
-                    xform_matches.append(rel)
-
-        if len(rigid_matches) == 1:
-            chosen = rigid_matches[0]
-        elif len(rigid_matches) > 1:
+                relative = str(candidate.GetPath()).removeprefix(prefix)
+                if relative != parts[0] and can_mount(candidate, relative):
+                    matches.append(relative)
+        if not matches:
+            raise ValueError(f"mounted camera {key} link not found on stage: {link}")
+        if len(matches) > 1:
             raise ValueError(
-                f"mounted camera {key} link is ambiguous under {robot_token}: "
-                f"{raw_link} ({', '.join(rigid_matches)})"
+                f"mounted camera {key} link is ambiguous: {link} ({', '.join(matches)})"
             )
-        elif is_mount_xform(exact_prim, mount_link):
-            chosen = mount_link
-        elif is_mount_xform(direct_prim, direct):
-            chosen = direct
-        elif len(xform_matches) == 1:
-            chosen = xform_matches[0]
-        elif len(xform_matches) > 1:
-            raise ValueError(
-                f"mounted camera {key} link is ambiguous under {robot_token}: "
-                f"{raw_link} ({', '.join(xform_matches)})"
-            )
-        else:
-            raise ValueError(f"mounted camera {key} link not found on stage: {raw_link}")
+        return matches[0]
 
-        cam["mount_link"] = chosen
-        resolved[key] = chosen
+    resolved = {}
+    for key, entry in init_config.items():
+        cam = entry.get("camera") if isinstance(entry, Mapping) else None
+        if isinstance(cam, Mapping) and cam.get("mount_link"):
+            resolved[key] = resolve_link(key, str(cam["mount_link"]).strip("/"))
+    for key, link in resolved.items():
+        init_config[key]["camera"]["mount_link"] = link
     return resolved

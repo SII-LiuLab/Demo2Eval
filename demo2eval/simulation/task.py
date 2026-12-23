@@ -149,7 +149,11 @@ class Demo2EvalTask(TaskEnv):
         from demo2eval.simulation.links import resolve_mounted_cameras
 
         carb.settings.get_settings().set_bool("/physics/disableContactProcessing", False)
-        resolve_mounted_cameras(self.stage, self.camera_manager.init_config)
+        prefix = "/World/envs/env_0/"
+        mounts = resolve_mounted_cameras(
+            self.stage, self.camera_manager.init_config, env_prefix=prefix
+        )
+        self.camera_mount_paths = {key: prefix + link for key, link in mounts.items()}
         super()._post_setup_scene(sim)
         self.mechanism_readback = {}
         self._surface_velocity_declared = False
