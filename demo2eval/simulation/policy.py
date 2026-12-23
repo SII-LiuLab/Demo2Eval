@@ -364,10 +364,11 @@ def create_fixture_environment(config, app, runtime: Path, directory: Path):
     )
     from urllib.parse import urlparse
 
+    parsed_url = urlparse(url)
     config.deploy_cfg.update(
         {
-            "host": "127.0.0.1",
-            "port": urlparse(url).port,
+            "host": parsed_url.hostname or "127.0.0.1",
+            "port": parsed_url.port,
             "policy_name": driver,
             "policy_server_url": url,
         }
@@ -423,18 +424,13 @@ def evaluate(environment, output: Path):
     layout_check = None
     if reference := os.environ.get("DEMO2EVAL_LAYOUT_CHECK"):
         from demo2eval.domain.contracts import read_contract
-        from demo2eval.reconstruction.layout import LayoutCheck, audit_native_projection
+        from demo2eval.reconstruction.layout import LayoutCheck, audit_layout_check
 
         check = read_contract(Path(reference), LayoutCheck)
-        layout_check = audit_native_projection(
+        layout_check = audit_layout_check(
             environment.spec,
-            check.masks,
-            check.camera,
+            check,
             {"initial_cameras": initial_cameras, "initial_body_poses": initial_bodies},
-        )
-        layout_check["accepted"] = bool(layout_check["objects"]) and all(
-            max(m["contour_p95_px"], m["centroid_px"]) <= check.tolerance_px
-            for m in layout_check["objects"].values()
         )
         (output.parent / "layout-check.yaml").write_text(yaml.safe_dump(layout_check))
         if not layout_check["accepted"]:

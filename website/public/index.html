@@ -6,18 +6,18 @@
   <meta name="theme-color" content="#030406">
   <title>Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</title>
   <meta name="description" content="Demo2Eval turns one robot demonstration into a simulation for policy evaluation. Explore how reconstruction and inference delays affect agreement with real-world trials.">
-  <meta name="author" content="Kaifeng Zheng, Yiyang Jin, Ziyang Gong, Xue Yang, Minghuan Liu">
+  <meta name="author" content="Kaifeng Zheng, Yiyang Jin, Ziyang Gong, Yun Hong, Guantian Huang, Xue Yang, Minghuan Liu">
   <meta property="og:title" content="Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation">
   <meta property="og:description" content="One robot demonstration, a reconstructed workcell, and a test against physical robot trials.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="media/build/cover.webp?v=7">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles/project.css?v=12">
+  <link rel="stylesheet" href="styles/project.css?v=13">
   <link rel="preload" as="image" fetchpriority="high" href="media/build/cover-mobile.webp?v=7" media="(max-width: 850px) and (orientation: portrait)">
   <link rel="preload" as="image" fetchpriority="high" href="media/build/cover.webp?v=7" media="not all and (max-width: 850px) and (orientation: portrait)">
   <link rel="preload" href="fonts/inter-latin.woff" as="font" type="font/woff" crossorigin>
-  <script type="module" src="scripts/project.js?v=14"></script>
-  <link rel="modulepreload" href="figures/agreement.js?v=7" fetchpriority="low">
+  <script type="module" src="scripts/project.js?v=15"></script>
+  <link rel="modulepreload" href="figures/agreement.js?v=8" fetchpriority="low">
   <link rel="preload" as="style" href="figures/research.css?v=7" fetchpriority="low">
   <link rel="preload" as="style" href="figures/agreement.css?v=7" fetchpriority="low">
   <noscript><style>.policy-photo,#slide-readout{display:none}.highlight-index a:first-of-type::after{background:currentColor}.policy-example{grid-template-columns:minmax(0,1fr)}@media(max-width:650px){.site-nav{position:relative}}</style></noscript>
@@ -49,13 +49,13 @@
           <summary>Explore <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg></summary>
           <nav aria-label="Mobile research chapters">
             <a href="#results">Results</a><a href="#highlights">Highlights</a><a href="#reconstruction">Reconstruction</a><a href="#scenes">Scenes</a>
-            <a href="#fidelity">Scene fidelity</a><a href="#runtime">Runtime</a><a href="#resources">Resources</a>
-            <a href="media/video/feature-film.mp4" data-film="feature">Project film</a><a href="https://github.com/SII-LiuLab/Demo2Eval">Code</a>
+            <a href="#fidelity">Scene fidelity</a><a href="#runtime">Runtime</a><a href="#resources">Citation</a>
+            <a href="media/video/feature-film.mp4?v=2" data-film="feature">Project film</a><a href="https://github.com/SII-LiuLab/Demo2Eval">Code</a>
           </nav>
         </details>
-        <a class="nav-film" data-film="feature" href="media/video/feature-film.mp4"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Film</a>
+        <a class="nav-film" data-film="feature" href="media/video/feature-film.mp4?v=2"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Film</a>
         <a class="nav-code" href="https://github.com/SII-LiuLab/Demo2Eval">Code</a>
-        <span class="nav-paper">Paper <small>Soon</small></span>
+        <a class="nav-paper" href="https://arxiv.org/abs/2612.33436">Paper</a>
       </div>
     </div>
   </header>
@@ -67,10 +67,10 @@
         <div class="masthead measure">
           <h1 id="project-title"><span class="project-name">Demo2Eval<span class="sr-only">: </span></span><span class="project-title">From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</span></h1>
           <p class="authors" aria-label="Authors and affiliations">
-            <span>Kaifeng Zheng<sup>1,2*</sup></span><span><a href="https://melatonin-amos.github.io/">Yiyang Jin</a><sup>1,2*</sup></span><span><a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang Gong</a><sup>1,2</sup></span><span><a href="https://yangxue.site/">Xue Yang</a><sup>2</sup></span><span><a href="https://minghuanliu.com/">Minghuan Liu</a><sup>1</sup></span>
+            <span>Kaifeng Zheng<sup>1,2,*</sup></span><span><a href="https://melatonin-amos.github.io/">Yiyang Jin</a><sup>1,2,*</sup></span><span><a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang Gong</a><sup>1,2</sup></span><span>Yun Hong<sup>1,3</sup></span><span>Guantian Huang<sup>1,4</sup></span><span><a href="https://yangxue.site/">Xue Yang</a><sup>2,†</sup></span><span><a href="https://minghuanliu.com/">Minghuan Liu</a><sup>1,†</sup></span>
           </p>
-          <p class="affiliations"><span><sup>1</sup> Shanghai Innovation Institute</span><span><sup>2</sup> Shanghai Jiao Tong University</span></p>
-          <p class="equal-credit">Equal contribution; order decided by a coin flip.</p>
+          <p class="affiliations"><span><sup>1</sup> Shanghai Innovation Institute</span><span><sup>2</sup> Shanghai Jiao Tong University</span><span><sup>3</sup> Fudan University</span><span><sup>4</sup> Tongji University</span></p>
+          <p class="equal-credit">Equal contribution. Listing order is random. <span>†&nbsp;Corresponding&nbsp;authors.</span></p>
         </div>
 
         <figure class="build-stage" aria-label="YAM bottle-placement workcell, reconstructed from one demonstration">
@@ -116,20 +116,20 @@
         </header>
         <agreement-figure theme="dark"><div class="data-fallback">
           <h3>Agreement with physical trials</h3>
-          <p>Across five tasks, keeping the scene in motion while the policy thinks raises the correlation with real success rates from 0.917 to 0.955. The average gap falls from 11.3 to 6.7 percentage points.</p>
-          <table><caption>Five tasks · Success rate (%)</caption>
+          <p>Across five tasks, keeping the scene in motion while the policy thinks raises the correlation with real success rates from 0.885 to 0.932. The average gap falls from 11.44 to 8.64 percentage points.</p>
+          <table><caption>Five tasks · Success rate (%) · 30 physical trials and 100 simulated rollouts per setting</caption>
             <thead><tr><th scope="col">Task</th><th scope="col">Policy</th><th scope="col">Real</th><th scope="col">Sync</th><th scope="col">Async</th></tr></thead>
             <tbody>
-              <tr><th scope="row">Coin insertion</th><td>π0.5</td><td data-count="6">20.0</td><td data-count="2">6.7</td><td data-count="4">13.3</td></tr>
-              <tr><th scope="row">Coin insertion</th><td>XR1</td><td data-count="2">6.7</td><td data-count="0">0.0</td><td data-count="0">0.0</td></tr>
-              <tr><th scope="row">Rotating alarm clock</th><td>π0.5</td><td data-count="7">23.3</td><td data-count="10">33.3</td><td data-count="9">30.0</td></tr>
-              <tr><th scope="row">Rotating alarm clock</th><td>XR1</td><td data-count="15">50.0</td><td data-count="17">56.7</td><td data-count="16">53.3</td></tr>
-              <tr><th scope="row">Conveyor pickup</th><td>π0.5</td><td data-count="8">26.7</td><td data-count="4">13.3</td><td data-count="8">26.7</td></tr>
-              <tr><th scope="row">Conveyor pickup</th><td>XR1</td><td data-count="3">10.0</td><td data-count="1">3.3</td><td data-count="1">3.3</td></tr>
-              <tr><th scope="row">Bottle placement</th><td>π0.5</td><td data-count="15">50.0</td><td data-count="9">30.0</td><td data-count="9">30.0</td></tr>
-              <tr><th scope="row">Bottle placement</th><td>XR1</td><td data-count="6">20.0</td><td data-count="6">20.0</td><td data-count="6">20.0</td></tr>
-              <tr><th scope="row">Block stacking</th><td>π0.5</td><td data-count="21">70.0</td><td data-count="16">53.3</td><td data-count="20">66.7</td></tr>
-              <tr><th scope="row">Block stacking</th><td>XR1</td><td data-count="26">86.7</td><td data-count="20">66.7</td><td data-count="22">73.3</td></tr>
+              <tr><th scope="row">Coin insertion</th><td>π0.5</td><td data-count="6">20.0</td><td data-count="9">9.0</td><td data-count="10">10.0</td></tr>
+              <tr><th scope="row">Coin insertion</th><td>XR1</td><td data-count="2">6.7</td><td data-count="11">11.0</td><td data-count="7">7.0</td></tr>
+              <tr><th scope="row">Rotating alarm clock</th><td>π0.5</td><td data-count="7">23.3</td><td data-count="37">37.0</td><td data-count="33">33.0</td></tr>
+              <tr><th scope="row">Rotating alarm clock</th><td>XR1</td><td data-count="15">50.0</td><td data-count="68">68.0</td><td data-count="54">54.0</td></tr>
+              <tr><th scope="row">Conveyor pickup</th><td>π0.5</td><td data-count="8">26.7</td><td data-count="9">9.0</td><td data-count="25">25.0</td></tr>
+              <tr><th scope="row">Conveyor pickup</th><td>XR1</td><td data-count="3">10.0</td><td data-count="3">3.0</td><td data-count="0">0.0</td></tr>
+              <tr><th scope="row">Bottle placement</th><td>π0.5</td><td data-count="15">50.0</td><td data-count="37">37.0</td><td data-count="33">33.0</td></tr>
+              <tr><th scope="row">Bottle placement</th><td>XR1</td><td data-count="6">20.0</td><td data-count="25">25.0</td><td data-count="22">22.0</td></tr>
+              <tr><th scope="row">Block stacking</th><td>π0.5</td><td data-count="21">70.0</td><td data-count="62">62.0</td><td data-count="60">60.0</td></tr>
+              <tr><th scope="row">Block stacking</th><td>XR1</td><td data-count="26">86.7</td><td data-count="70">70.0</td><td data-count="65">65.0</td></tr>
             </tbody>
           </table>
         </div></agreement-figure>
@@ -139,7 +139,7 @@
     <section class="highlights dark" id="highlights" aria-labelledby="highlights-title">
       <div class="highlights-head measure">
         <h2 id="highlights-title">Research highlights.</h2>
-        <a class="action light-action" href="media/video/feature-film.mp4" data-film="feature"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Watch the film <span class="duration">1:35</span></a>
+        <a class="action light-action" href="media/video/feature-film.mp4?v=2" data-film="feature"><svg class="icon" aria-hidden="true"><use href="#play"/></svg> Watch the film <span class="duration">1:35</span></a>
       </div>
       <div class="film-strip" id="film-strip" tabindex="0" role="region" aria-roledescription="carousel" aria-label="Study highlights">
         <article class="film-slide coin" id="film-coin" data-slide-title="Coin insertion" aria-label="Coin insertion">
@@ -206,7 +206,7 @@
             <noscript><img src="media/editorial/agreement-small.webp" width="1440" height="810" alt="YAM manipulation tasks used for comparison with physical trials." loading="lazy"></noscript>
           </div>
           <div class="slide-shade"></div>
-          <div class="slide-content"><h3>Check the prediction<br> on hardware.</h3><p>When the scene kept moving, six predictions came closer to real success rates. Four stayed the same.</p>
+          <div class="slide-content"><h3>Check the prediction<br> on hardware.</h3><p>When the scene kept moving, six predictions came closer to real success rates. Four moved farther away.</p>
             <a class="slide-play" href="#results"><svg class="icon" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg> Compare five tasks</a>
           </div>
         </article>
@@ -305,12 +305,30 @@
       </div>
     </section>
 
-    <footer class="resources" id="resources">
+    <footer class="resources" id="resources" aria-labelledby="cite-title">
       <div class="measure resource-layout">
-        <div class="publication"><h2>Resources.</h2><p class="citation-title">Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</p><p class="citation-authors">Kaifeng Zheng, <a href="https://melatonin-amos.github.io/">Yiyang Jin</a>, <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang Gong</a>, <a href="https://yangxue.site/">Xue Yang</a>, and <a href="https://minghuanliu.com/">Minghuan Liu</a></p>
-          <button class="copy-button" id="copy-citation" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy title and authors</span></button><span class="sr-only" aria-live="polite" id="copy-status"></span>
+        <h2 id="cite-title">Cite this work.</h2>
+        <div class="publication">
+          <div class="citation-bar">
+            <h3 id="bibtex-label">BibTeX</h3>
+            <button class="copy-button" id="copy-citation" type="button" aria-label="Copy BibTeX" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#copy"/></svg>
+              <svg class="icon copied-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>
+              <span>Copy</span>
+            </button>
+            <span class="sr-only" aria-live="polite" id="copy-status"></span>
+          </div>
+          <pre aria-labelledby="bibtex-label"><code id="bibtex"><span><span class="bib-type">@misc</span>{zheng2026demo2evalsingledemonstrationfaithful,</span>
+<span class="bib-field">      <span class="bib-key">title</span>={Demo2Eval: From a Single Demonstration to Faithful Real-World Robot Policy Evaluation},</span>
+<span class="bib-field">      <span class="bib-key">author</span>={Kaifeng Zheng and Yiyang Jin and Ziyang Gong and Yun Hong and Guantian Huang and Xue Yang and Minghuan Liu},</span>
+<span class="bib-field">      <span class="bib-key">year</span>={2026},</span>
+<span class="bib-field">      <span class="bib-key">eprint</span>={2612.33436},</span>
+<span class="bib-field">      <span class="bib-key">archivePrefix</span>={arXiv},</span>
+<span class="bib-field">      <span class="bib-key">primaryClass</span>={cs.RO},</span>
+<span class="bib-field">      <span class="bib-key">url</span>={https://arxiv.org/abs/2612.33436},</span>
+<span>}</span></code></pre>
         </div>
-        <nav class="resource-links" aria-label="Project resources"><span class="paper-status">Paper <small>Soon</small></span><a href="media/video/feature-film.mp4" data-film="feature">Project film <span class="resource-time">1:35</span><svg class="icon" aria-hidden="true"><use href="#play"/></svg></a><a href="https://github.com/SII-LiuLab/Demo2Eval">Explore the code <svg class="icon" aria-hidden="true"><use href="#open-arrow"/></svg></a></nav>
+        <nav class="resource-links" aria-label="Project resources"><a href="https://arxiv.org/abs/2612.33436">Paper <svg class="icon" aria-hidden="true"><use href="#open-arrow"/></svg></a><a href="media/video/feature-film.mp4?v=2" data-film="feature">Project film <span class="resource-time">1:35</span><svg class="icon" aria-hidden="true"><use href="#play"/></svg></a><a href="https://github.com/SII-LiuLab/Demo2Eval">Explore the code <svg class="icon" aria-hidden="true"><use href="#open-arrow"/></svg></a></nav>
       </div>
     </footer>
   </main>
