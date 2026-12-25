@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
+from demo2eval.simulation.links import body_paths
 from demo2eval.simulation.predicates import BodyState
 
 
@@ -36,12 +38,24 @@ def read_bodies(manager, names: tuple[str, ...] | None = None) -> dict[str, Body
     return result
 
 
+def _usd_mount_pose(stage, path: str):
+    """Read a non-articulation frame after the reset has synchronized the stage."""
+    from pxr import Usd, UsdGeom
+
+    prim = stage.GetPrimAtPath(path)
+    if not prim or not UsdGeom.Xformable(prim):
+        raise ValueError(f"mounted camera frame is unavailable at reset: {path}")
+    world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    position = np.asarray(world.ExtractTranslation()) * UsdGeom.GetStageMetersPerUnit(stage)
+    quat = world.RemoveScaleShear().ExtractRotationQuat()
+    return position, Rotation.from_quat([*quat.GetImaginary(), quat.GetReal()])
+
+
 def initial_errors(environment):
     """Check initial state and optical transforms against the declared reset contract."""
-    from scipy.spatial.transform import Rotation
-
     joint, finger, camera_position, camera_rotation = [], [], [], []
     parents = {}
+    mounts = environment.camera_mount_paths
     for index, robot in enumerate(environment.spec.robots):
         key = environment.robot_manager.robot_key[index]
         native = environment.robot_manager.robot_list[index]
@@ -55,15 +69,24 @@ def initial_errors(environment):
             abs(values[int(i)] - expected[key.joint_names[int(i)]])
             for i in native.gripper_joint_indices
         )
+        if not mounts:
+            continue
+        paths = body_paths(key)
         for i, name in enumerate(key.body_names):
+            if paths[name] not in mounts.values():
+                continue
             p = key.data.body_pos_w[0, i].cpu().numpy()
             q = key.data.body_quat_w[0, i].cpu().numpy()
-            parents[f"{robot.name}/{name}"] = (p, Rotation.from_quat(q[[1, 2, 3, 0]]))
+            parents[paths[name]] = (p, Rotation.from_quat(q[[1, 2, 3, 0]]))
     for index, sensor in enumerate(environment.spec.sensors):
         p = np.asarray(sensor.pose.position_m)
         rotation = Rotation.from_quat(sensor.pose.quaternion_xyzw)
         if sensor.motion == "mounted":
-            parent_p, parent_rotation = parents[sensor.mount]
+            camera_name = environment.camera_manager.camera_names[0][index]
+            path = mounts[camera_name]
+            if path not in parents:
+                parents[path] = _usd_mount_pose(environment.stage, path)
+            parent_p, parent_rotation = parents[path]
             p = parent_p + parent_rotation.apply(p)
             rotation = parent_rotation * rotation
         actual_p, actual_q = environment.camera_manager.cameras[0][index].get_world_pose(
