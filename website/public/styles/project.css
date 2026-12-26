@@ -355,6 +355,9 @@ replay-inspector, demo-scenes, fidelity-bench, timing-figure, timing-bench, agre
   .layer-picker button { padding-inline: .71rem; }
   .stage-context span, .stage-title, .opening-exit { font-size: .75rem; }
 }
+@media (701px <= width <= 750px), (850px < width <= 920px) {
+  .nav-inner, .wide-nav, .nav-tools { gap: 8px; }
+}
 @media (max-width: 700px) {
   .nav-inner { justify-content: space-between; }
   .nav-film { display: inline-flex; }

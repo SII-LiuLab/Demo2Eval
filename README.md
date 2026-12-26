@@ -2,18 +2,20 @@
 <p align="center"><strong>From a Single Demonstration to Faithful Real-World Robot Policy Evaluation</strong></p>
 
 <p align="center">
-  Kaifeng&nbsp;Zheng<sup>1,2,*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2,*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · Yun&nbsp;Hong<sup>1,3</sup> · Guantian&nbsp;Huang<sup>1,4</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2,†</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1,†</sup><br>
-  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University　 <sup>3</sup> Fudan&nbsp;University　 <sup>4</sup> Tongji&nbsp;University</sub><br>
+  Kaifeng&nbsp;Zheng<sup>1,2,*</sup> · <a href="https://melatonin-amos.github.io/">Yiyang&nbsp;Jin</a><sup>1,2,*</sup> · <a href="https://cuzyoung.github.io/ZiyangGong.github.io/">Ziyang&nbsp;Gong</a><sup>1,2</sup> · Yun&nbsp;Hong<sup>1</sup> · Guantian&nbsp;Huang<sup>1</sup> · <a href="https://yangxue.site/">Xue&nbsp;Yang</a><sup>2,†</sup> · <a href="https://minghuanliu.com/">Minghuan&nbsp;Liu</a><sup>1,†</sup><br>
+  <sub><sup>1</sup> Shanghai&nbsp;Innovation&nbsp;Institute　 <sup>2</sup> Shanghai&nbsp;Jiao&nbsp;Tong&nbsp;University</sub><br>
   <sub>* Equal contribution. Listing order is random.　 †&nbsp;Corresponding&nbsp;authors.</sub>
 </p>
 
-<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">Project</a> &nbsp;·&nbsp; <a href="https://arxiv.org/abs/2612.33436">Paper</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ Film</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/#scenes">3D&nbsp;scenes</a> &nbsp;·&nbsp; <a href="docs/start.md">Guide</a> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><a href="https://sii-liulab.github.io/Demo2Eval/">Project</a> &nbsp;·&nbsp; <a href="https://arxiv.org/abs/2612.33436">Paper</a> &nbsp;·&nbsp; <a href="https://sii-liulab.github.io/Demo2Eval/media/video/feature-film.mp4">▶ Film</a> &nbsp;·&nbsp; <a href="https://huggingface.co/datasets/YiyangJin/Demo2Eval">Hugging Face</a> &nbsp;·&nbsp; <a href="docs/start.md">Guide</a> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
   <a href="https://sii-liulab.github.io/Demo2Eval/#reconstruction"><img width="72%" src="website/public/media/build/replay.webp" alt="A reconstructed YAM workcell with two arms, four bottles and the recorded paths to the bucket"></a>
 </p>
 
 Demo2Eval reconstructs an interactive Isaac Sim task from one robot demonstration. [Replay the recorded motion](https://sii-liulab.github.io/Demo2Eval/#reconstruction) to check contact, then evaluate a policy in the same scene under synchronous and asynchronous execution.
+
+Our dataset on [Hugging Face](https://huggingface.co/datasets/YiyangJin/Demo2Eval) includes real-world demonstrations, layouts, and reconstructed scenes for five YAM tasks. Use the same layouts to compare policy checkpoints. The full set of post-training demonstrations is coming soon.
 
 <table>
   <tr>
@@ -45,6 +47,8 @@ uv run --no-sync demo2eval ingest "$DEMO/synthetic" \
 Open `workbench/first/preview.glb` in a 3D viewer to see two blocks. Check `ingest.json` in the same directory for one arm and 24 overhead frames. To run the example again, set `DEMO` to a fresh directory.
 
 ## Use your own demonstration
+
+You can reconstruct a scene from a single demonstration. Comparing demonstrations with different object poses and grasps can help you refine object geometry and contact points.
 
 Demo2Eval accepts DROID raw, RoboDojo HDF5 and NPY/MP4 recordings. [Configure your recording and robot](docs/start.md#recording), then create a scene draft on CPU.
 
